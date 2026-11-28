@@ -1,0 +1,657 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+
+	"github.com/sagan/qdgo/internal/cloudcookie"
+	"github.com/sagan/qdgo/internal/notify"
+	"github.com/sagan/qdgo/internal/runner"
+	"github.com/sagan/qdgo/internal/scheduler"
+	"github.com/sagan/qdgo/internal/store"
+)
+
+type Dependencies struct {
+	Store     *store.Store
+	Runner    *runner.Runner
+	Scheduler *scheduler.Scheduler
+	Notifier  *notify.TelegramNotifier
+	Version   string
+}
+
+func NewMCPServer(deps Dependencies) *server.MCPServer {
+	s := server.NewMCPServer("qdgo", deps.Version,
+		server.WithToolCapabilities(false),
+	)
+
+	// --- TLS Profiles ---
+	s.AddTool(mcp.NewTool("list_tls_profiles",
+		mcp.WithDescription("List available browser TLS/HTTP2 fingerprint profiles"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return jsonResult(runner.AvailableTLSProfiles())
+	})
+
+	// --- Profiles ---
+	s.AddTool(mcp.NewTool("list_profiles",
+		mcp.WithDescription("List all Profiles"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		items, err := deps.Store.ListProfiles()
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(items)
+	})
+
+	s.AddTool(mcp.NewTool("create_profile",
+		mcp.WithDescription("Create a new Profile"),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Unique profile name")),
+		mcp.WithString("description", mcp.Description("Optional description")),
+		mcp.WithString("note", mcp.Description("Optional custom note")),
+		mcp.WithString("tls_profile", mcp.Description("TLS profile ID, default latest")),
+		mcp.WithString("user_agent", mcp.Description("Custom User-Agent (empty = auto-match Windows 11 Chrome)")),
+		mcp.WithString("accept_language", mcp.Description("Accept-Language header, default en-US,en;q=0.9")),
+		mcp.WithNumber("cookie_source_id", mcp.Description("Optional Cookie Source ID")),
+		mcp.WithNumber("env_id", mcp.Description("Optional Env ID")),
+		mcp.WithString("proxy_url", mcp.Description("Optional HTTP/SOCKS5 proxy URL")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		p := store.Profile{
+			Name:           req.GetString("name", ""),
+			Description:    req.GetString("description", ""),
+			Note:           req.GetString("note", ""),
+			TLSProfile:     req.GetString("tls_profile", "latest"),
+			UserAgent:      req.GetString("user_agent", ""),
+			AcceptLanguage: req.GetString("accept_language", "en-US,en;q=0.9"),
+			ProxyURL:       req.GetString("proxy_url", ""),
+		}
+		if csID := req.GetInt("cookie_source_id", 0); csID > 0 {
+			v := int64(csID)
+			p.DefaultCookieSourceID = &v
+		}
+		if envID := req.GetInt("env_id", 0); envID > 0 {
+			v := int64(envID)
+			p.EnvID = &v
+		}
+		if err := deps.Store.CreateProfile(&p); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(p)
+	})
+
+	s.AddTool(mcp.NewTool("update_profile",
+		mcp.WithDescription("Update an existing Profile"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Profile ID")),
+		mcp.WithString("name", mcp.Description("Profile name")),
+		mcp.WithString("description", mcp.Description("Description")),
+		mcp.WithString("note", mcp.Description("Custom note")),
+		mcp.WithString("tls_profile", mcp.Description("TLS profile ID")),
+		mcp.WithString("user_agent", mcp.Description("Custom User-Agent")),
+		mcp.WithString("accept_language", mcp.Description("Accept-Language")),
+		mcp.WithNumber("cookie_source_id", mcp.Description("Cookie Source ID (0 to clear)")),
+		mcp.WithNumber("env_id", mcp.Description("Env ID (0 to clear)")),
+		mcp.WithString("proxy_url", mcp.Description("Proxy URL")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		p, err := deps.Store.GetProfile(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		args := req.GetArguments()
+		if _, ok := args["name"]; ok {
+			p.Name = req.GetString("name", p.Name)
+		}
+		if _, ok := args["description"]; ok {
+			p.Description = req.GetString("description", p.Description)
+		}
+		if _, ok := args["note"]; ok {
+			p.Note = req.GetString("note", p.Note)
+		}
+		if _, ok := args["tls_profile"]; ok {
+			p.TLSProfile = req.GetString("tls_profile", p.TLSProfile)
+		}
+		if _, ok := args["user_agent"]; ok {
+			p.UserAgent = req.GetString("user_agent", p.UserAgent)
+		}
+		if _, ok := args["accept_language"]; ok {
+			p.AcceptLanguage = req.GetString("accept_language", p.AcceptLanguage)
+		}
+		if _, ok := args["cookie_source_id"]; ok {
+			csID := req.GetInt("cookie_source_id", 0)
+			if csID <= 0 {
+				p.DefaultCookieSourceID = nil
+			} else {
+				v := int64(csID)
+				p.DefaultCookieSourceID = &v
+			}
+		}
+		if _, ok := args["env_id"]; ok {
+			envID := req.GetInt("env_id", 0)
+			if envID <= 0 {
+				p.EnvID = nil
+			} else {
+				v := int64(envID)
+				p.EnvID = &v
+			}
+		}
+		if _, ok := args["proxy_url"]; ok {
+			p.ProxyURL = req.GetString("proxy_url", p.ProxyURL)
+		}
+		if err := deps.Store.UpdateProfile(&p); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(p)
+	})
+
+	s.AddTool(mcp.NewTool("delete_profile",
+		mcp.WithDescription("Delete an Profile and its tasks"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Profile ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		if err := deps.Store.DeleteProfile(id); err != nil {
+			return errResult(err), nil
+		}
+		if deps.Scheduler != nil {
+			_ = deps.Scheduler.Reload()
+		}
+		return jsonResult(map[string]any{"deleted": true, "id": id})
+	})
+
+	// --- Cookies ---
+	s.AddTool(mcp.NewTool("list_cookie_sources",
+		mcp.WithDescription("List all configured cookie sources (CloudCookie or static)"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		items, err := deps.Store.ListCookieSources()
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(items)
+	})
+
+	s.AddTool(mcp.NewTool("create_cookie_source",
+		mcp.WithDescription("Create a new cookie source (cloudcookie, cookie_store, or none)"),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Unique cookie source name")),
+		mcp.WithString("type", mcp.Description("cloudcookie (default), cookie_store, or none")),
+		mcp.WithString("server_url", mcp.Description("CloudCookie server URL")),
+		mcp.WithString("e2e_key", mcp.Description("CloudCookie 64-char hex root key")),
+		mcp.WithNumber("slot", mcp.Description("CloudCookie slot (0 = auto-discover latest)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cs := store.CookieSource{
+			Name:      req.GetString("name", ""),
+			Type:      req.GetString("type", "cloudcookie"),
+			ServerURL: req.GetString("server_url", ""),
+			E2EKey:    req.GetString("e2e_key", ""),
+			Slot:      uint32(req.GetInt("slot", 0)),
+		}
+		if err := deps.Store.CreateCookieSource(&cs); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(cs)
+	})
+
+	s.AddTool(mcp.NewTool("list_cookie_store_entries",
+		mcp.WithDescription("List domain-scoped cookies stored in a built-in Cookie Store"),
+		mcp.WithNumber("cookie_source_id", mcp.Required(), mcp.Description("Cookie source ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		entries, err := deps.Store.ListCookieStoreEntries(int64(req.GetInt("cookie_source_id", 0)))
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(entries)
+	})
+
+	s.AddTool(mcp.NewTool("add_cookie_store_entry",
+		mcp.WithDescription("Add or update a domain-scoped cookie in a built-in Cookie Store"),
+		mcp.WithNumber("cookie_source_id", mcp.Required(), mcp.Description("Cookie source ID")),
+		mcp.WithString("domain", mcp.Required(), mcp.Description("Cookie domain (e.g. example.com or .example.com)")),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Cookie name")),
+		mcp.WithString("value", mcp.Required(), mcp.Description("Cookie value")),
+		mcp.WithString("path", mcp.Description("Cookie path, default /")),
+		mcp.WithBoolean("secure", mcp.Description("Require HTTPS")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		e := store.CookieStoreEntry{
+			CookieSourceID: int64(req.GetInt("cookie_source_id", 0)),
+			Domain:         req.GetString("domain", ""),
+			Path:           req.GetString("path", "/"),
+			Name:           req.GetString("name", ""),
+			Value:          req.GetString("value", ""),
+			Secure:         req.GetBool("secure", false),
+		}
+		if err := deps.Store.UpsertCookieStoreEntry(&e); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(e)
+	})
+
+	s.AddTool(mcp.NewTool("delete_cookie_store_entry",
+		mcp.WithDescription("Delete a cookie entry from a built-in Cookie Store"),
+		mcp.WithNumber("cookie_source_id", mcp.Required(), mcp.Description("Cookie source ID")),
+		mcp.WithNumber("entry_id", mcp.Required(), mcp.Description("Cookie entry ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		csID := int64(req.GetInt("cookie_source_id", 0))
+		entryID := int64(req.GetInt("entry_id", 0))
+		if err := deps.Store.DeleteCookieStoreEntry(csID, entryID); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{"deleted": true})
+	})
+
+	s.AddTool(mcp.NewTool("delete_cookie_source",
+		mcp.WithDescription("Delete a cookie source"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Cookie source ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		if err := deps.Store.DeleteCookieSource(id); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{"deleted": true, "id": id})
+	})
+
+	s.AddTool(mcp.NewTool("inspect_cloudcookie_slots",
+		mcp.WithDescription("Connect to a CloudCookie source and list its active browser slots"),
+		mcp.WithNumber("cookie_source_id", mcp.Required(), mcp.Description("Cookie source ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cs, err := deps.Store.GetCookieSource(int64(req.GetInt("cookie_source_id", 0)))
+		if err != nil {
+			return errResult(err), nil
+		}
+		if cs.Type != "cloudcookie" {
+			return errResult(fmt.Errorf("cookie source %d is type %q, not cloudcookie", cs.ID, cs.Type)), nil
+		}
+		cc, err := cloudcookie.NewClient(cloudcookie.Config{
+			ServerURL:   cs.ServerURL,
+			E2EKey:      cs.E2EKey,
+			DefaultSlot: cs.Slot,
+			CacheTTL:    0,
+		})
+		if err != nil {
+			return errResult(err), nil
+		}
+		slots, err := cc.ListSlots(ctx, true)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{
+			"client_id": cc.ClientID(),
+			"slots":     slots,
+		})
+	})
+
+	// --- Envs ---
+	s.AddTool(mcp.NewTool("list_envs",
+		mcp.WithDescription("List all Envs (key-value variable stores)"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		items, err := deps.Store.ListEnvs()
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(items)
+	})
+
+	s.AddTool(mcp.NewTool("create_env",
+		mcp.WithDescription("Create a new Env key-value variable store"),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Unique env name")),
+		mcp.WithString("description", mcp.Description("Optional description")),
+		mcp.WithObject("vars", mcp.Description("Key-value map of variables (map[string]string)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		e := store.Env{
+			Name:        req.GetString("name", ""),
+			Description: req.GetString("description", ""),
+			Vars:        parseStringMapArg(req.GetArguments()["vars"]),
+		}
+		if err := deps.Store.CreateEnv(&e); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(e)
+	})
+
+	s.AddTool(mcp.NewTool("update_env",
+		mcp.WithDescription("Update an existing Env"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Env ID")),
+		mcp.WithString("name", mcp.Description("Env name")),
+		mcp.WithString("description", mcp.Description("Description")),
+		mcp.WithObject("vars", mcp.Description("Key-value map of variables (replaces existing vars if provided)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		e, err := deps.Store.GetEnv(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		args := req.GetArguments()
+		if _, ok := args["name"]; ok {
+			e.Name = req.GetString("name", e.Name)
+		}
+		if _, ok := args["description"]; ok {
+			e.Description = req.GetString("description", e.Description)
+		}
+		if rawVars, ok := args["vars"]; ok {
+			e.Vars = parseStringMapArg(rawVars)
+		}
+		if err := deps.Store.UpdateEnv(&e); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(e)
+	})
+
+	s.AddTool(mcp.NewTool("delete_env",
+		mcp.WithDescription("Delete an Env"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Env ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		if err := deps.Store.DeleteEnv(id); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{"deleted": true, "id": id})
+	})
+
+	// --- Assertions---
+	s.AddTool(mcp.NewTool("list_assertions",
+		mcp.WithDescription("List all reusable assertion rules (Assertions)"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		items, err := deps.Store.ListAssertions()
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(items)
+	})
+
+	s.AddTool(mcp.NewTool("create_assertion",
+		mcp.WithDescription("Create a reusable assertion rule"),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Unique assertion name")),
+		mcp.WithString("description", mcp.Description("Optional description")),
+		mcp.WithString("status_codes", mcp.Description("Expected HTTP status codes, e.g. '200-299' or '200,302'")),
+		mcp.WithString("body_regex", mcp.Description("Optional regex that response body must match")),
+		mcp.WithString("body_not_regex", mcp.Description("Optional regex that response body must NOT match")),
+		mcp.WithString("header_regex", mcp.Description("Optional regex matched against response headers")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		a := store.Assertion{
+			Name:         req.GetString("name", ""),
+			Description:  req.GetString("description", ""),
+			StatusCodes:  req.GetString("status_codes", "200-299"),
+			BodyRegex:    req.GetString("body_regex", ""),
+			BodyNotRegex: req.GetString("body_not_regex", ""),
+			HeaderRegex:  req.GetString("header_regex", ""),
+		}
+		if err := deps.Store.CreateAssertion(&a); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(a)
+	})
+
+	s.AddTool(mcp.NewTool("delete_assertion",
+		mcp.WithDescription("Delete an assertion rule"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Assertion ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		if err := deps.Store.DeleteAssertion(id); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{"deleted": true, "id": id})
+	})
+
+	// --- Tasks ---
+	s.AddTool(mcp.NewTool("list_tasks",
+		mcp.WithDescription("List all check-in tasks"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		items, err := deps.Store.ListTasks()
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(items)
+	})
+
+	s.AddTool(mcp.NewTool("get_task",
+		mcp.WithDescription("Get details of a single check-in task"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		t, err := deps.Store.GetTask(int64(req.GetInt("id", 0)))
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(t)
+	})
+
+	s.AddTool(mcp.NewTool("create_task",
+		mcp.WithDescription("Create a url or js check-in task"),
+		mcp.WithString("task_type", mcp.Description("Task type: 'url' (default) or 'js'")),
+		mcp.WithString("url", mcp.Description("Check-in URL (required for 'url' task)")),
+		mcp.WithString("script", mcp.Description("JavaScript code (required for 'js' task)")),
+		mcp.WithNumber("profile_id", mcp.Required(), mcp.Description("Profile ID")),
+		mcp.WithString("name", mcp.Description("Task name (auto-derived from URL if omitted)")),
+		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Optional task tags")),
+		mcp.WithNumber("assertion_id", mcp.Description("Optional reusable Assertion ID")),
+		mcp.WithString("method", mcp.Description("HTTP method, default GET")),
+		mcp.WithString("body", mcp.Description("Optional request body")),
+		mcp.WithString("cron_expr", mcp.Description("Cron schedule, default '~ 8 * * *' (daily 08:00)")),
+		mcp.WithNumber("max_retries", mcp.Description("Max retries on cron failure (-1 = unlimited until next cron, 0 = disabled)")),
+		mcp.WithString("notify_policy", mcp.Description("inherit | always | on_failure | never")),
+		mcp.WithBoolean("enabled", mcp.Description("Whether task is enabled, default true")),
+		mcp.WithBoolean("cache_cookie", mcp.Description("Cache CloudCookie cookies per task on success, default true")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		t := store.Task{
+			TaskType:        req.GetString("task_type", "url"),
+			URL:             req.GetString("url", ""),
+			Script:          req.GetString("script", ""),
+			Name:            req.GetString("name", ""),
+			Tags:            req.GetStringSlice("tags", nil),
+			ProfileID:       int64(req.GetInt("profile_id", 0)),
+			Method:          req.GetString("method", "GET"),
+			Body:            req.GetString("body", ""),
+			CronExpr:        req.GetString("cron_expr", "~ 8 * * *"),
+			TimeoutSeconds:  30,
+			FollowRedirects: true,
+			MaxRetries:      req.GetInt("max_retries", -1),
+			NotifyPolicy:    req.GetString("notify_policy", "inherit"),
+			Enabled:         req.GetBool("enabled", true),
+			CacheCookie:     req.GetBool("cache_cookie", true),
+		}
+		if aID := req.GetInt("assertion_id", 0); aID > 0 {
+			v := int64(aID)
+			t.AssertionID = &v
+		}
+		if err := deps.Store.CreateTask(&t); err != nil {
+			return errResult(err), nil
+		}
+		if deps.Scheduler != nil {
+			_ = deps.Scheduler.Reload()
+		}
+		return jsonResult(t)
+	})
+
+	s.AddTool(mcp.NewTool("update_task",
+		mcp.WithDescription("Update an existing check-in task"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
+		mcp.WithString("task_type", mcp.Description("Task type: 'url' or 'js'")),
+		mcp.WithString("name", mcp.Description("Task name")),
+		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Task tags")),
+		mcp.WithString("url", mcp.Description("Check-in URL")),
+		mcp.WithString("script", mcp.Description("JavaScript code (for 'js' task)")),
+		mcp.WithNumber("profile_id", mcp.Description("Profile ID")),
+		mcp.WithNumber("assertion_id", mcp.Description("Reusable Assertion ID (0 to clear)")),
+		mcp.WithString("method", mcp.Description("HTTP method")),
+		mcp.WithString("body", mcp.Description("Request body")),
+		mcp.WithString("cron_expr", mcp.Description("Cron expression")),
+		mcp.WithString("notify_policy", mcp.Description("Notify policy")),
+		mcp.WithBoolean("enabled", mcp.Description("Enabled")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		t, err := deps.Store.GetTask(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		args := req.GetArguments()
+		if _, ok := args["task_type"]; ok {
+			t.TaskType = req.GetString("task_type", t.TaskType)
+		}
+		if _, ok := args["name"]; ok {
+			t.Name = req.GetString("name", t.Name)
+		}
+		if _, ok := args["tags"]; ok {
+			t.Tags = req.GetStringSlice("tags", nil)
+		}
+		if _, ok := args["url"]; ok {
+			t.URL = req.GetString("url", t.URL)
+		}
+		if _, ok := args["script"]; ok {
+			t.Script = req.GetString("script", t.Script)
+		}
+		if _, ok := args["profile_id"]; ok {
+			t.ProfileID = int64(req.GetInt("profile_id", 0))
+		}
+		if _, ok := args["assertion_id"]; ok {
+			aID := req.GetInt("assertion_id", 0)
+			if aID <= 0 {
+				t.AssertionID = nil
+			} else {
+				v := int64(aID)
+				t.AssertionID = &v
+			}
+		}
+		if _, ok := args["method"]; ok {
+			t.Method = req.GetString("method", t.Method)
+		}
+		if _, ok := args["body"]; ok {
+			t.Body = req.GetString("body", t.Body)
+		}
+		if _, ok := args["cron_expr"]; ok {
+			t.CronExpr = req.GetString("cron_expr", t.CronExpr)
+		}
+		if _, ok := args["notify_policy"]; ok {
+			t.NotifyPolicy = req.GetString("notify_policy", t.NotifyPolicy)
+		}
+		if _, ok := args["enabled"]; ok {
+			t.Enabled = req.GetBool("enabled", t.Enabled)
+		}
+		if err := deps.Store.UpdateTask(&t); err != nil {
+			return errResult(err), nil
+		}
+		if deps.Scheduler != nil {
+			_ = deps.Scheduler.Reload()
+		}
+		return jsonResult(t)
+	})
+
+	s.AddTool(mcp.NewTool("delete_task",
+		mcp.WithDescription("Delete a check-in task"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		if err := deps.Store.DeleteTask(id); err != nil {
+			return errResult(err), nil
+		}
+		if deps.Scheduler != nil {
+			_ = deps.Scheduler.Reload()
+		}
+		return jsonResult(map[string]any{"deleted": true, "id": id})
+	})
+
+	s.AddTool(mcp.NewTool("run_task",
+		mcp.WithDescription("Execute a check-in task immediately and return the execution log"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		logEntry, err := deps.Runner.RunTask(ctx, id, "mcp")
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(logEntry)
+	})
+
+	// --- Logs ---
+	s.AddTool(mcp.NewTool("list_task_logs",
+		mcp.WithDescription("List recent check-in execution logs"),
+		mcp.WithNumber("task_id", mcp.Description("Optional task ID filter (0 = all)")),
+		mcp.WithNumber("limit", mcp.Description("Max rows to return, default 50")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		taskID := int64(req.GetInt("task_id", 0))
+		limit := req.GetInt("limit", 50)
+		logs, err := deps.Store.ListTaskLogs(taskID, limit)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(logs)
+	})
+
+	// --- Settings & Telegram ---
+	s.AddTool(mcp.NewTool("get_settings",
+		mcp.WithDescription("Get global settings including Telegram bot configuration"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cfg, err := deps.Store.GetSettings()
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(cfg)
+	})
+
+	s.AddTool(mcp.NewTool("update_settings",
+		mcp.WithDescription("Update global Telegram notification settings"),
+		mcp.WithString("telegram_bot_token", mcp.Description("Telegram Bot Token")),
+		mcp.WithString("telegram_chat_id", mcp.Description("Telegram Chat ID")),
+		mcp.WithString("telegram_notify_mode", mcp.Description("on_failure | always | never")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cfg, err := deps.Store.GetSettings()
+		if err != nil {
+			return errResult(err), nil
+		}
+		args := req.GetArguments()
+		if _, ok := args["telegram_bot_token"]; ok {
+			cfg.TelegramBotToken = req.GetString("telegram_bot_token", cfg.TelegramBotToken)
+		}
+		if _, ok := args["telegram_chat_id"]; ok {
+			cfg.TelegramChatID = req.GetString("telegram_chat_id", cfg.TelegramChatID)
+		}
+		if _, ok := args["telegram_notify_mode"]; ok {
+			cfg.TelegramNotifyMode = req.GetString("telegram_notify_mode", cfg.TelegramNotifyMode)
+		}
+		if err := deps.Store.SaveSettings(cfg); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(cfg)
+	})
+
+	s.AddTool(mcp.NewTool("test_telegram",
+		mcp.WithDescription("Send a test notification to the configured Telegram Bot"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cfg, err := deps.Store.GetSettings()
+		if err != nil {
+			return errResult(err), nil
+		}
+		msg := fmt.Sprintf("🔔 qdgo test notification at %s", time.Now().Format(time.RFC3339))
+		if err := deps.Notifier.Send(ctx, cfg, msg); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{"sent": true})
+	})
+
+	return s
+}
+
+func jsonResult(v any) (*mcp.CallToolResult, error) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return errResult(err), nil
+	}
+	return mcp.NewToolResultText(string(b)), nil
+}
+
+func parseStringMapArg(raw any) map[string]string {
+	out := make(map[string]string)
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return out
+	}
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		out[k] = fmt.Sprint(v)
+	}
+	return out
+}
+
+func errResult(err error) *mcp.CallToolResult {
+	return mcp.NewToolResultError(err.Error())
+}

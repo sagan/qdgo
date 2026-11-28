@@ -1,0 +1,1006 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mark3labs/mcp-go/server"
+
+	"github.com/sagan/qdgo/internal/auth"
+	"github.com/sagan/qdgo/internal/cloudcookie"
+	"github.com/sagan/qdgo/internal/mcpserver"
+	"github.com/sagan/qdgo/internal/notify"
+	"github.com/sagan/qdgo/internal/runner"
+	"github.com/sagan/qdgo/internal/scheduler"
+	"github.com/sagan/qdgo/internal/store"
+)
+
+type Server struct {
+	store     *store.Store
+	auth      *auth.Manager
+	runner    *runner.Runner
+	scheduler *scheduler.Scheduler
+	notifier  *notify.TelegramNotifier
+	mcpHTTP   http.Handler
+	spaFS     fs.FS
+	version   string
+}
+
+func NewServer(
+	st *store.Store,
+	authMgr *auth.Manager,
+	r *runner.Runner,
+	sched *scheduler.Scheduler,
+	notifier *notify.TelegramNotifier,
+	spaFS fs.FS,
+	version string,
+) *Server {
+	mcpSrv := mcpserver.NewMCPServer(mcpserver.Dependencies{
+		Store:     st,
+		Runner:    r,
+		Scheduler: sched,
+		Notifier:  notifier,
+		Version:   version,
+	})
+	mcpHandler := server.NewStreamableHTTPServer(mcpSrv)
+
+	return &Server{
+		store:     st,
+		auth:      authMgr,
+		runner:    r,
+		scheduler: sched,
+		notifier:  notifier,
+		mcpHTTP:   mcpHandler,
+		spaFS:     spaFS,
+		version:   version,
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Public endpoints
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+
+	// Protected API endpoints
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /api/v1/tls-profiles", s.handleListTLSProfiles)
+
+	apiMux.HandleFunc("GET /api/v1/profiles", s.handleListProfiles)
+	apiMux.HandleFunc("POST /api/v1/profiles", s.handleCreateProfile)
+	apiMux.HandleFunc("PUT /api/v1/profiles/{id}", s.handleUpdateProfile)
+	apiMux.HandleFunc("DELETE /api/v1/profiles/{id}", s.handleDeleteProfile)
+
+	apiMux.HandleFunc("GET /api/v1/cookies", s.handleListCookieSources)
+	apiMux.HandleFunc("POST /api/v1/cookies", s.handleCreateCookieSource)
+	apiMux.HandleFunc("PUT /api/v1/cookies/{id}", s.handleUpdateCookieSource)
+	apiMux.HandleFunc("DELETE /api/v1/cookies/{id}", s.handleDeleteCookieSource)
+	apiMux.HandleFunc("POST /api/v1/cookies/{id}/test", s.handleTestCookieSource)
+	apiMux.HandleFunc("GET /api/v1/cookies/{id}/entries", s.handleListCookieStoreEntries)
+	apiMux.HandleFunc("POST /api/v1/cookies/{id}/entries", s.handleUpsertCookieStoreEntry)
+	apiMux.HandleFunc("PUT /api/v1/cookies/{id}/entries/{entryId}", s.handleUpdateCookieStoreEntry)
+	apiMux.HandleFunc("DELETE /api/v1/cookies/{id}/entries/{entryId}", s.handleDeleteCookieStoreEntry)
+	apiMux.HandleFunc("POST /api/v1/cookies/{id}/import", s.handleImportCookieStoreHeader)
+
+	apiMux.HandleFunc("GET /api/v1/envs", s.handleListEnvs)
+	apiMux.HandleFunc("POST /api/v1/envs", s.handleCreateEnv)
+	apiMux.HandleFunc("PUT /api/v1/envs/{id}", s.handleUpdateEnv)
+	apiMux.HandleFunc("DELETE /api/v1/envs/{id}", s.handleDeleteEnv)
+
+	apiMux.HandleFunc("GET /api/v1/assertions", s.handleListAssertions)
+	apiMux.HandleFunc("POST /api/v1/assertions", s.handleCreateAssertion)
+	apiMux.HandleFunc("PUT /api/v1/assertions/{id}", s.handleUpdateAssertion)
+	apiMux.HandleFunc("DELETE /api/v1/assertions/{id}", s.handleDeleteAssertion)
+
+	apiMux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
+	apiMux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
+	apiMux.HandleFunc("PUT /api/v1/tasks/{id}", s.handleUpdateTask)
+	apiMux.HandleFunc("DELETE /api/v1/tasks/{id}", s.handleDeleteTask)
+	apiMux.HandleFunc("POST /api/v1/tasks/{id}/run", s.handleRunTask)
+
+	apiMux.HandleFunc("GET /api/v1/logs", s.handleListLogs)
+	apiMux.HandleFunc("DELETE /api/v1/logs", s.handleClearLogs)
+	apiMux.HandleFunc("GET /api/v1/logs/{id}", s.handleGetLog)
+
+	apiMux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
+	apiMux.HandleFunc("PUT /api/v1/settings", s.handleSaveSettings)
+	apiMux.HandleFunc("PUT /api/v1/settings/auth", s.handleUpdateAuthSettings)
+	apiMux.HandleFunc("POST /api/v1/settings/test-telegram", s.handleTestTelegram)
+
+	mux.Handle("/api/v1/", s.requireAdminAuth(apiMux))
+
+	// MCP Streamable HTTP endpoint (protected by separate MCP Bearer token)
+	mux.Handle("/mcp", s.requireMCPAuth(s.mcpHTTP))
+
+	// Embedded SPA fallback
+	if s.spaFS != nil {
+		fileServer := http.FileServer(http.FS(s.spaFS))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				writeError(w, http.StatusNotFound, "not found")
+				return
+			}
+			cleanPath := strings.TrimPrefix(r.URL.Path, "/")
+			if cleanPath == "" {
+				cleanPath = "index.html"
+			}
+			if _, err := fs.Stat(s.spaFS, cleanPath); err == nil {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+			// SPA history fallback -> index.html
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/"
+			fileServer.ServeHTTP(w, r2)
+		})
+	}
+
+	return withCORS(mux)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"version": s.version,
+		"time":    time.Now().UTC(),
+	})
+}
+
+func (s *Server) requireAdminAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.auth.VerifyRequest(r) {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requireMCPAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.auth.VerifyMCPRequest(r) {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, "unauthorized mcp token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	adminCfg, mcpCfg := s.auth.Status()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated":    s.auth.VerifyRequest(r),
+		"admin_configured": adminCfg,
+		"mcp_configured":   mcpCfg,
+	})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if !s.auth.VerifyAdminToken(strings.TrimSpace(body.Token)) {
+		writeError(w, http.StatusUnauthorized, "invalid admin token")
+		return
+	}
+	s.auth.IssueSessionCookie(w, r)
+	adminCfg, mcpCfg := s.auth.Status()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated":    true,
+		"admin_configured": adminCfg,
+		"mcp_configured":   mcpCfg,
+	})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	s.auth.ClearSessionCookie(w)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleUpdateAuthSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AdminToken         string `json:"admin_token"`
+		GenerateAdminToken bool   `json:"generate_admin_token"`
+		MCPToken           string `json:"mcp_token"`
+		GenerateMCPToken   bool   `json:"generate_mcp_token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	resp := map[string]any{"ok": true}
+	if body.GenerateAdminToken {
+		tok, err := auth.GenerateRandomToken(24)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := s.auth.SetAdminToken(tok); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.auth.IssueSessionCookie(w, r)
+		resp["generated_admin_token"] = tok
+	} else if strings.TrimSpace(body.AdminToken) != "" {
+		if err := s.auth.SetAdminToken(body.AdminToken); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.auth.IssueSessionCookie(w, r)
+	}
+	if body.GenerateMCPToken {
+		tok, err := auth.GenerateRandomToken(24)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := s.auth.SetMCPToken(tok); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		resp["generated_mcp_token"] = tok
+	} else if strings.TrimSpace(body.MCPToken) != "" {
+		if err := s.auth.SetMCPToken(body.MCPToken); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	adminCfg, mcpCfg := s.auth.Status()
+	resp["admin_configured"] = adminCfg
+	resp["mcp_configured"] = mcpCfg
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListTLSProfiles(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, runner.AvailableTLSProfiles())
+}
+
+// --- Profiles ---
+
+func (s *Server) handleListProfiles(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListProfiles()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.Profile{}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
+	var p store.Profile
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := s.store.CreateProfile(&p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var p store.Profile
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	p.ID = id
+	if err := s.store.UpdateProfile(&p); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "profile not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.DeleteProfile(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "profile not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.scheduler != nil {
+		_ = s.scheduler.Reload()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+// --- Cookies ---
+
+func (s *Server) handleListCookieSources(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListCookieSources()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.CookieSource{}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateCookieSource(w http.ResponseWriter, r *http.Request) {
+	var cs store.CookieSource
+	if err := json.NewDecoder(r.Body).Decode(&cs); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := s.store.CreateCookieSource(&cs); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, cs)
+}
+
+func (s *Server) handleUpdateCookieSource(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var cs store.CookieSource
+	if err := json.NewDecoder(r.Body).Decode(&cs); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	cs.ID = id
+	if err := s.store.UpdateCookieSource(&cs); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "cookie source not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cs)
+}
+
+func (s *Server) handleDeleteCookieSource(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.DeleteCookieSource(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "cookie source not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleTestCookieSource(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cs, err := s.store.GetCookieSource(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "cookie source not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if cs.Type != "cloudcookie" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":   true,
+			"type": cs.Type,
+		})
+		return
+	}
+	cc, err := cloudcookie.NewClient(cloudcookie.Config{
+		ServerURL:   cs.ServerURL,
+		E2EKey:      cs.E2EKey,
+		DefaultSlot: cs.Slot,
+		CacheTTL:    0,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	slots, err := cc.ListSlots(r.Context(), true)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"client_id": cc.ClientID(),
+		"slots":     slots,
+	})
+}
+
+func (s *Server) handleListCookieStoreEntries(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	entries, err := s.store.ListCookieStoreEntries(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if entries == nil {
+		entries = []store.CookieStoreEntry{}
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+func (s *Server) handleUpsertCookieStoreEntry(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var e store.CookieStoreEntry
+	if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	e.CookieSourceID = id
+	e.Domain = normalizeTargetDomain(e.Domain)
+	if err := s.store.UpsertCookieStoreEntry(&e); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, e)
+}
+
+func (s *Server) handleUpdateCookieStoreEntry(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	entryID, err := parseID(r.PathValue("entryId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var e store.CookieStoreEntry
+	if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	e.ID = entryID
+	e.CookieSourceID = id
+	e.Domain = normalizeTargetDomain(e.Domain)
+	if err := s.store.UpsertCookieStoreEntry(&e); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "cookie entry not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
+}
+
+func (s *Server) handleDeleteCookieStoreEntry(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	entryID, err := parseID(r.PathValue("entryId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.DeleteCookieStoreEntry(id, entryID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "cookie entry not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleImportCookieStoreHeader(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var body struct {
+		Target       string `json:"target"` // URL or domain
+		CookieHeader string `json:"cookie_header"`
+		Path         string `json:"path"`
+		Secure       bool   `json:"secure"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	domain, derivedPath, isHTTPS := parseCookieTarget(body.Target)
+	if domain == "" {
+		writeError(w, http.StatusBadRequest, "target domain or url is required")
+		return
+	}
+	path := strings.TrimSpace(body.Path)
+	if path == "" {
+		path = derivedPath
+	}
+	secure := body.Secure || isHTTPS
+
+	imported := 0
+	for _, part := range strings.Split(body.CookieHeader, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		eq := strings.IndexByte(part, '=')
+		if eq <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(part[:eq])
+		val := strings.TrimSpace(part[eq+1:])
+		if name == "" {
+			continue
+		}
+		if err := s.store.UpsertCookieStoreEntry(&store.CookieStoreEntry{
+			CookieSourceID: id,
+			Domain:         domain,
+			Path:           path,
+			Name:           name,
+			Value:          val,
+			Secure:         secure,
+		}); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		imported++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"imported": imported, "domain": domain, "path": path})
+}
+
+func normalizeTargetDomain(raw string) string {
+	d, _, _ := parseCookieTarget(raw)
+	if d != "" {
+		return d
+	}
+	return strings.TrimSpace(strings.ToLower(raw))
+}
+
+func parseCookieTarget(raw string) (domain string, path string, isHTTPS bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "/", false
+	}
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			p := u.EscapedPath()
+			if p == "" {
+				p = "/"
+			}
+			return strings.ToLower(u.Hostname()), p, strings.EqualFold(u.Scheme, "https")
+		}
+	}
+	return strings.ToLower(s), "/", false
+}
+
+// --- Envs ---
+
+func (s *Server) handleListEnvs(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListEnvs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.Env{}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateEnv(w http.ResponseWriter, r *http.Request) {
+	var e store.Env
+	if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := s.store.CreateEnv(&e); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, e)
+}
+
+func (s *Server) handleUpdateEnv(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var e store.Env
+	if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	e.ID = id
+	if err := s.store.UpdateEnv(&e); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "env not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
+}
+
+func (s *Server) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.DeleteEnv(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "env not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+// --- Assertions ---
+
+func (s *Server) handleListAssertions(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListAssertions()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.Assertion{}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateAssertion(w http.ResponseWriter, r *http.Request) {
+	var a store.Assertion
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := s.store.CreateAssertion(&a); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, a)
+}
+
+func (s *Server) handleUpdateAssertion(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var a store.Assertion
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	a.ID = id
+	if err := s.store.UpdateAssertion(&a); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "assertion not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
+func (s *Server) handleDeleteAssertion(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.DeleteAssertion(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "assertion not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+// --- Tasks ---
+
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListTasks()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.Task{}
+	}
+	if s.scheduler != nil {
+		nextTimes := s.scheduler.NextRunTimes()
+		for i := range items {
+			if next, ok := nextTimes[items[i].ID]; ok {
+				t := next
+				items[i].NextRunAt = &t
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	var t store.Task
+	// Default FollowRedirects, Enabled, CacheCookie, and MaxRetries (-1 = unlimited until next cron)
+	t.FollowRedirects = true
+	t.Enabled = true
+	t.CacheCookie = true
+	t.MaxRetries = -1
+	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := s.store.CreateTask(&t); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.scheduler != nil {
+		_ = s.scheduler.Reload()
+	}
+	writeJSON(w, http.StatusCreated, t)
+}
+
+func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	existing, err := s.store.GetTask(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := json.NewDecoder(r.Body).Decode(&existing); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	existing.ID = id
+	if err := s.store.UpdateTask(&existing); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.scheduler != nil {
+		_ = s.scheduler.Reload()
+	}
+	writeJSON(w, http.StatusOK, existing)
+}
+
+func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.DeleteTask(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.scheduler != nil {
+		_ = s.scheduler.Reload()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	debugParam := strings.TrimSpace(r.URL.Query().Get("debug"))
+	debug := debugParam == "true" || debugParam == "1"
+	logEntry, err := s.runner.RunTaskWithDebug(r.Context(), id, "manual", debug)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, logEntry)
+}
+
+// --- Logs ---
+
+func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
+	var taskID int64
+	if raw := r.URL.Query().Get("task_id"); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			taskID = v
+		}
+	}
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			limit = v
+		}
+	}
+	items, err := s.store.ListTaskLogs(taskID, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.TaskLog{}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	item, err := s.store.GetTaskLog(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "log not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
+	var taskID int64
+	if raw := r.URL.Query().Get("task_id"); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			taskID = v
+		}
+	}
+	if err := s.store.ClearTaskLogs(taskID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"cleared": true})
+}
+
+// --- Settings ---
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	var cfg store.Settings
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := s.store.SaveSettings(cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	saved, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	msg := fmt.Sprintf("🔔 qdgo test notification at %s", time.Now().Format(time.RFC3339))
+	if err := s.notifier.Send(r.Context(), cfg, msg); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"sent": true})
+}
+
+// --- Helpers ---
+
+func parseID(raw string) (int64, error) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, errors.New("invalid id")
+	}
+	return id, nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

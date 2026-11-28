@@ -1,0 +1,252 @@
+export interface TLSProfileInfo {
+  id: string;
+  label: string;
+  chrome_major: string;
+  default_ua: string;
+}
+
+export interface Profile {
+  id: number;
+  name: string;
+  description: string;
+  note: string;
+  tls_profile: string;
+  user_agent: string;
+  accept_language: string;
+  cookie_source_id: number | null;
+  env_id: number | null;
+  proxy_url: string;
+  custom_headers: Record<string, string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CookieSource {
+  id: number;
+  name: string;
+  type: "cloudcookie" | "cookie_store" | "none";
+  server_url: string;
+  e2e_key: string;
+  slot: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CookieStoreEntry {
+  id: number;
+  cookie_source_id: number;
+  domain: string;
+  path: string;
+  name: string;
+  value: string;
+  secure: boolean;
+  http_only: boolean;
+  host_only: boolean;
+  expires_at: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CloudCookieSlotSummary {
+  slot: number;
+  name: string;
+  created_at?: number;
+  updated_at?: number;
+  version?: number;
+  size_bytes?: number;
+}
+
+export interface Env {
+  id: number;
+  name: string;
+  description: string;
+  vars: Record<string, string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Assertion {
+  id: number;
+  name: string;
+  description: string;
+  status_codes: string;
+  body_regex: string;
+  body_not_regex: string;
+  header_regex: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Task {
+  id: number;
+  name: string;
+  tags: string[];
+  task_type: string;
+  profile_id: number;
+  assertion_id: number | null;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string;
+  script: string;
+  cron_expr: string;
+  timeout_seconds: number;
+  follow_redirects: boolean;
+  max_retries: number;
+  success_status_codes: string;
+  success_keyword: string;
+  failure_keyword: string;
+  notify_policy: "inherit" | "always" | "on_failure" | "never";
+  enabled: boolean;
+  debug_mode: boolean;
+  cache_cookie: boolean;
+  last_run_at: string | null;
+  next_run_at?: string | null;
+  last_status: string;
+  last_http_status: number;
+  last_message: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskLog {
+  id: number;
+  task_id: number;
+  task_name: string;
+  profile_name: string;
+  status: "success" | "failed";
+  http_status: number;
+  duration_ms: number;
+  cookies_used: number;
+  message: string;
+  response_snippet: string;
+  debug_log?: string;
+  has_debug_log?: boolean;
+  triggered_by: string;
+  created_at: string;
+}
+
+export interface Settings {
+  telegram_bot_token: string;
+  telegram_chat_id: string;
+  telegram_notify_mode: "on_failure" | "always" | "never";
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  admin_configured: boolean;
+  mcp_configured: boolean;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: "include",
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () => request<{ ok: boolean; version: string; time: string }>("/api/v1/health"),
+  authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
+  login: (token: string) =>
+    request<AuthStatus>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ token }) }),
+  logout: () => request<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
+  updateAuthSettings: (payload: {
+    admin_token?: string;
+    generate_admin_token?: boolean;
+    mcp_token?: string;
+    generate_mcp_token?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      generated_admin_token?: string;
+      generated_mcp_token?: string;
+      admin_configured: boolean;
+      mcp_configured: boolean;
+    }>("/api/v1/settings/auth", { method: "PUT", body: JSON.stringify(payload) }),
+  listTLSProfiles: () => request<TLSProfileInfo[]>("/api/v1/tls-profiles"),
+
+  listProfiles: () => request<Profile[]>("/api/v1/profiles"),
+  createProfile: (p: Partial<Profile>) =>
+    request<Profile>("/api/v1/profiles", { method: "POST", body: JSON.stringify(p) }),
+  updateProfile: (id: number, p: Partial<Profile>) =>
+    request<Profile>(`/api/v1/profiles/${id}`, { method: "PUT", body: JSON.stringify(p) }),
+  deleteProfile: (id: number) => request<{ deleted: boolean }>(`/api/v1/profiles/${id}`, { method: "DELETE" }),
+
+  listCookieSources: () => request<CookieSource[]>("/api/v1/cookies"),
+  createCookieSource: (cs: Partial<CookieSource>) =>
+    request<CookieSource>("/api/v1/cookies", { method: "POST", body: JSON.stringify(cs) }),
+  updateCookieSource: (id: number, cs: Partial<CookieSource>) =>
+    request<CookieSource>(`/api/v1/cookies/${id}`, { method: "PUT", body: JSON.stringify(cs) }),
+  deleteCookieSource: (id: number) => request<{ deleted: boolean }>(`/api/v1/cookies/${id}`, { method: "DELETE" }),
+  testCookieSource: (id: number) =>
+    request<{ ok: boolean; client_id?: string; slots?: CloudCookieSlotSummary[] }>(`/api/v1/cookies/${id}/test`, {
+      method: "POST",
+    }),
+  listCookieStoreEntries: (sourceId: number) => request<CookieStoreEntry[]>(`/api/v1/cookies/${sourceId}/entries`),
+  upsertCookieStoreEntry: (sourceId: number, entry: Partial<CookieStoreEntry>) =>
+    request<CookieStoreEntry>(`/api/v1/cookies/${sourceId}/entries`, {
+      method: "POST",
+      body: JSON.stringify(entry),
+    }),
+  deleteCookieStoreEntry: (sourceId: number, entryId: number) =>
+    request<{ deleted: boolean }>(`/api/v1/cookies/${sourceId}/entries/${entryId}`, {
+      method: "DELETE",
+    }),
+  importCookieStoreHeader: (
+    sourceId: number,
+    payload: { target: string; cookie_header: string; path?: string; secure?: boolean },
+  ) =>
+    request<{ imported: number; domain: string; path: string }>(`/api/v1/cookies/${sourceId}/import`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listTasks: () => request<Task[]>("/api/v1/tasks"),
+  createTask: (t: Partial<Task>) => request<Task>("/api/v1/tasks", { method: "POST", body: JSON.stringify(t) }),
+  updateTask: (id: number, t: Partial<Task>) =>
+    request<Task>(`/api/v1/tasks/${id}`, { method: "PUT", body: JSON.stringify(t) }),
+  deleteTask: (id: number) => request<{ deleted: boolean }>(`/api/v1/tasks/${id}`, { method: "DELETE" }),
+  runTask: (id: number, debug = false) =>
+    request<TaskLog>(`/api/v1/tasks/${id}/run${debug ? "?debug=true" : ""}`, { method: "POST" }),
+
+  listEnvs: () => request<Env[]>("/api/v1/envs"),
+  createEnv: (e: Partial<Env>) =>
+    request<Env>("/api/v1/envs", { method: "POST", body: JSON.stringify(e) }),
+  updateEnv: (id: number, e: Partial<Env>) =>
+    request<Env>(`/api/v1/envs/${id}`, { method: "PUT", body: JSON.stringify(e) }),
+  deleteEnv: (id: number) => request<{ deleted: boolean }>(`/api/v1/envs/${id}`, { method: "DELETE" }),
+
+  listAssertions: () => request<Assertion[]>("/api/v1/assertions"),
+  createAssertion: (a: Partial<Assertion>) =>
+    request<Assertion>("/api/v1/assertions", { method: "POST", body: JSON.stringify(a) }),
+  updateAssertion: (id: number, a: Partial<Assertion>) =>
+    request<Assertion>(`/api/v1/assertions/${id}`, { method: "PUT", body: JSON.stringify(a) }),
+  deleteAssertion: (id: number) => request<{ deleted: boolean }>(`/api/v1/assertions/${id}`, { method: "DELETE" }),
+
+  listLogs: (taskId?: number, limit = 100) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (taskId && taskId > 0) params.set("task_id", String(taskId));
+    return request<TaskLog[]>(`/api/v1/logs?${params.toString()}`);
+  },
+  getLog: (id: number) => request<TaskLog>(`/api/v1/logs/${id}`),
+  clearLogs: (taskId?: number) => {
+    const params = new URLSearchParams();
+    if (taskId && taskId > 0) params.set("task_id", String(taskId));
+    const qs = params.toString();
+    return request<{ cleared: boolean }>(`/api/v1/logs${qs ? `?${qs}` : ""}`, { method: "DELETE" });
+  },
+
+  getSettings: () => request<Settings>("/api/v1/settings"),
+  saveSettings: (s: Settings) => request<Settings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(s) }),
+  testTelegram: () => request<{ sent: boolean }>("/api/v1/settings/test-telegram", { method: "POST" }),
+};

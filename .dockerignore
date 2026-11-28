@@ -1,0 +1,6 @@
+.git
+.github
+qdgo
+release-assets
+frontend/node_modules
+frontend/dist

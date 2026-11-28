@@ -1,0 +1,449 @@
+package runner
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	fhttp "github.com/bogdanfinn/fhttp"
+
+	"github.com/sagan/qdgo/internal/store"
+)
+
+func TestEvaluateResponse(t *testing.T) {
+	ok, _ := evaluateResponse(200, "ok", store.Task{})
+	if !ok {
+		t.Fatal("expected 200 to pass by default")
+	}
+	ok, _ = evaluateResponse(500, "err", store.Task{})
+	if ok {
+		t.Fatal("expected 500 to fail by default")
+	}
+
+	assertion := &store.Assertion{
+		Name:         "JSON OK",
+		StatusCodes:  "200,302",
+		BodyRegex:    `"ok"\s*:\s*true`,
+		BodyNotRegex: `"error"\s*:`,
+	}
+	ok, _ = evaluateResponseWithAssertion(200, "", `{"ok": true}`, store.Task{}, assertion)
+	if !ok {
+		t.Fatal("expected assertion regex to pass")
+	}
+	ok, _ = evaluateResponseWithAssertion(302, "", `{"ok": true}`, store.Task{}, assertion)
+	if !ok {
+		t.Fatal("expected 302 with matching body to pass")
+	}
+	ok, _ = evaluateResponseWithAssertion(200, "", `{"ok": true, "error": "expired"}`, store.Task{}, assertion)
+	if ok {
+		t.Fatal("expected body_not_regex to fail")
+	}
+}
+
+func TestApplyBrowserHeadersWin11Chrome(t *testing.T) {
+	req, err := fhttp.NewRequest(fhttp.MethodGet, "https://example.com/checkin", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preset := lookupTLSPreset("chrome_154")
+	profile := store.Profile{
+		TLSProfile:     "chrome_154",
+		AcceptLanguage: "en-US,en;q=0.9",
+	}
+	task := store.Task{
+		URL: "https://example.com/checkin",
+	}
+	applyBrowserHeaders(req, preset, profile, task, "sid=abc")
+
+	ua := req.Header.Get("user-agent")
+	if !strings.Contains(ua, "Windows NT 10.0; Win64; x64") || !strings.Contains(ua, "Chrome/154.0.0.0") {
+		t.Fatalf("unexpected default UA: %q", ua)
+	}
+	if req.Header.Get("sec-ch-ua-platform") != `"Windows"` {
+		t.Fatalf("unexpected platform: %q", req.Header.Get("sec-ch-ua-platform"))
+	}
+	if req.Header.Get("cookie") != "sid=abc" {
+		t.Fatalf("unexpected cookie: %q", req.Header.Get("cookie"))
+	}
+}
+
+func TestRunnerEndToEndLocalServer(t *testing.T) {
+	var gotCookie, gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCookie = r.Header.Get("Cookie")
+		gotUA = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"msg":"signed in"}`))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cs := store.CookieSource{
+		Name: "Built-in Store",
+		Type: "cookie_store",
+	}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertCookieStoreEntry(&store.CookieStoreEntry{
+		CookieSourceID: cs.ID,
+		Domain:         "127.0.0.1",
+		Path:           "/",
+		Name:           "session",
+		Value:          "hello_world",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Cookie for a different domain must NOT be sent
+	if err := st.UpsertCookieStoreEntry(&store.CookieStoreEntry{
+		CookieSourceID: cs.ID,
+		Domain:         "other.example.com",
+		Path:           "/",
+		Name:           "secret",
+		Value:          "should_not_leak",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertion := store.Assertion{
+		Name:      "Signed In",
+		BodyRegex: "signed in",
+	}
+	if err := st.CreateAssertion(&assertion); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	p := profiles[0]
+	p.DefaultCookieSourceID = &cs.ID
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+	task := store.Task{
+		URL:         srv.URL + "/api/checkin",
+		ProfileID:   p.ID,
+		AssertionID: &assertion.ID,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	logEntry, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if logEntry.Status != "success" || logEntry.HTTPStatus != 200 {
+		t.Fatalf("unexpected logEntry: %+v", logEntry)
+	}
+	if gotCookie != "session=hello_world" {
+		t.Fatalf("expected cookie 'session=hello_world', got %q", gotCookie)
+	}
+	if !strings.Contains(gotUA, "Windows NT 10.0; Win64; x64") {
+		t.Fatalf("expected Win11 Chrome UA, got %q", gotUA)
+	}
+}
+
+func TestRunnerEnvSubst(t *testing.T) {
+	var gotPath, gotQuery, gotAuth, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		gotAuth = r.Header.Get("Authorization")
+		b := make([]byte, 256)
+		n, _ := r.Body.Read(b)
+		gotBody = string(b[:n])
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	env := store.Env{
+		Name: "Checkin Env",
+		Vars: map[string]string{
+			"TOKEN":    "tok-abc-123",
+			"ENDPOINT": "checkin",
+		},
+	}
+	if err := st.CreateEnv(&env); err != nil {
+		t.Fatal(err)
+	}
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	p := profiles[0]
+	p.EnvID = &env.ID
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+
+	task := store.Task{
+		TaskType:  "url",
+		ProfileID: p.ID,
+		URL:       srv.URL + "/api/${ENDPOINT}?mode=${MODE:-daily}",
+		Method:    "POST",
+		Headers: map[string]string{
+			"Authorization": "Bearer ${TOKEN}",
+		},
+		Body: `{"token":"${TOKEN}","region":"${REGION:-us}"}`,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	logEntry, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if logEntry.Status != "success" || logEntry.HTTPStatus != 200 {
+		t.Fatalf("unexpected logEntry: %+v", logEntry)
+	}
+	if gotPath != "/api/checkin" {
+		t.Fatalf("expected path /api/checkin, got %q", gotPath)
+	}
+	if gotQuery != "mode=daily" {
+		t.Fatalf("expected query mode=daily, got %q", gotQuery)
+	}
+	if gotAuth != "Bearer tok-abc-123" {
+		t.Fatalf("expected Authorization header 'Bearer tok-abc-123', got %q", gotAuth)
+	}
+	if gotBody != `{"token":"tok-abc-123","region":"us"}` {
+		t.Fatalf("expected substituted body, got %q", gotBody)
+	}
+}
+
+func TestRunnerDebugLogging(t *testing.T) {
+	largeText := strings.Repeat("A", maxDebugBodyBytes+256)
+	binaryPayload := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02}
+
+	mode := "text"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Test-Resp", "resp-val")
+		switch mode {
+		case "text":
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true,"hello":"world"}`))
+		case "large":
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(largeText))
+		case "binary":
+			w.Header().Set("Content-Type", "image/png")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(binaryPayload)
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+
+	task := store.Task{
+		TaskType:  "url",
+		ProfileID: profiles[0].ID,
+		URL:       srv.URL + "/checkin",
+		Method:    "GET",
+		Headers: map[string]string{
+			"X-Custom-Req": "req-val",
+		},
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+
+	// 1. Normal run should NOT produce DebugLog
+	normalLog, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask normal: %v", err)
+	}
+	if normalLog.HasDebugLog || normalLog.DebugLog != "" {
+		t.Fatalf("expected no debug log on normal run, got len=%d", len(normalLog.DebugLog))
+	}
+
+	// 2. RunTaskWithDebug(..., true) should capture request headers, response headers, and text body
+	dbgLog, err := r.RunTaskWithDebug(context.Background(), task.ID, "manual", true)
+	if err != nil {
+		t.Fatalf("RunTaskWithDebug: %v", err)
+	}
+	if !dbgLog.HasDebugLog || dbgLog.DebugLog == "" {
+		t.Fatal("expected non-empty debug log")
+	}
+	for _, want := range []string{
+		"=== Request ===",
+		"GET " + srv.URL + "/checkin",
+		"X-Custom-Req: req-val",
+		"User-Agent:",
+		"=== Response ===",
+		"X-Test-Resp: resp-val",
+		"=== Response Body ===",
+		`{"ok":true,"hello":"world"}`,
+	} {
+		if !strings.Contains(dbgLog.DebugLog, want) {
+			t.Fatalf("debug log missing %q:\n%s", want, dbgLog.DebugLog)
+		}
+	}
+
+	// 3. Per-task DebugMode=true should capture debug log on normal RunTask, and truncate >1MiB text body
+	task.DebugMode = true
+	if err := st.UpdateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+	mode = "large"
+	largeLog, err := r.RunTask(context.Background(), task.ID, "cron")
+	if err != nil {
+		t.Fatalf("RunTask large: %v", err)
+	}
+	if !strings.Contains(largeLog.DebugLog, "...(truncated at 1 MiB)") {
+		t.Fatalf("expected 1 MiB truncation marker in debug log")
+	}
+
+	// 4. Binary response body should be omitted
+	mode = "binary"
+	binLog, err := r.RunTask(context.Background(), task.ID, "cron")
+	if err != nil {
+		t.Fatalf("RunTask binary: %v", err)
+	}
+	if !strings.Contains(binLog.DebugLog, "[binary body omitted:") {
+		t.Fatalf("expected binary body omitted message, got:\n%s", binLog.DebugLog)
+	}
+}
+
+func TestRunnerTaskCookieCache(t *testing.T) {
+	var gotCookie string
+	respCode := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCookie = r.Header.Get("Cookie")
+		w.WriteHeader(respCode)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Unreachable CloudCookie server: only succeeds if cache is used
+	cs := store.CookieSource{
+		Name:      "CloudCookie",
+		Type:      "cloudcookie",
+		ServerURL: "http://127.0.0.1:1",
+		E2EKey:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Slot:      1,
+	}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatal(err)
+	}
+	p := profiles[0]
+	p.DefaultCookieSourceID = &cs.ID
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+
+	task1 := store.Task{
+		TaskType:    "url",
+		ProfileID:   p.ID,
+		URL:         srv.URL + "/checkin",
+		Method:      "GET",
+		CacheCookie: true,
+	}
+	if err := st.CreateTask(&task1); err != nil {
+		t.Fatal(err)
+	}
+	task2 := store.Task{
+		TaskType:    "url",
+		ProfileID:   p.ID,
+		URL:         srv.URL + "/checkin",
+		Method:      "GET",
+		CacheCookie: true,
+	}
+	if err := st.CreateTask(&task2); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	// Seed cache for task1
+	if err := st.SetTaskCookieCache(task1.ID, cs.ID, `{"cookies":{"127.0.0.1":[{"name":"sid","value":"cached123","domain":"127.0.0.1","path":"/"}]}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. task1 uses cached cookie without hitting CloudCookie server
+	log1, err := r.RunTask(context.Background(), task1.ID, "manual")
+	if err != nil || log1.Status != "success" {
+		t.Fatalf("expected task1 success from cache, got %+v err=%v", log1, err)
+	}
+	if gotCookie != "sid=cached123" {
+		t.Fatalf("expected cached cookie 'sid=cached123', got %q", gotCookie)
+	}
+
+	// 2. task2 must NOT share task1's cache (fails trying to reach CloudCookie server)
+	log2, err := r.RunTask(context.Background(), task2.ID, "manual")
+	if err != nil || log2.Status != "failed" || !strings.Contains(log2.Message, "cookie error") {
+		t.Fatalf("expected task2 to not share task1 cache and fail cookie fetch, got %+v err=%v", log2, err)
+	}
+
+	// 3. Network layer error on task1 must NOT clear task1's cache
+	srvURL := srv.URL
+	srv.Close()
+	netLog, err := r.RunTask(context.Background(), task1.ID, "manual")
+	if err != nil || netLog.Status != "failed" {
+		t.Fatalf("expected network failure, got %+v err=%v", netLog, err)
+	}
+	csID, cachedJSON, err := st.GetTaskCookieCache(task1.ID)
+	if err != nil || csID != cs.ID || cachedJSON == "" {
+		t.Fatalf("expected cache preserved on network error, got csID=%d json=%q err=%v", csID, cachedJSON, err)
+	}
+	_ = srvURL
+
+	// 4. HTTP layer error (e.g. 401) must clear task1's cache
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("unauthorized"))
+	}))
+	defer srv2.Close()
+	task1.URL = srv2.URL + "/checkin"
+	if err := st.UpdateTask(&task1); err != nil {
+		t.Fatal(err)
+	}
+	httpLog, err := r.RunTask(context.Background(), task1.ID, "manual")
+	if err != nil || httpLog.Status != "failed" || httpLog.HTTPStatus != 401 {
+		t.Fatalf("expected 401 HTTP failure, got %+v err=%v", httpLog, err)
+	}
+	csID, cachedJSON, err = st.GetTaskCookieCache(task1.ID)
+	if err != nil || csID != 0 || cachedJSON != "" {
+		t.Fatalf("expected cache cleared on HTTP 401 error, got csID=%d json=%q err=%v", csID, cachedJSON, err)
+	}
+}

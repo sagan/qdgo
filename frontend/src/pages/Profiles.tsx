@@ -1,0 +1,343 @@
+import { useEffect, useState } from 'react';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControl,
+  IconButton,
+  InputLabel,
+  MenuItem,
+  Select,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from '@mui/material';
+import AddIcon from '@mui/icons-material/Add';
+import EditIcon from '@mui/icons-material/Edit';
+import DeleteIcon from '@mui/icons-material/Delete';
+import { api, CookieSource, Env, Profile, TLSProfileInfo } from '../api/client';
+
+interface ProfileForm {
+  id?: number;
+  name: string;
+  description: string;
+  note: string;
+  tls_profile: string;
+  user_agent: string;
+  accept_language: string;
+  cookie_source_id: number | '';
+  env_id: number | '';
+  proxy_url: string;
+}
+
+const emptyProfile: ProfileForm = {
+  name: '',
+  description: '',
+  note: '',
+  tls_profile: 'latest',
+  user_agent: '',
+  accept_language: 'en-US,en;q=0.9',
+  cookie_source_id: '',
+  env_id: '',
+  proxy_url: '',
+};
+
+export default function Profiles() {
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [sources, setSources] = useState<CookieSource[]>([]);
+  const [envs, setEnvs] = useState<Env[]>([]);
+  const [tlsProfiles, setTlsProfiles] = useState<TLSProfileInfo[]>([]);
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState<ProfileForm>(emptyProfile);
+  const [error, setError] = useState('');
+
+  const load = async () => {
+    try {
+      const [p, cs, envList, tls] = await Promise.all([
+        api.listProfiles(),
+        api.listCookieSources(),
+        api.listEnvs(),
+        api.listTLSProfiles(),
+      ]);
+      setProfiles(p);
+      setSources(cs);
+      setEnvs(envList);
+      setTlsProfiles(tls);
+      setError('');
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const handleSave = async () => {
+    try {
+      const payload: Partial<Profile> = {
+        name: form.name.trim(),
+        description: form.description,
+        note: form.note,
+        tls_profile: form.tls_profile,
+        user_agent: form.user_agent.trim(),
+        accept_language: form.accept_language.trim() || 'en-US,en;q=0.9',
+        cookie_source_id:
+          form.cookie_source_id === '' ? null : Number(form.cookie_source_id),
+        env_id: form.env_id === '' ? null : Number(form.env_id),
+        proxy_url: form.proxy_url.trim(),
+      };
+      if (form.id) {
+        await api.updateProfile(form.id, payload);
+      } else {
+        await api.createProfile(payload);
+      }
+      setOpen(false);
+      await load();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    try {
+      await api.deleteProfile(id);
+      await load();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const sourceName = (id: number | null) =>
+    id ? sources.find((s) => s.id === id)?.name || `#${id}` : 'None';
+
+  const envName = (id: number | null) =>
+    id ? envs.find((e) => e.id === id)?.name || `#${id}` : 'None';
+
+  return (
+    <Stack spacing={2.5}>
+      <Box display="flex" justifyContent="space-between" alignItems="center">
+        <Box>
+          <Typography variant="h5" fontWeight={700}>
+            Profiles
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            Manage separate self-use identities with distinct TLS/HTTP2 fingerprints, User-Agents, proxies, and cookies.
+          </Typography>
+        </Box>
+        <Button
+          variant="contained"
+          startIcon={<AddIcon />}
+          onClick={() => {
+            setForm(emptyProfile);
+            setOpen(true);
+          }}
+        >
+          Add Profile
+        </Button>
+      </Box>
+
+      {error && <Alert severity="error">{error}</Alert>}
+
+      <Card>
+        <Table>
+          <TableHead>
+            <TableRow>
+              <TableCell>Name / Note</TableCell>
+              <TableCell>TLS / HTTP2 Fingerprint</TableCell>
+              <TableCell>Cookie Source / Env</TableCell>
+              <TableCell>Language / Proxy</TableCell>
+              <TableCell align="right">Actions</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {profiles.map((p) => (
+              <TableRow key={p.id}>
+                <TableCell>
+                  <Typography fontWeight={600}>{p.name}</Typography>
+                  {p.description && (
+                    <Typography variant="caption" display="block" color="text.secondary">
+                      {p.description}
+                    </Typography>
+                  )}
+                  {p.note && (
+                    <Typography variant="caption" display="block" color="primary.main">
+                      Note: {p.note}
+                    </Typography>
+                  )}
+                </TableCell>
+                <TableCell>
+                  <Chip size="small" label={p.tls_profile} color="primary" variant="outlined" />
+                  <Typography variant="caption" display="block" color="text.secondary" sx={{ mt: 0.5 }}>
+                    {p.user_agent ? p.user_agent : 'Auto Win11 x86_64 Chrome UA'}
+                  </Typography>
+                </TableCell>
+                <TableCell>
+                  <Typography variant="body2">{sourceName(p.cookie_source_id)}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    Env: {envName(p.env_id)}
+                  </Typography>
+                </TableCell>
+                <TableCell>
+                  <Typography variant="body2">{p.accept_language}</Typography>
+                  {p.proxy_url && (
+                    <Typography variant="caption" color="text.secondary">
+                      Proxy: {p.proxy_url}
+                    </Typography>
+                  )}
+                </TableCell>
+                <TableCell align="right">
+                  <IconButton
+                    onClick={() => {
+                      setForm({
+                        id: p.id,
+                        name: p.name,
+                        description: p.description,
+                        note: p.note,
+                        tls_profile: p.tls_profile,
+                        user_agent: p.user_agent,
+                        accept_language: p.accept_language,
+                        cookie_source_id: p.cookie_source_id ?? '',
+                        env_id: p.env_id ?? '',
+                        proxy_url: p.proxy_url,
+                      });
+                      setOpen(true);
+                    }}
+                  >
+                    <EditIcon />
+                  </IconButton>
+                  <IconButton
+                    color="error"
+                    disabled={profiles.length <= 1}
+                    onClick={() => handleDelete(p.id)}
+                  >
+                    <DeleteIcon />
+                  </IconButton>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+
+      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>{form.id ? 'Edit Profile' : 'Create Profile'}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField
+              label="Profile Name *"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              fullWidth
+            />
+            <TextField
+              label="Description"
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              fullWidth
+            />
+            <TextField
+              label="Note (custom remark)"
+              value={form.note}
+              onChange={(e) => setForm({ ...form, note: e.target.value })}
+              multiline
+              minRows={2}
+              fullWidth
+            />
+            <FormControl fullWidth>
+              <InputLabel>TLS / HTTP2 Fingerprint</InputLabel>
+              <Select
+                label="TLS / HTTP2 Fingerprint"
+                value={form.tls_profile}
+                onChange={(e) => setForm({ ...form, tls_profile: e.target.value })}
+              >
+                {tlsProfiles.map((tp) => (
+                  <MenuItem key={tp.id} value={tp.id}>
+                    {tp.label}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl fullWidth>
+              <InputLabel>Cookie Source</InputLabel>
+              <Select
+                label="Cookie Source"
+                value={form.cookie_source_id}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    cookie_source_id: e.target.value === '' ? '' : Number(e.target.value),
+                  })
+                }
+              >
+                <MenuItem value="">None</MenuItem>
+                {sources.map((s) => (
+                  <MenuItem key={s.id} value={s.id}>
+                    {s.name} ({s.type})
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl fullWidth>
+              <InputLabel>Env</InputLabel>
+              <Select
+                label="Env"
+                value={form.env_id}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    env_id: e.target.value === '' ? '' : Number(e.target.value),
+                  })
+                }
+              >
+                <MenuItem value="">None</MenuItem>
+                {envs.map((env) => (
+                  <MenuItem key={env.id} value={env.id}>
+                    {env.name} ({Object.keys(env.vars || {}).length} vars)
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <TextField
+              label="Custom User-Agent (optional)"
+              placeholder="Leave empty to auto-match Windows 11 x86_64 Chrome"
+              value={form.user_agent}
+              onChange={(e) => setForm({ ...form, user_agent: e.target.value })}
+              fullWidth
+            />
+            <TextField
+              label="Accept-Language"
+              value={form.accept_language}
+              onChange={(e) => setForm({ ...form, accept_language: e.target.value })}
+              fullWidth
+            />
+            <TextField
+              label="Proxy URL (optional)"
+              placeholder="http://127.0.0.1:7890 or socks5://127.0.0.1:1080"
+              value={form.proxy_url}
+              onChange={(e) => setForm({ ...form, proxy_url: e.target.value })}
+              fullWidth
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setOpen(false)}>Cancel</Button>
+          <Button variant="contained" onClick={handleSave} disabled={!form.name.trim()}>
+            Save
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Stack>
+  );
+}

@@ -1,0 +1,1255 @@
+package store
+
+import (
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sagan/qdgo/internal/cronx"
+	_ "modernc.org/sqlite"
+)
+
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+var ErrNotFound = errors.New("record not found")
+
+type Store struct {
+	db *sql.DB
+}
+
+type Profile struct {
+	ID                    int64             `json:"id"`
+	Name                  string            `json:"name"`
+	Description           string            `json:"description"`
+	Note                  string            `json:"note"`
+	TLSProfile            string            `json:"tls_profile"`
+	UserAgent             string            `json:"user_agent"`
+	AcceptLanguage        string            `json:"accept_language"`
+	DefaultCookieSourceID *int64            `json:"cookie_source_id"`
+	EnvID                 *int64            `json:"env_id"`
+	ProxyURL              string            `json:"proxy_url"`
+	CustomHeaders         map[string]string `json:"custom_headers"`
+	CreatedAt             time.Time         `json:"created_at"`
+	UpdatedAt             time.Time         `json:"updated_at"`
+}
+
+type CookieSource struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	Type      string    `json:"type"` // "cloudcookie" | "cookie_store" | "none"
+	ServerURL string    `json:"server_url"`
+	E2EKey    string    `json:"e2e_key"`
+	Slot      uint32    `json:"slot"` // 0 = auto-discover
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type CookieStoreEntry struct {
+	ID             int64     `json:"id"`
+	CookieSourceID int64     `json:"cookie_source_id"`
+	Domain         string    `json:"domain"`
+	Path           string    `json:"path"`
+	Name           string    `json:"name"`
+	Value          string    `json:"value"`
+	Secure         bool      `json:"secure"`
+	HTTPOnly       bool      `json:"http_only"`
+	HostOnly       bool      `json:"host_only"`
+	ExpiresAt      int64     `json:"expires_at"` // 0 = session / never expires
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type Env struct {
+	ID          int64             `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Vars        map[string]string `json:"vars"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
+
+type Assertion struct {
+	ID           int64     `json:"id"`
+	Name         string    `json:"name"`
+	Description  string    `json:"description"`
+	StatusCodes  string    `json:"status_codes"`
+	BodyRegex    string    `json:"body_regex"`
+	BodyNotRegex string    `json:"body_not_regex"`
+	HeaderRegex  string    `json:"header_regex"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+type Task struct {
+	ID                 int64             `json:"id"`
+	Name               string            `json:"name"`
+	Tags               []string          `json:"tags"`
+	TaskType           string            `json:"task_type"` // "url" | "js"
+	ProfileID          int64             `json:"profile_id"`
+	AssertionID        *int64            `json:"assertion_id"`
+	URL                string            `json:"url"`
+	Method             string            `json:"method"`
+	Headers            map[string]string `json:"headers"`
+	Body               string            `json:"body"`
+	Script             string            `json:"script"`
+	CronExpr           string            `json:"cron_expr"`
+	TimeoutSeconds     int               `json:"timeout_seconds"`
+	FollowRedirects    bool              `json:"follow_redirects"`
+	MaxRetries         int               `json:"max_retries"` // -1 = unlimited until next cron, 0 = disabled
+	SuccessStatusCodes string            `json:"success_status_codes"`
+	SuccessKeyword     string            `json:"success_keyword"`
+	FailureKeyword     string            `json:"failure_keyword"`
+	NotifyPolicy       string            `json:"notify_policy"` // "inherit" | "always" | "on_failure" | "never"
+	Enabled            bool              `json:"enabled"`
+	DebugMode          bool              `json:"debug_mode"`
+	CacheCookie        bool              `json:"cache_cookie"`
+	LastRunAt          *time.Time        `json:"last_run_at"`
+	NextRunAt          *time.Time        `json:"next_run_at,omitempty"`
+	LastStatus         string            `json:"last_status"`
+	LastHTTPStatus     int               `json:"last_http_status"`
+	LastMessage        string            `json:"last_message"`
+	CreatedAt          time.Time         `json:"created_at"`
+	UpdatedAt          time.Time         `json:"updated_at"`
+}
+
+type TaskLog struct {
+	ID              int64     `json:"id"`
+	TaskID          int64     `json:"task_id"`
+	TaskName        string    `json:"task_name"`
+	ProfileName     string    `json:"profile_name"`
+	Status          string    `json:"status"` // "success" | "failed"
+	HTTPStatus      int       `json:"http_status"`
+	DurationMs      int64     `json:"duration_ms"`
+	CookiesUsed     int       `json:"cookies_used"`
+	Message         string    `json:"message"`
+	ResponseSnippet string    `json:"response_snippet"`
+	DebugLog        string    `json:"debug_log,omitempty"`
+	HasDebugLog     bool      `json:"has_debug_log"`
+	TriggeredBy     string    `json:"triggered_by"` // "cron" | "manual" | "mcp"
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type Settings struct {
+	TelegramBotToken   string `json:"telegram_bot_token"`
+	TelegramChatID     string `json:"telegram_chat_id"`
+	TelegramNotifyMode string `json:"telegram_notify_mode"` // "on_failure" | "always" | "never"
+}
+
+func Open(dbPath string) (*Store, error) {
+	dsn := dbPath
+	if !strings.Contains(dsn, "?") && dsn != ":memory:" {
+		dsn += "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	} else if dsn == ":memory:" {
+		dsn = "file::memory:?cache=shared&_pragma=foreign_keys(ON)"
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	var currentVersion int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&currentVersion); err != nil {
+		return fmt.Errorf("read pragma user_version: %w", err)
+	}
+
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("read embedded migrations: %w", err)
+	}
+
+	type migration struct {
+		version int
+		name    string
+	}
+	var list []migration
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		prefix, _, ok := strings.Cut(e.Name(), "_")
+		if !ok {
+			continue
+		}
+		ver, err := strconv.Atoi(prefix)
+		if err != nil || ver <= 0 {
+			continue
+		}
+		list = append(list, migration{version: ver, name: e.Name()})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].version < list[j].version
+	})
+
+	for _, m := range list {
+		if m.version <= currentVersion {
+			continue
+		}
+		sqlBytes, err := fs.ReadFile(migrationsFS, "migrations/"+m.name)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", m.name, err)
+		}
+
+		tx, err := s.db.Begin()
+		if err != nil {
+			return fmt.Errorf("begin migration %s: %w", m.name, err)
+		}
+		if _, err := tx.Exec(string(sqlBytes)); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("exec migration %s: %w", m.name, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("set user_version %d: %w", m.version, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration %s: %w", m.name, err)
+		}
+		currentVersion = m.version
+	}
+
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM profiles`).Scan(&count); err != nil {
+		return fmt.Errorf("count profiles: %w", err)
+	}
+	if count == 0 {
+		_, err := s.db.Exec(`
+			INSERT INTO profiles (name, description, note, tls_profile, accept_language)
+			VALUES ('Default', 'Default Windows 11 x86_64 en-US Chrome fingerprint', '', 'latest', 'en-US,en;q=0.9')
+		`)
+		if err != nil {
+			return fmt.Errorf("seed default profile: %w", err)
+		}
+	}
+	return nil
+}
+
+// --- Profiles ---
+
+func (s *Store) ListProfiles() ([]Profile, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, description, note, tls_profile, user_agent, accept_language,
+		       cookie_source_id, env_id, proxy_url, custom_headers_json, created_at, updated_at
+		FROM profiles ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Profile
+	for rows.Next() {
+		p, err := scanProfile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetProfile(id int64) (Profile, error) {
+	row := s.db.QueryRow(`
+		SELECT id, name, description, note, tls_profile, user_agent, accept_language,
+		       cookie_source_id, env_id, proxy_url, custom_headers_json, created_at, updated_at
+		FROM profiles WHERE id = ?
+	`, id)
+	p, err := scanProfile(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}
+
+func (s *Store) CreateProfile(p *Profile) error {
+	if strings.TrimSpace(p.Name) == "" {
+		return errors.New("profile name is required")
+	}
+	if p.TLSProfile == "" {
+		p.TLSProfile = "latest"
+	}
+	if p.AcceptLanguage == "" {
+		p.AcceptLanguage = "en-US,en;q=0.9"
+	}
+	headersJSON := marshalHeaders(p.CustomHeaders)
+	now := time.Now().UTC()
+	res, err := s.db.Exec(`
+		INSERT INTO profiles (name, description, note, tls_profile, user_agent, accept_language, cookie_source_id, env_id, proxy_url, custom_headers_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, strings.TrimSpace(p.Name), p.Description, p.Note, p.TLSProfile, p.UserAgent, p.AcceptLanguage, p.DefaultCookieSourceID, p.EnvID, p.ProxyURL, headersJSON, now, now)
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	*p, err = s.GetProfile(id)
+	return err
+}
+
+func (s *Store) UpdateProfile(p *Profile) error {
+	if strings.TrimSpace(p.Name) == "" {
+		return errors.New("profile name is required")
+	}
+	if p.TLSProfile == "" {
+		p.TLSProfile = "latest"
+	}
+	if p.AcceptLanguage == "" {
+		p.AcceptLanguage = "en-US,en;q=0.9"
+	}
+	headersJSON := marshalHeaders(p.CustomHeaders)
+	res, err := s.db.Exec(`
+		UPDATE profiles
+		SET name = ?, description = ?, note = ?, tls_profile = ?, user_agent = ?, accept_language = ?,
+		    cookie_source_id = ?, env_id = ?, proxy_url = ?, custom_headers_json = ?, updated_at = ?
+		WHERE id = ?
+	`, strings.TrimSpace(p.Name), p.Description, p.Note, p.TLSProfile, p.UserAgent, p.AcceptLanguage, p.DefaultCookieSourceID, p.EnvID, p.ProxyURL, headersJSON, time.Now().UTC(), p.ID)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrNotFound
+	}
+	*p, err = s.GetProfile(p.ID)
+	return err
+}
+
+func (s *Store) DeleteProfile(id int64) error {
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM profiles`).Scan(&total); err != nil {
+		return err
+	}
+	if total <= 1 {
+		return errors.New("cannot delete the last remaining profile")
+	}
+	res, err := s.db.Exec(`DELETE FROM profiles WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Cookies ---
+
+func (s *Store) ListCookieSources() ([]CookieSource, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, type, server_url, e2e_key, slot, created_at, updated_at
+		FROM cookie_sources ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []CookieSource
+	for rows.Next() {
+		var cs CookieSource
+		if err := rows.Scan(&cs.ID, &cs.Name, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.CreatedAt, &cs.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, cs)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetCookieSource(id int64) (CookieSource, error) {
+	var cs CookieSource
+	err := s.db.QueryRow(`
+		SELECT id, name, type, server_url, e2e_key, slot, created_at, updated_at
+		FROM cookie_sources WHERE id = ?
+	`, id).Scan(&cs.ID, &cs.Name, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.CreatedAt, &cs.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cs, ErrNotFound
+	}
+	return cs, err
+}
+
+func (s *Store) CreateCookieSource(cs *CookieSource) error {
+	if strings.TrimSpace(cs.Name) == "" {
+		return errors.New("cookie source name is required")
+	}
+	if cs.Type == "" {
+		cs.Type = "cloudcookie"
+	}
+	now := time.Now().UTC()
+	res, err := s.db.Exec(`
+		INSERT INTO cookie_sources (name, type, server_url, e2e_key, slot, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, strings.TrimSpace(cs.Name), cs.Type, strings.TrimRight(strings.TrimSpace(cs.ServerURL), "/"), strings.TrimSpace(cs.E2EKey), cs.Slot, now, now)
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	*cs, err = s.GetCookieSource(id)
+	return err
+}
+
+func (s *Store) UpdateCookieSource(cs *CookieSource) error {
+	if strings.TrimSpace(cs.Name) == "" {
+		return errors.New("cookie source name is required")
+	}
+	if cs.Type == "" {
+		cs.Type = "cloudcookie"
+	}
+	res, err := s.db.Exec(`
+		UPDATE cookie_sources
+		SET name = ?, type = ?, server_url = ?, e2e_key = ?, slot = ?, updated_at = ?
+		WHERE id = ?
+	`, strings.TrimSpace(cs.Name), cs.Type, strings.TrimRight(strings.TrimSpace(cs.ServerURL), "/"), strings.TrimSpace(cs.E2EKey), cs.Slot, time.Now().UTC(), cs.ID)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrNotFound
+	}
+	*cs, err = s.GetCookieSource(cs.ID)
+	return err
+}
+
+func (s *Store) DeleteCookieSource(id int64) error {
+	res, err := s.db.Exec(`DELETE FROM cookie_sources WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Cookie Store Entries ---
+
+func (s *Store) ListCookieStoreEntries(cookieSourceID int64) ([]CookieStoreEntry, error) {
+	rows, err := s.db.Query(`
+		SELECT id, cookie_source_id, domain, path, name, value, secure, http_only, host_only, expires_at, created_at, updated_at
+		FROM cookie_store_entries
+		WHERE cookie_source_id = ?
+		ORDER BY domain ASC, path ASC, name ASC
+	`, cookieSourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []CookieStoreEntry
+	for rows.Next() {
+		var e CookieStoreEntry
+		var sec, httpOnly, hostOnly int
+		if err := rows.Scan(&e.ID, &e.CookieSourceID, &e.Domain, &e.Path, &e.Name, &e.Value, &sec, &httpOnly, &hostOnly, &e.ExpiresAt, &e.CreatedAt, &e.UpdatedAt); err != nil {
+			return nil, err
+		}
+		e.Secure = sec != 0
+		e.HTTPOnly = httpOnly != 0
+		e.HostOnly = hostOnly != 0
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertCookieStoreEntry(e *CookieStoreEntry) error {
+	e.Domain = strings.TrimSpace(strings.ToLower(e.Domain))
+	e.Name = strings.TrimSpace(e.Name)
+	e.Path = strings.TrimSpace(e.Path)
+	if e.Path == "" {
+		e.Path = "/"
+	}
+	if e.Domain == "" {
+		return errors.New("cookie domain is required")
+	}
+	if e.Name == "" {
+		return errors.New("cookie name is required")
+	}
+	if _, err := s.GetCookieSource(e.CookieSourceID); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if e.ID > 0 {
+		res, err := s.db.Exec(`
+			UPDATE cookie_store_entries
+			SET domain = ?, path = ?, name = ?, value = ?, secure = ?, http_only = ?, host_only = ?, expires_at = ?, updated_at = ?
+			WHERE id = ? AND cookie_source_id = ?
+		`, e.Domain, e.Path, e.Name, e.Value, boolToInt(e.Secure), boolToInt(e.HTTPOnly), boolToInt(e.HostOnly), e.ExpiresAt, now, e.ID, e.CookieSourceID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO cookie_store_entries (cookie_source_id, domain, path, name, value, secure, http_only, host_only, expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(cookie_source_id, domain, path, name) DO UPDATE SET
+			value = excluded.value,
+			secure = excluded.secure,
+			http_only = excluded.http_only,
+			host_only = excluded.host_only,
+			expires_at = excluded.expires_at,
+			updated_at = excluded.updated_at
+	`, e.CookieSourceID, e.Domain, e.Path, e.Name, e.Value, boolToInt(e.Secure), boolToInt(e.HTTPOnly), boolToInt(e.HostOnly), e.ExpiresAt, now, now)
+	if err != nil {
+		return err
+	}
+	return s.db.QueryRow(`
+		SELECT id, created_at, updated_at FROM cookie_store_entries
+		WHERE cookie_source_id = ? AND domain = ? AND path = ? AND name = ?
+	`, e.CookieSourceID, e.Domain, e.Path, e.Name).Scan(&e.ID, &e.CreatedAt, &e.UpdatedAt)
+}
+
+func (s *Store) DeleteCookieStoreEntry(cookieSourceID, entryID int64) error {
+	res, err := s.db.Exec(`DELETE FROM cookie_store_entries WHERE id = ? AND cookie_source_id = ?`, entryID, cookieSourceID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Envs ---
+
+func (s *Store) ListEnvs() ([]Env, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, description, vars_json, created_at, updated_at
+		FROM envs ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Env
+	for rows.Next() {
+		e, err := scanEnv(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetEnv(id int64) (Env, error) {
+	row := s.db.QueryRow(`
+		SELECT id, name, description, vars_json, created_at, updated_at
+		FROM envs WHERE id = ?
+	`, id)
+	e, err := scanEnv(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return e, ErrNotFound
+	}
+	return e, err
+}
+
+func (s *Store) CreateEnv(e *Env) error {
+	e.Name = strings.TrimSpace(e.Name)
+	if e.Name == "" {
+		return errors.New("env name is required")
+	}
+	e.Vars = normalizeVars(e.Vars)
+	varsJSON := marshalHeaders(e.Vars)
+	now := time.Now().UTC()
+	res, err := s.db.Exec(`
+		INSERT INTO envs (name, description, vars_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+	`, e.Name, e.Description, varsJSON, now, now)
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	*e, err = s.GetEnv(id)
+	return err
+}
+
+func (s *Store) UpdateEnv(e *Env) error {
+	e.Name = strings.TrimSpace(e.Name)
+	if e.Name == "" {
+		return errors.New("env name is required")
+	}
+	e.Vars = normalizeVars(e.Vars)
+	varsJSON := marshalHeaders(e.Vars)
+	res, err := s.db.Exec(`
+		UPDATE envs
+		SET name = ?, description = ?, vars_json = ?, updated_at = ?
+		WHERE id = ?
+	`, e.Name, e.Description, varsJSON, time.Now().UTC(), e.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	*e, err = s.GetEnv(e.ID)
+	return err
+}
+
+func (s *Store) DeleteEnv(id int64) error {
+	res, err := s.db.Exec(`DELETE FROM envs WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Assertions ---
+
+func (s *Store) ListAssertions() ([]Assertion, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, description, status_codes, body_regex, body_not_regex, header_regex, created_at, updated_at
+		FROM assertions ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Assertion
+	for rows.Next() {
+		var a Assertion
+		if err := rows.Scan(&a.ID, &a.Name, &a.Description, &a.StatusCodes, &a.BodyRegex, &a.BodyNotRegex, &a.HeaderRegex, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetAssertion(id int64) (Assertion, error) {
+	var a Assertion
+	err := s.db.QueryRow(`
+		SELECT id, name, description, status_codes, body_regex, body_not_regex, header_regex, created_at, updated_at
+		FROM assertions WHERE id = ?
+	`, id).Scan(&a.ID, &a.Name, &a.Description, &a.StatusCodes, &a.BodyRegex, &a.BodyNotRegex, &a.HeaderRegex, &a.CreatedAt, &a.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	return a, err
+}
+
+func validateAssertion(a *Assertion) error {
+	a.Name = strings.TrimSpace(a.Name)
+	if a.Name == "" {
+		return errors.New("assertion name is required")
+	}
+	a.StatusCodes = strings.TrimSpace(a.StatusCodes)
+	for _, pair := range []struct {
+		label string
+		expr  string
+	}{
+		{"body_regex", a.BodyRegex},
+		{"body_not_regex", a.BodyNotRegex},
+		{"header_regex", a.HeaderRegex},
+	} {
+		if strings.TrimSpace(pair.expr) != "" {
+			if _, err := regexp.Compile(pair.expr); err != nil {
+				return fmt.Errorf("invalid %s: %w", pair.label, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) CreateAssertion(a *Assertion) error {
+	if err := validateAssertion(a); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	res, err := s.db.Exec(`
+		INSERT INTO assertions (name, description, status_codes, body_regex, body_not_regex, header_regex, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, a.Name, a.Description, a.StatusCodes, a.BodyRegex, a.BodyNotRegex, a.HeaderRegex, now, now)
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	*a, err = s.GetAssertion(id)
+	return err
+}
+
+func (s *Store) UpdateAssertion(a *Assertion) error {
+	if err := validateAssertion(a); err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`
+		UPDATE assertions
+		SET name = ?, description = ?, status_codes = ?, body_regex = ?, body_not_regex = ?, header_regex = ?, updated_at = ?
+		WHERE id = ?
+	`, a.Name, a.Description, a.StatusCodes, a.BodyRegex, a.BodyNotRegex, a.HeaderRegex, time.Now().UTC(), a.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	*a, err = s.GetAssertion(a.ID)
+	return err
+}
+
+func (s *Store) DeleteAssertion(id int64) error {
+	res, err := s.db.Exec(`DELETE FROM assertions WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Tasks ---
+
+func (s *Store) ListTasks() ([]Task, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, last_run_at, last_status, last_http_status,
+		       last_message, created_at, updated_at
+		FROM tasks ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetTask(id int64) (Task, error) {
+	row := s.db.QueryRow(`
+		SELECT id, name, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, last_run_at, last_status, last_http_status,
+		       last_message, created_at, updated_at
+		FROM tasks WHERE id = ?
+	`, id)
+	t, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
+func validateTask(t *Task) error {
+	if t.TaskType != "url" && t.TaskType != "js" {
+		return fmt.Errorf("unsupported task_type %q", t.TaskType)
+	}
+	if t.TaskType == "url" && t.URL == "" {
+		return errors.New("url is required")
+	}
+	if t.TaskType == "js" && strings.TrimSpace(t.Script) == "" {
+		return errors.New("script is required")
+	}
+	return nil
+}
+
+func (s *Store) CreateTask(t *Task) error {
+	applyTaskDefaults(t)
+	if t.ProfileID <= 0 {
+		return errors.New("profile_id is required")
+	}
+	if _, err := s.GetProfile(t.ProfileID); err != nil {
+		return fmt.Errorf("invalid profile_id: %w", err)
+	}
+	if err := validateTask(t); err != nil {
+		return err
+	}
+	if _, err := cronx.ResolveCronExpr(t.CronExpr, t.Name, nil); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	res, err := s.db.Exec(`
+		INSERT INTO tasks (name, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		                   cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
+		                   failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, t.Name, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method, marshalHeaders(t.Headers), t.Body, t.Script,
+		t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects), t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword,
+		t.FailureKeyword, t.NotifyPolicy, boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), now, now)
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	*t, err = s.GetTask(id)
+	return err
+}
+
+func (s *Store) UpdateTask(t *Task) error {
+	applyTaskDefaults(t)
+	if t.ProfileID <= 0 {
+		return errors.New("profile_id is required")
+	}
+	if _, err := s.GetProfile(t.ProfileID); err != nil {
+		return fmt.Errorf("invalid profile_id: %w", err)
+	}
+	if err := validateTask(t); err != nil {
+		return err
+	}
+	if _, err := cronx.ResolveCronExpr(t.CronExpr, fmt.Sprintf("%d:%s", t.ID, t.Name), nil); err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`
+		UPDATE tasks
+		SET name = ?, tags_json = ?, task_type = ?, profile_id = ?, assertion_id = ?, url = ?, method = ?,
+		    headers_json = ?, body = ?, script = ?, cron_expr = ?, timeout_seconds = ?, follow_redirects = ?,
+		    max_retries = ?, success_status_codes = ?, success_keyword = ?, failure_keyword = ?, notify_policy = ?,
+		    enabled = ?, debug_mode = ?, cache_cookie = ?,
+		    cached_cookie_source_id = CASE WHEN ? = 0 THEN 0 ELSE cached_cookie_source_id END,
+		    cached_cookies_json = CASE WHEN ? = 0 THEN '' ELSE cached_cookies_json END,
+		    updated_at = ?
+		WHERE id = ?
+	`, t.Name, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method,
+		marshalHeaders(t.Headers), t.Body, t.Script, t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects),
+		t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword, t.FailureKeyword, t.NotifyPolicy,
+		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie),
+		boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), time.Now().UTC(), t.ID)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrNotFound
+	}
+	*t, err = s.GetTask(t.ID)
+	return err
+}
+
+func (s *Store) DeleteTask(id int64) error {
+	res, err := s.db.Exec(`DELETE FROM tasks WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateTaskRunResult(taskID int64, status string, httpStatus int, message string, runAt time.Time) error {
+	_, err := s.db.Exec(`
+		UPDATE tasks
+		SET last_run_at = ?, last_status = ?, last_http_status = ?, last_message = ?, updated_at = ?
+		WHERE id = ?
+	`, runAt.UTC(), status, httpStatus, message, time.Now().UTC(), taskID)
+	return err
+}
+
+func (s *Store) GetTaskCookieCache(taskID int64) (int64, string, error) {
+	var csID int64
+	var cookiesJSON string
+	err := s.db.QueryRow(`SELECT cached_cookie_source_id, cached_cookies_json FROM tasks WHERE id = ?`, taskID).Scan(&csID, &cookiesJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrNotFound
+	}
+	return csID, cookiesJSON, err
+}
+
+func (s *Store) SetTaskCookieCache(taskID int64, cookieSourceID int64, cookiesJSON string) error {
+	_, err := s.db.Exec(`
+		UPDATE tasks
+		SET cached_cookie_source_id = ?, cached_cookies_json = ?, updated_at = ?
+		WHERE id = ?
+	`, cookieSourceID, cookiesJSON, time.Now().UTC(), taskID)
+	return err
+}
+
+func (s *Store) ClearTaskCookieCache(taskID int64) error {
+	_, err := s.db.Exec(`
+		UPDATE tasks
+		SET cached_cookie_source_id = 0, cached_cookies_json = '', updated_at = ?
+		WHERE id = ?
+	`, time.Now().UTC(), taskID)
+	return err
+}
+
+// --- Task Logs ---
+
+func (s *Store) InsertTaskLog(l *TaskLog) error {
+	now := time.Now().UTC()
+	l.HasDebugLog = l.DebugLog != ""
+	res, err := s.db.Exec(`
+		INSERT INTO task_logs (task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, debug_log, triggered_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, l.TaskID, l.TaskName, l.ProfileName, l.Status, l.HTTPStatus, l.DurationMs, l.CookiesUsed, l.Message, l.ResponseSnippet, l.DebugLog, l.TriggeredBy, now)
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	l.ID = id
+	l.CreatedAt = now
+	return nil
+}
+
+func (s *Store) ListTaskLogs(taskID int64, limit int) ([]TaskLog, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if taskID > 0 {
+		rows, err = s.db.Query(`
+			SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, (debug_log != '') AS has_debug_log, triggered_by, created_at
+			FROM task_logs WHERE task_id = ? ORDER BY id DESC LIMIT ?
+		`, taskID, limit)
+	} else {
+		rows, err = s.db.Query(`
+			SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, (debug_log != '') AS has_debug_log, triggered_by, created_at
+			FROM task_logs ORDER BY id DESC LIMIT ?
+		`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []TaskLog
+	for rows.Next() {
+		var l TaskLog
+		var hasDebug int
+		if err := rows.Scan(&l.ID, &l.TaskID, &l.TaskName, &l.ProfileName, &l.Status, &l.HTTPStatus, &l.DurationMs, &l.CookiesUsed, &l.Message, &l.ResponseSnippet, &hasDebug, &l.TriggeredBy, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		l.HasDebugLog = hasDebug != 0
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetTaskLog(id int64) (TaskLog, error) {
+	var l TaskLog
+	err := s.db.QueryRow(`
+		SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, debug_log, triggered_by, created_at
+		FROM task_logs WHERE id = ?
+	`, id).Scan(&l.ID, &l.TaskID, &l.TaskName, &l.ProfileName, &l.Status, &l.HTTPStatus, &l.DurationMs, &l.CookiesUsed, &l.Message, &l.ResponseSnippet, &l.DebugLog, &l.TriggeredBy, &l.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return l, ErrNotFound
+	}
+	if err != nil {
+		return l, err
+	}
+	l.HasDebugLog = l.DebugLog != ""
+	return l, nil
+}
+
+func (s *Store) ClearTaskLogs(taskID int64) error {
+	if taskID > 0 {
+		_, err := s.db.Exec(`DELETE FROM task_logs WHERE task_id = ?`, taskID)
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM task_logs`)
+	return err
+}
+
+func (s *Store) GetSetting(key string) (string, error) {
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return val, err
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec(
+		`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	return err
+}
+
+// --- Settings ---
+
+func (s *Store) GetSettings() (Settings, error) {
+	cfg := Settings{
+		TelegramNotifyMode: "on_failure",
+	}
+	rows, err := s.db.Query(`SELECT key, value FROM settings`)
+	if err != nil {
+		return cfg, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return cfg, err
+		}
+		switch k {
+		case "telegram_bot_token":
+			cfg.TelegramBotToken = v
+		case "telegram_chat_id":
+			cfg.TelegramChatID = v
+		case "telegram_notify_mode":
+			if v != "" {
+				cfg.TelegramNotifyMode = v
+			}
+		}
+	}
+	return cfg, rows.Err()
+}
+
+func (s *Store) SaveSettings(cfg Settings) error {
+	if cfg.TelegramNotifyMode == "" {
+		cfg.TelegramNotifyMode = "on_failure"
+	}
+	pairs := map[string]string{
+		"telegram_bot_token":   strings.TrimSpace(cfg.TelegramBotToken),
+		"telegram_chat_id":     strings.TrimSpace(cfg.TelegramChatID),
+		"telegram_notify_mode": cfg.TelegramNotifyMode,
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for k, v := range pairs {
+		if _, err := tx.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// --- Helpers ---
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanProfile(row scanner) (Profile, error) {
+	var p Profile
+	var defaultCS sql.NullInt64
+	var envID sql.NullInt64
+	var headersJSON string
+	err := row.Scan(
+		&p.ID, &p.Name, &p.Description, &p.Note, &p.TLSProfile, &p.UserAgent, &p.AcceptLanguage,
+		&defaultCS, &envID, &p.ProxyURL, &headersJSON, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return p, err
+	}
+	if defaultCS.Valid {
+		v := defaultCS.Int64
+		p.DefaultCookieSourceID = &v
+	}
+	if envID.Valid {
+		v := envID.Int64
+		p.EnvID = &v
+	}
+	p.CustomHeaders = unmarshalHeaders(headersJSON)
+	return p, nil
+}
+
+func scanEnv(row scanner) (Env, error) {
+	var e Env
+	var varsJSON string
+	err := row.Scan(&e.ID, &e.Name, &e.Description, &varsJSON, &e.CreatedAt, &e.UpdatedAt)
+	if err != nil {
+		return e, err
+	}
+	e.Vars = unmarshalHeaders(varsJSON)
+	return e, nil
+}
+
+func normalizeVars(vars map[string]string) map[string]string {
+	out := make(map[string]string, len(vars))
+	for k, v := range vars {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func scanTask(row scanner) (Task, error) {
+	var t Task
+	var assertionID sql.NullInt64
+	var tagsJSON string
+	var headersJSON string
+	var followRedirects int
+	var enabled int
+	var debugMode int
+	var cacheCookie int
+	var lastRunAt sql.NullTime
+	err := row.Scan(
+		&t.ID, &t.Name, &tagsJSON, &t.TaskType, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script,
+		&t.CronExpr, &t.TimeoutSeconds, &followRedirects, &t.MaxRetries, &t.SuccessStatusCodes, &t.SuccessKeyword,
+		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &lastRunAt, &t.LastStatus, &t.LastHTTPStatus,
+		&t.LastMessage, &t.CreatedAt, &t.UpdatedAt,
+	)
+	if err != nil {
+		return t, err
+	}
+	if assertionID.Valid {
+		v := assertionID.Int64
+		t.AssertionID = &v
+	}
+	t.Tags = unmarshalTags(tagsJSON)
+	t.Headers = unmarshalHeaders(headersJSON)
+	t.FollowRedirects = followRedirects != 0
+	t.Enabled = enabled != 0
+	t.DebugMode = debugMode != 0
+	t.CacheCookie = cacheCookie != 0
+	if lastRunAt.Valid {
+		v := lastRunAt.Time
+		t.LastRunAt = &v
+	}
+	return t, nil
+}
+
+func applyTaskDefaults(t *Task) {
+	t.URL = strings.TrimSpace(t.URL)
+	t.Name = strings.TrimSpace(t.Name)
+	t.TaskType = strings.ToLower(strings.TrimSpace(t.TaskType))
+	if t.TaskType == "" {
+		t.TaskType = "url"
+	}
+	if t.Name == "" {
+		if t.TaskType == "js" {
+			t.Name = "JS Task"
+		} else if t.URL != "" {
+			t.Name = deriveTaskName(t.URL)
+		}
+	}
+	t.Tags = normalizeTags(t.Tags)
+	if t.Method == "" {
+		t.Method = "GET"
+	} else {
+		t.Method = strings.ToUpper(strings.TrimSpace(t.Method))
+	}
+	if t.CronExpr == "" {
+		t.CronExpr = "~ 8 * * *"
+	}
+	if t.TimeoutSeconds <= 0 {
+		t.TimeoutSeconds = 30
+	}
+	if t.MaxRetries < -1 {
+		t.MaxRetries = -1
+	}
+	if t.SuccessStatusCodes == "" {
+		t.SuccessStatusCodes = "200-299"
+	}
+	if t.NotifyPolicy == "" {
+		t.NotifyPolicy = "inherit"
+	}
+}
+
+func deriveTaskName(rawURL string) string {
+	s := strings.TrimPrefix(rawURL, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	if idx := strings.IndexByte(s, '/'); idx > 0 {
+		s = s[:idx]
+	}
+	if s == "" {
+		return "Check-in Task"
+	}
+	return s
+}
+
+func marshalTags(tags []string) string {
+	norm := normalizeTags(tags)
+	b, err := json.Marshal(norm)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func unmarshalTags(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return []string{}
+	}
+	return normalizeTags(out)
+}
+
+func normalizeTags(tags []string) []string {
+	out := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			continue
+		}
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
+	}
+	return out
+}
+
+func marshalHeaders(h map[string]string) string {
+	if len(h) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(h)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func unmarshalHeaders(s string) map[string]string {
+	out := make(map[string]string)
+	if strings.TrimSpace(s) == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(s), &out)
+	return out
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

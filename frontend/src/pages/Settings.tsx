@@ -1,0 +1,296 @@
+import { useEffect, useState } from 'react';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  FormControl,
+  InputLabel,
+  MenuItem,
+  Select,
+  Stack,
+  TextField,
+  Typography,
+} from '@mui/material';
+import CheckIcon from '@mui/icons-material/Check';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import SaveIcon from '@mui/icons-material/Save';
+import SendIcon from '@mui/icons-material/Send';
+import KeyIcon from '@mui/icons-material/Key';
+import { api, AuthStatus, Settings } from '../api/client';
+
+export default function SettingsPage() {
+  const [cfg, setCfg] = useState<Settings>({
+    telegram_bot_token: '',
+    telegram_chat_id: '',
+    telegram_notify_mode: 'on_failure',
+  });
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [generatedAdmin, setGeneratedAdmin] = useState('');
+  const [generatedMCP, setGeneratedMCP] = useState('');
+  const [copiedKey, setCopiedKey] = useState<'admin' | 'mcp' | null>(null);
+  const [msg, setMsg] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    Promise.all([api.getSettings(), api.authStatus()])
+      .then(([settings, auth]) => {
+        setCfg(settings);
+        setAuthStatus(auth);
+      })
+      .catch((e) => setMsg({ severity: 'error', text: String(e) }));
+  }, []);
+
+  const handleSave = async () => {
+    try {
+      const saved = await api.saveSettings(cfg);
+      setCfg(saved);
+      setMsg({ severity: 'success', text: 'Settings saved.' });
+    } catch (e: unknown) {
+      setMsg({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const handleTest = async () => {
+    try {
+      await api.saveSettings(cfg);
+      await api.testTelegram();
+      setMsg({ severity: 'success', text: 'Test Telegram notification sent!' });
+    } catch (e: unknown) {
+      setMsg({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const handleResetAdminToken = async () => {
+    try {
+      const res = await api.updateAuthSettings({ generate_admin_token: true });
+      setAuthStatus((prev) => ({
+        authenticated: prev?.authenticated ?? true,
+        admin_configured: res.admin_configured,
+        mcp_configured: res.mcp_configured,
+      }));
+      if (res.generated_admin_token) {
+        setGeneratedAdmin(res.generated_admin_token);
+        setMsg({
+          severity: 'success',
+          text: 'Admin Token reset and session cookie refreshed. Copy it below!',
+        });
+      }
+    } catch (e: unknown) {
+      setMsg({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const handleResetMCPToken = async () => {
+    try {
+      const res = await api.updateAuthSettings({ generate_mcp_token: true });
+      setAuthStatus((prev) => ({
+        authenticated: prev?.authenticated ?? true,
+        admin_configured: res.admin_configured,
+        mcp_configured: res.mcp_configured,
+      }));
+      if (res.generated_mcp_token) {
+        setGeneratedMCP(res.generated_mcp_token);
+        setMsg({ severity: 'success', text: 'MCP Bearer token reset. Copy it below!' });
+      }
+    } catch (e: unknown) {
+      setMsg({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const handleCopyToken = async (kind: 'admin' | 'mcp', value: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setCopiedKey(kind);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === kind ? null : prev));
+      }, 2000);
+    } catch (e: unknown) {
+      setMsg({ severity: 'error', text: e instanceof Error ? e.message : 'Failed to copy token' });
+    }
+  };
+
+  const mcpURL = `${window.location.origin}/mcp`;
+
+  return (
+    <Stack spacing={3}>
+      <Typography variant="h5" fontWeight={700}>
+        Settings &amp; AI / MCP Integration
+      </Typography>
+
+      {msg && (
+        <Alert severity={msg.severity} onClose={() => setMsg(null)}>
+          {msg.text}
+        </Alert>
+      )}
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2}>
+            <Typography variant="h6" fontWeight={600}>
+              Telegram Bot Notifications
+            </Typography>
+            <TextField
+              label="Telegram Bot Token"
+              value={cfg.telegram_bot_token}
+              onChange={(e) => setCfg({ ...cfg, telegram_bot_token: e.target.value })}
+              fullWidth
+            />
+            <TextField
+              label="Telegram Chat ID"
+              value={cfg.telegram_chat_id}
+              onChange={(e) => setCfg({ ...cfg, telegram_chat_id: e.target.value })}
+              fullWidth
+            />
+            <FormControl fullWidth>
+              <InputLabel>Default Notification Mode</InputLabel>
+              <Select
+                label="Default Notification Mode"
+                value={cfg.telegram_notify_mode}
+                onChange={(e) =>
+                  setCfg({
+                    ...cfg,
+                    telegram_notify_mode: e.target.value as Settings['telegram_notify_mode'],
+                  })
+                }
+              >
+                <MenuItem value="on_failure">On Failure Only</MenuItem>
+                <MenuItem value="always">Always (Success &amp; Failure)</MenuItem>
+                <MenuItem value="never">Never</MenuItem>
+              </Select>
+            </FormControl>
+            <Box display="flex" gap={2}>
+              <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
+                Save Settings
+              </Button>
+              <Button variant="outlined" startIcon={<SendIcon />} onClick={handleTest}>
+                Send Test Message
+              </Button>
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2}>
+            <Typography variant="h6" fontWeight={600}>
+              Authentication &amp; Security Tokens
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Token hashes are stored in SQLite. Changing the Admin Token invalidates previous browser cookies.
+            </Typography>
+            <Box display="flex" justifyContent="space-between" alignItems="center" gap={2}>
+              <Box>
+                <Typography variant="subtitle2" fontWeight={600}>
+                  Admin Token
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {authStatus?.admin_configured
+                    ? 'Already configured (hash stored in SQLite).'
+                    : 'Not configured yet (currently using an ephemeral token for this run).'}
+                </Typography>
+              </Box>
+              <Button
+                variant="contained"
+                startIcon={<KeyIcon />}
+                onClick={handleResetAdminToken}
+                sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                Reset
+              </Button>
+            </Box>
+            {generatedAdmin && (
+              <Alert severity="warning" onClose={() => setGeneratedAdmin('')}>
+                <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <Box>
+                    Copy your new Admin Token now (it will not be shown again):{' '}
+                    <code>{generatedAdmin}</code>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="inherit"
+                    startIcon={copiedKey === 'admin' ? <CheckIcon /> : <ContentCopyIcon />}
+                    onClick={() => handleCopyToken('admin', generatedAdmin)}
+                  >
+                    {copiedKey === 'admin' ? 'Copied' : 'Copy'}
+                  </Button>
+                </Stack>
+              </Alert>
+            )}
+
+            <Box display="flex" justifyContent="space-between" alignItems="center" gap={2}>
+              <Box>
+                <Typography variant="subtitle2" fontWeight={600}>
+                  MCP Bearer Token
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {authStatus?.mcp_configured
+                    ? 'Already configured (hash stored in SQLite).'
+                    : 'Not configured yet.'}
+                </Typography>
+              </Box>
+              <Button
+                variant="contained"
+                color="secondary"
+                startIcon={<KeyIcon />}
+                onClick={handleResetMCPToken}
+                sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                Reset
+              </Button>
+            </Box>
+            {generatedMCP && (
+              <Alert severity="warning" onClose={() => setGeneratedMCP('')}>
+                <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <Box>
+                    Copy your new MCP Bearer Token now (it will not be shown again):{' '}
+                    <code>{generatedMCP}</code>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="inherit"
+                    startIcon={copiedKey === 'mcp' ? <CheckIcon /> : <ContentCopyIcon />}
+                    onClick={() => handleCopyToken('mcp', generatedMCP)}
+                  >
+                    {copiedKey === 'mcp' ? 'Copied' : 'Copy'}
+                  </Button>
+                </Stack>
+              </Alert>
+            )}
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={1.5}>
+            <Typography variant="h6" fontWeight={600}>
+              Built-in MCP Server (AI Native)
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              AI agents can manage profiles, cookie sources, tasks, logs, and trigger check-ins via Streamable HTTP (requires <code>Authorization: Bearer &lt;mcp_token&gt;</code>):
+            </Typography>
+            <Typography variant="subtitle2">Streamable HTTP Endpoint:</Typography>
+            <Box component="pre" sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1, fontSize: 13 }}>
+              {mcpURL}
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+    </Stack>
+  );
+}
