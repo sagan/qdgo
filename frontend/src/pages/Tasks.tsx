@@ -44,6 +44,8 @@ import SearchIcon from '@mui/icons-material/Search';
 import HistoryIcon from '@mui/icons-material/History';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import BookmarkAddIcon from '@mui/icons-material/BookmarkAdd';
+import StarIcon from '@mui/icons-material/Star';
+import StarBorderIcon from '@mui/icons-material/StarBorder';
 import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskLog } from '../api/client';
 import { makeDirtyDialogProps, useDirtyFormDialog } from '../utils/dirtyDialog';
 
@@ -198,6 +200,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   } | null>(null);
   const [runningId, setRunningId] = useState<number | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [favTogglingId, setFavTogglingId] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -476,6 +479,27 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     }
   };
 
+  const isFavTask = (t: Task) => (t.tags || []).includes('fav');
+
+  const handleToggleFav = async (t: Task) => {
+    setFavTogglingId(t.id);
+    const currentTags = t.tags || [];
+    const fav = currentTags.includes('fav');
+    const nextTags = fav ? currentTags.filter((tag) => tag !== 'fav') : [...currentTags, 'fav'];
+    try {
+      await api.updateTask(t.id, { tags: nextTags });
+      await load();
+      setToast({
+        severity: 'success',
+        text: fav ? `Removed "${t.name}" from favourites.` : `Added "${t.name}" to favourites.`,
+      });
+    } catch (e: unknown) {
+      setToast({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setFavTogglingId(null);
+    }
+  };
+
   const profileName = (id: number) => profiles.find((p) => p.id === id)?.name || `#${id}`;
 
   const assertionName = (id: number | null) =>
@@ -540,6 +564,11 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     const dir = sortDir === 'asc' ? 1 : -1;
     const items = [...filteredTasks];
     items.sort((a, b) => {
+      const aFav = isFavTask(a);
+      const bFav = isFavTask(b);
+      if (aFav !== bFav) {
+        return aFav ? -1 : 1;
+      }
       let cmp = 0;
       switch (sortBy) {
         case 'id':
@@ -861,7 +890,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     Enabled
                   </TableSortLabel>
                 </TableCell>
-                <TableCell align="right" sx={{ width: 170 }}>
+                <TableCell align="right" sx={{ width: 200 }}>
                   Actions
                 </TableCell>
               </TableRow>
@@ -891,9 +920,22 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                   const lastStatusSummary = t.last_status
                     ? `${t.last_status} (${t.last_http_status || '-'})${lastRunTime ? ` · ${lastRunTime}` : ''}`
                     : 'pending · never run';
+                  const fav = isFavTask(t);
 
                   return (
-                    <TableRow key={t.id} hover sx={{ height: 60 }}>
+                    <TableRow
+                      key={t.id}
+                      hover
+                      sx={{
+                        height: 60,
+                        ...(fav
+                          ? {
+                              bgcolor: 'rgba(255, 193, 7, 0.08)',
+                              '&:hover': { bgcolor: 'rgba(255, 193, 7, 0.14)' },
+                            }
+                          : {}),
+                      }}
+                    >
                       <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
                         <Typography
                           variant="body2"
@@ -1094,6 +1136,15 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
                       <TableCell align="right" sx={{ py: 1, verticalAlign: 'middle' }}>
                         <Stack direction="row" justifyContent="flex-end" spacing={0.25}>
+                          <IconButton
+                            size="small"
+                            color={fav ? 'warning' : 'default'}
+                            title={fav ? 'Remove from favourites' : 'Add to favourites'}
+                            disabled={favTogglingId === t.id}
+                            onClick={() => handleToggleFav(t)}
+                          >
+                            {fav ? <StarIcon fontSize="small" /> : <StarBorderIcon fontSize="small" />}
+                          </IconButton>
                           <IconButton
                             size="small"
                             color="primary"
