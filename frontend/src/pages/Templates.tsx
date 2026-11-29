@@ -18,6 +18,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   TextField,
@@ -103,7 +104,7 @@ export default function Templates() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center">
+      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
         <Box>
           <Typography variant="h5" fontWeight={700}>
             Templates
@@ -116,6 +117,7 @@ export default function Templates() {
           variant="contained"
           startIcon={<AddIcon />}
           onClick={() => openWith({ ...emptyTemplate })}
+          sx={{ flexShrink: 0 }}
         >
           Add Template
         </Button>
@@ -128,16 +130,17 @@ export default function Templates() {
       )}
 
       <Card variant="outlined">
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Name</TableCell>
-              <TableCell>Type</TableCell>
-              <TableCell>Note</TableCell>
-              <TableCell align="center">Tasks</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
+        <TableContainer>
+          <Table size="small" sx={{ minWidth: 640 }}>
+            <TableHead>
+              <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
+                <TableCell>Name</TableCell>
+                <TableCell>Type</TableCell>
+                <TableCell>Note</TableCell>
+                <TableCell align="center">Tasks</TableCell>
+                <TableCell align="right">Actions</TableCell>
+              </TableRow>
+            </TableHead>
           <TableBody>
             {templates.map((tpl) => {
               const taskCount = tpl.task_count ?? 0;
@@ -206,7 +209,8 @@ export default function Templates() {
               </TableRow>
             )}
           </TableBody>
-        </Table>
+          </Table>
+        </TableContainer>
       </Card>
 
       <Dialog {...dialogProps} maxWidth="md" fullWidth>

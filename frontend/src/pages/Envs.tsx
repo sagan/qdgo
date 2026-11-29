@@ -16,6 +16,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   TextField,
@@ -150,7 +151,7 @@ export default function Envs() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center">
+      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
         <Box>
           <Typography variant="h5" fontWeight={700}>
             Envs
@@ -160,7 +161,7 @@ export default function Envs() {
             <code>{'${VAR}'}</code> or <code>{'${VAR:-default}'}</code>.
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate}>
+        <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate} sx={{ flexShrink: 0 }}>
           Add Env
         </Button>
       </Box>
@@ -168,14 +169,15 @@ export default function Envs() {
       {error && <Alert severity="error">{error}</Alert>}
 
       <Card>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Name</TableCell>
-              <TableCell>Variables</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
+        <TableContainer>
+          <Table size="small" sx={{ minWidth: 640 }}>
+            <TableHead>
+              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+                <TableCell>Name</TableCell>
+                <TableCell>Variables</TableCell>
+                <TableCell align="right">Actions</TableCell>
+              </TableRow>
+            </TableHead>
           <TableBody>
             {envs.length === 0 ? (
               <TableRow>
@@ -248,7 +250,8 @@ export default function Envs() {
               })
             )}
           </TableBody>
-        </Table>
+          </Table>
+        </TableContainer>
       </Card>
 
       <Dialog {...dialogProps} maxWidth="md" fullWidth>

@@ -11,6 +11,18 @@ const MAX_CACHE_ENTRIES = 50;
 
 class PageCacheStore {
   private entries = new Map<string, PageCacheEntry>();
+  private scrollContainer: HTMLElement | null = null;
+
+  setScrollContainer(el: HTMLElement | null): void {
+    this.scrollContainer = el;
+  }
+
+  getScrollPosition(): { x: number; y: number } {
+    if (this.scrollContainer) {
+      return { x: this.scrollContainer.scrollLeft, y: this.scrollContainer.scrollTop };
+    }
+    return { x: window.scrollX, y: window.scrollY };
+  }
 
   getCurrentUrl(): string {
     return window.location.pathname + window.location.search;
@@ -36,10 +48,11 @@ class PageCacheStore {
 
   setData<T = unknown>(url: string, data: T): void {
     const existing = this.entries.get(url);
+    const pos = this.getScrollPosition();
     const entry: PageCacheEntry<T> = {
       data,
-      scrollX: existing?.scrollX ?? window.scrollX,
-      scrollY: existing?.scrollY ?? window.scrollY,
+      scrollX: existing?.scrollX ?? pos.x,
+      scrollY: existing?.scrollY ?? pos.y,
       updatedAt: Date.now(),
     };
     this.entries.delete(url);
@@ -65,7 +78,11 @@ class PageCacheStore {
     const targetX = entry?.scrollX ?? 0;
     const targetY = entry?.scrollY ?? 0;
     window.requestAnimationFrame(() => {
-      window.scrollTo(targetX, targetY);
+      if (this.scrollContainer) {
+        this.scrollContainer.scrollTo(targetX, targetY);
+      } else {
+        window.scrollTo(targetX, targetY);
+      }
       window.requestAnimationFrame(() => {
         onDone?.();
       });

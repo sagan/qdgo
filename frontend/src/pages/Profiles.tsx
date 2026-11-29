@@ -18,6 +18,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   TextField,
@@ -133,7 +134,7 @@ export default function Profiles() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center">
+      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
         <Box>
           <Typography variant="h5" fontWeight={700}>
             Profiles
@@ -142,7 +143,7 @@ export default function Profiles() {
             Manage separate self-use identities with distinct TLS/HTTP2 fingerprints, User-Agents, proxies, and cookies.
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyProfile)}>
+        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyProfile)} sx={{ flexShrink: 0 }}>
           Add Profile
         </Button>
       </Box>
@@ -150,16 +151,17 @@ export default function Profiles() {
       {error && <Alert severity="error">{error}</Alert>}
 
       <Card>
-        <Table>
-          <TableHead>
-            <TableRow>
-              <TableCell>Name / Note</TableCell>
-              <TableCell>TLS / HTTP2 Fingerprint</TableCell>
-              <TableCell>Cookie Source / Env</TableCell>
-              <TableCell>Language / Proxy</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
+        <TableContainer>
+          <Table sx={{ minWidth: 780 }}>
+            <TableHead>
+              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+                <TableCell>Name / Note</TableCell>
+                <TableCell>TLS / HTTP2 Fingerprint</TableCell>
+                <TableCell>Cookie Source / Env</TableCell>
+                <TableCell>Language / Proxy</TableCell>
+                <TableCell align="right">Actions</TableCell>
+              </TableRow>
+            </TableHead>
           <TableBody>
             {profiles.map((p) => {
               const taskCount = p.task_count ?? 0;
@@ -241,7 +243,8 @@ export default function Profiles() {
               );
             })}
           </TableBody>
-        </Table>
+          </Table>
+        </TableContainer>
       </Card>
 
       <Dialog {...dialogProps} maxWidth="sm" fullWidth>

@@ -14,6 +14,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   TextField,
@@ -89,7 +90,7 @@ export default function Assertions() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center">
+      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
         <Box>
           <Typography variant="h5" fontWeight={700}>
             Assertions
@@ -98,7 +99,7 @@ export default function Assertions() {
             Reusable HTTP status &amp; response regex rules to verify whether check-in requests actually succeeded.
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyAssertion)}>
+        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyAssertion)} sx={{ flexShrink: 0 }}>
           Add Assertion
         </Button>
       </Box>
@@ -106,17 +107,18 @@ export default function Assertions() {
       {error && <Alert severity="error">{error}</Alert>}
 
       <Card>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Name</TableCell>
-              <TableCell>Status Codes</TableCell>
-              <TableCell>Body Must Match (Regex)</TableCell>
-              <TableCell>Body Must NOT Match</TableCell>
-              <TableCell>Header Match</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
+        <TableContainer>
+          <Table size="small" sx={{ minWidth: 780 }}>
+            <TableHead>
+              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+                <TableCell>Name</TableCell>
+                <TableCell>Status Codes</TableCell>
+                <TableCell>Body Must Match (Regex)</TableCell>
+                <TableCell>Body Must NOT Match</TableCell>
+                <TableCell>Header Match</TableCell>
+                <TableCell align="right">Actions</TableCell>
+              </TableRow>
+            </TableHead>
           <TableBody>
             {assertions.length === 0 ? (
               <TableRow>
@@ -195,7 +197,8 @@ export default function Assertions() {
               })
             )}
           </TableBody>
-        </Table>
+          </Table>
+        </TableContainer>
       </Card>
 
       <Dialog {...dialogProps} maxWidth="sm" fullWidth>

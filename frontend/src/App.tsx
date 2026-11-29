@@ -8,7 +8,9 @@ import {
   CardContent,
   CircularProgress,
   CssBaseline,
+  Divider,
   Drawer,
+  GlobalStyles,
   IconButton,
   List,
   ListItemButton,
@@ -19,6 +21,7 @@ import {
   ThemeProvider,
   Toolbar,
   Typography,
+  alpha,
   createTheme,
   useMediaQuery,
 } from '@mui/material';
@@ -31,6 +34,7 @@ import LayersIcon from '@mui/icons-material/Layers';
 import HistoryIcon from '@mui/icons-material/History';
 import SettingsIcon from '@mui/icons-material/Settings';
 import MenuIcon from '@mui/icons-material/Menu';
+import CloseIcon from '@mui/icons-material/Close';
 import Brightness4Icon from '@mui/icons-material/Brightness4';
 import Brightness7Icon from '@mui/icons-material/Brightness7';
 import LogoutIcon from '@mui/icons-material/Logout';
@@ -48,19 +52,19 @@ import Templates from './pages/Templates';
 import Logs from './pages/Logs';
 import SettingsPage from './pages/Settings';
 
-const drawerWidth = 210;
+const drawerWidth = 250;
 
 type NavKey = 'tasks' | 'templates' | 'profiles' | 'cookies' | 'envs' | 'assertions' | 'logs' | 'settings';
 
 const NAV_ITEMS: { key: NavKey; path: string; label: string; icon: React.ReactNode }[] = [
-  { key: 'tasks', path: '/tasks', label: 'Tasks', icon: <TaskAltIcon /> },
-  { key: 'templates', path: '/templates', label: 'Templates', icon: <LayersIcon /> },
-  { key: 'profiles', path: '/profiles', label: 'Profiles', icon: <PersonOutlineIcon /> },
-  { key: 'cookies', path: '/cookies', label: 'Cookies', icon: <CookieIcon /> },
-  { key: 'envs', path: '/envs', label: 'Envs', icon: <DataObjectIcon /> },
-  { key: 'assertions', path: '/assertions', label: 'Assertions', icon: <RuleIcon /> },
-  { key: 'logs', path: '/logs', label: 'Logs', icon: <HistoryIcon /> },
-  { key: 'settings', path: '/settings', label: 'Settings', icon: <SettingsIcon /> },
+  { key: 'tasks', path: '/tasks', label: 'Tasks', icon: <TaskAltIcon fontSize="small" /> },
+  { key: 'templates', path: '/templates', label: 'Templates', icon: <LayersIcon fontSize="small" /> },
+  { key: 'profiles', path: '/profiles', label: 'Profiles', icon: <PersonOutlineIcon fontSize="small" /> },
+  { key: 'cookies', path: '/cookies', label: 'Cookies', icon: <CookieIcon fontSize="small" /> },
+  { key: 'envs', path: '/envs', label: 'Envs', icon: <DataObjectIcon fontSize="small" /> },
+  { key: 'assertions', path: '/assertions', label: 'Assertions', icon: <RuleIcon fontSize="small" /> },
+  { key: 'logs', path: '/logs', label: 'Logs', icon: <HistoryIcon fontSize="small" /> },
+  { key: 'settings', path: '/settings', label: 'Settings', icon: <SettingsIcon fontSize="small" /> },
 ];
 
 function pathToNavKey(pathname: string): NavKey {
@@ -76,6 +80,7 @@ export default function App() {
     navSeq: 0,
   });
   const isTransitioningRef = useRef(false);
+  const mainScrollRef = useRef<HTMLDivElement | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
@@ -83,6 +88,17 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
   const isMobile = useMediaQuery('(max-width:900px)');
+
+  const setMainScrollRef = useCallback((el: HTMLDivElement | null) => {
+    mainScrollRef.current = el;
+    pageCache.setScrollContainer(el);
+  }, []);
+
+  const handleMainScroll = useCallback(() => {
+    if (isTransitioningRef.current) return;
+    const pos = pageCache.getScrollPosition();
+    pageCache.saveScroll(pageCache.getCurrentUrl(), pos.x, pos.y);
+  }, []);
 
   const finishScrollRestore = useCallback(() => {
     isTransitioningRef.current = false;
@@ -92,10 +108,15 @@ export default function App() {
     const basePath = NAV_ITEMS.find((i) => i.key === key)?.path || '/tasks';
     const target = query ? `${basePath}?${query}` : basePath;
     if (window.location.pathname + window.location.search !== target) {
-      pageCache.saveScroll(pageCache.getCurrentUrl(), window.scrollX, window.scrollY);
+      const pos = pageCache.getScrollPosition();
+      pageCache.saveScroll(pageCache.getCurrentUrl(), pos.x, pos.y);
       isTransitioningRef.current = true;
       window.history.pushState({}, '', target);
-      window.scrollTo(0, 0);
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTo(0, 0);
+      } else {
+        window.scrollTo(0, 0);
+      }
       window.requestAnimationFrame(() => {
         isTransitioningRef.current = false;
       });
@@ -112,10 +133,6 @@ export default function App() {
     if (window.location.pathname === '/' || window.location.pathname === '') {
       window.history.replaceState({}, '', '/tasks');
     }
-    const onScroll = () => {
-      if (isTransitioningRef.current) return;
-      pageCache.saveScroll(pageCache.getCurrentUrl(), window.scrollX, window.scrollY);
-    };
     const onPopState = () => {
       isTransitioningRef.current = true;
       setNav(pathToNavKey(window.location.pathname));
@@ -124,10 +141,8 @@ export default function App() {
         isTransitioningRef.current = false;
       }, 200);
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('popstate', onPopState);
     return () => {
-      window.removeEventListener('scroll', onScroll);
       window.removeEventListener('popstate', onPopState);
     };
   }, []);
@@ -185,30 +200,53 @@ export default function App() {
   };
 
   const drawerContent = (
-    <Box>
-      <Toolbar>
+    <Box sx={{ p: 1.5, display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 0.5, pb: 1 }}>
         <Typography variant="h6" fontWeight={700} noWrap>
           qdgo v{VERSION}
         </Typography>
-      </Toolbar>
-      <List dense>
-        {NAV_ITEMS.map((item) => (
-          <ListItemButton
-            key={item.key}
-            component="a"
-            href={item.path}
-            selected={nav === item.key}
-            onClick={(e: React.MouseEvent) => {
-              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                e.preventDefault();
-                navigate(item.key);
-              }
-            }}
-          >
-            <ListItemIcon sx={{ minWidth: 38 }}>{item.icon}</ListItemIcon>
-            <ListItemText primary={item.label} />
-          </ListItemButton>
-        ))}
+        <IconButton size="small" onClick={() => setMobileOpen(false)} aria-label="close navigation">
+          <CloseIcon fontSize="small" />
+        </IconButton>
+      </Box>
+      <Divider sx={{ mb: 1 }} />
+      <List dense sx={{ p: 0 }}>
+        {NAV_ITEMS.map((item) => {
+          const isActive = nav === item.key;
+          return (
+            <ListItemButton
+              key={item.key}
+              component="a"
+              href={item.path}
+              selected={isActive}
+              onClick={(e: React.MouseEvent) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  navigate(item.key);
+                }
+              }}
+              sx={{
+                borderRadius: 1,
+                mb: 0.5,
+                color: isActive ? 'primary.main' : 'text.primary',
+                '&.Mui-selected': {
+                  bgcolor: (t) => alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.16 : 0.1),
+                  '&:hover': {
+                    bgcolor: (t) => alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.24 : 0.16),
+                  },
+                },
+              }}
+            >
+              <ListItemIcon sx={{ minWidth: 36, color: isActive ? 'primary.main' : 'text.secondary' }}>
+                {item.icon}
+              </ListItemIcon>
+              <ListItemText
+                primary={item.label}
+                primaryTypographyProps={{ fontSize: '0.9rem', fontWeight: isActive ? 700 : 500 }}
+              />
+            </ListItemButton>
+          );
+        })}
       </List>
     </Box>
   );
@@ -216,6 +254,15 @@ export default function App() {
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
+      <GlobalStyles
+        styles={{
+          'html, body': {
+            overflow: 'hidden',
+            height: '100%',
+            overscrollBehavior: 'none',
+          },
+        }}
+      />
       {auth === null ? (
         <Box display="flex" justifyContent="center" alignItems="center" minHeight="100vh">
           <CircularProgress />
@@ -268,54 +315,124 @@ export default function App() {
           </Card>
         </Box>
       ) : (
-        <Box sx={{ display: 'flex', minHeight: '100vh' }}>
-          <AppBar position="fixed" sx={{ zIndex: (t) => t.zIndex.drawer + 1 }} elevation={1}>
-            <Toolbar variant="dense">
-              {isMobile && (
-                <IconButton
-                  color="inherit"
-                  edge="start"
-                  onClick={() => setMobileOpen(!mobileOpen)}
-                  sx={{ mr: 2 }}
+        <Box sx={{ display: 'flex', flexDirection: 'column', height: '100dvh', overflow: 'hidden' }}>
+          <AppBar
+            position="static"
+            elevation={0}
+            sx={{
+              bgcolor: 'background.paper',
+              color: 'text.primary',
+              borderBottom: 1,
+              borderColor: 'divider',
+              zIndex: (t) => t.zIndex.appBar,
+              overflowX: 'auto',
+            }}
+          >
+            <Toolbar variant="dense" sx={{ minHeight: { xs: 52, sm: 56 }, justifyContent: 'space-between', gap: 1 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                {isMobile && (
+                  <IconButton
+                    color="inherit"
+                    edge="start"
+                    onClick={() => setMobileOpen(true)}
+                    aria-label="open navigation"
+                  >
+                    <MenuIcon />
+                  </IconButton>
+                )}
+                <Typography
+                  variant="subtitle1"
+                  fontWeight={700}
+                  noWrap
+                  onClick={() => navigate('tasks')}
+                  sx={{ cursor: 'pointer', userSelect: 'none' }}
                 >
-                  <MenuIcon />
+                  qdgo v{VERSION}
+                </Typography>
+
+                {!isMobile && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, ml: 1.5 }}>
+                    {NAV_ITEMS.map((item) => {
+                      const isActive = nav === item.key;
+                      return (
+                        <Button
+                          key={item.key}
+                          component="a"
+                          href={item.path}
+                          startIcon={item.icon}
+                          onClick={(e: React.MouseEvent) => {
+                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                              e.preventDefault();
+                              navigate(item.key);
+                            }
+                          }}
+                          sx={{
+                            px: 1.1,
+                            py: 0.65,
+                            minWidth: 'auto',
+                            borderRadius: 1,
+                            fontSize: '0.82rem',
+                            fontWeight: isActive ? 700 : 500,
+                            textTransform: 'none',
+                            whiteSpace: 'nowrap',
+                            color: isActive ? 'primary.main' : 'text.secondary',
+                            bgcolor: (t) =>
+                              isActive
+                                ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.16 : 0.1)
+                                : 'transparent',
+                            '&:hover': {
+                              bgcolor: (t) =>
+                                isActive
+                                  ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.24 : 0.16)
+                                  : t.palette.action.hover,
+                              color: isActive ? 'primary.main' : 'text.primary',
+                            },
+                          }}
+                        >
+                          {item.label}
+                        </Button>
+                      );
+                    })}
+                  </Box>
+                )}
+              </Box>
+
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
+                <IconButton color="inherit" onClick={() => setDarkMode(!darkMode)} title="Toggle theme">
+                  {darkMode ? <Brightness7Icon /> : <Brightness4Icon />}
                 </IconButton>
-              )}
-              <Typography variant="subtitle1" fontWeight={700} sx={{ flexGrow: 1 }}>
-                qdgo v{VERSION}
-              </Typography>
-              <IconButton color="inherit" onClick={() => setDarkMode(!darkMode)} title="Toggle theme">
-                {darkMode ? <Brightness7Icon /> : <Brightness4Icon />}
-              </IconButton>
-              <IconButton color="inherit" onClick={handleLogout} title="Sign out">
-                <LogoutIcon />
-              </IconButton>
+                <IconButton color="inherit" onClick={handleLogout} title="Sign out">
+                  <LogoutIcon />
+                </IconButton>
+              </Box>
             </Toolbar>
           </AppBar>
 
-          {isMobile ? (
+          {isMobile && (
             <Drawer
+              anchor="left"
               variant="temporary"
               open={mobileOpen}
               onClose={() => setMobileOpen(false)}
-              sx={{ '& .MuiDrawer-paper': { width: drawerWidth } }}
-            >
-              {drawerContent}
-            </Drawer>
-          ) : (
-            <Drawer
-              variant="permanent"
-              sx={{
-                width: drawerWidth,
-                flexShrink: 0,
-                '& .MuiDrawer-paper': { width: drawerWidth, boxSizing: 'border-box' },
-              }}
+              sx={{ '& .MuiDrawer-paper': { width: drawerWidth, boxSizing: 'border-box' } }}
             >
               {drawerContent}
             </Drawer>
           )}
 
-          <Box component="main" sx={{ flexGrow: 1, minWidth: 0, p: 2.5, mt: 6 }}>
+          <Box
+            component="main"
+            ref={setMainScrollRef}
+            onScroll={handleMainScroll}
+            sx={{
+              flex: 1,
+              minHeight: 0,
+              minWidth: 0,
+              overflowY: 'auto',
+              overscrollBehaviorY: 'contain',
+              p: { xs: 1.5, sm: 2.5 },
+            }}
+          >
             <NavigationCacheContext.Provider value={navCacheValue}>
               {nav === 'tasks' && <Tasks onViewLogs={(taskId) => navigate('logs', `task_id=${taskId}`)} />}
               {nav === 'templates' && <Templates />}

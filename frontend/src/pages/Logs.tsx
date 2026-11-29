@@ -17,6 +17,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   Typography,
@@ -143,8 +144,8 @@ export default function Logs() {
         <Typography variant="h5" fontWeight={700}>
           Execution Logs
         </Typography>
-        <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
-          <FormControl size="small" sx={{ minWidth: 240 }}>
+        <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+          <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 240 } }}>
             <InputLabel>Filter by Task</InputLabel>
             <Select
               label="Filter by Task"
@@ -180,19 +181,20 @@ export default function Logs() {
       {error && <Alert severity="error">{error}</Alert>}
 
       <Card>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Time</TableCell>
-              <TableCell>Task</TableCell>
-              <TableCell>Profile</TableCell>
-              <TableCell>Trigger</TableCell>
-              <TableCell>Status</TableCell>
-              <TableCell>Cookies</TableCell>
-              <TableCell>Duration</TableCell>
-              <TableCell>Message</TableCell>
-            </TableRow>
-          </TableHead>
+        <TableContainer>
+          <Table size="small" sx={{ minWidth: 880 }}>
+            <TableHead>
+              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+                <TableCell>Time</TableCell>
+                <TableCell>Task</TableCell>
+                <TableCell>Profile</TableCell>
+                <TableCell>Trigger</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell>Cookies</TableCell>
+                <TableCell>Duration</TableCell>
+                <TableCell>Message</TableCell>
+              </TableRow>
+            </TableHead>
           <TableBody>
             {logs.length === 0 ? (
               <TableRow>
@@ -238,7 +240,8 @@ export default function Logs() {
               ))
             )}
           </TableBody>
-        </Table>
+          </Table>
+        </TableContainer>
       </Card>
 
       <Dialog open={!!selected} onClose={() => setSelected(null)} maxWidth="md" fullWidth>

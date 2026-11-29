@@ -21,6 +21,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   TextField,
@@ -168,7 +169,7 @@ export default function CookieSources() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center">
+      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
         <Box>
           <Typography variant="h5" fontWeight={700}>
             Cookies
@@ -181,6 +182,7 @@ export default function CookieSources() {
           variant="contained"
           startIcon={<AddIcon />}
           onClick={() => openWith(emptyCS)}
+          sx={{ flexShrink: 0 }}
         >
           Add Cookie Source
         </Button>
@@ -203,16 +205,17 @@ export default function CookieSources() {
       )}
 
       <Card>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Name</TableCell>
-              <TableCell>Type</TableCell>
-              <TableCell>Endpoint / Details</TableCell>
-              <TableCell>Slot</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
+        <TableContainer>
+          <Table size="small" sx={{ minWidth: 720 }}>
+            <TableHead>
+              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+                <TableCell>Name</TableCell>
+                <TableCell>Type</TableCell>
+                <TableCell>Endpoint / Details</TableCell>
+                <TableCell>Slot</TableCell>
+                <TableCell align="right">Actions</TableCell>
+              </TableRow>
+            </TableHead>
           <TableBody>
             {sources.length === 0 ? (
               <TableRow>
@@ -303,7 +306,8 @@ export default function CookieSources() {
               })
             )}
           </TableBody>
-        </Table>
+          </Table>
+        </TableContainer>
       </Card>
 
       {/* Add / Edit Cookie Source */}
@@ -444,17 +448,18 @@ export default function CookieSources() {
 
             <Divider />
 
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>Domain</TableCell>
-                  <TableCell>Path</TableCell>
-                  <TableCell>Name</TableCell>
-                  <TableCell>Value</TableCell>
-                  <TableCell>Secure</TableCell>
-                  <TableCell align="right">Delete</TableCell>
-                </TableRow>
-              </TableHead>
+            <TableContainer>
+              <Table size="small" sx={{ minWidth: 560 }}>
+                <TableHead>
+                  <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+                    <TableCell>Domain</TableCell>
+                    <TableCell>Path</TableCell>
+                    <TableCell>Name</TableCell>
+                    <TableCell>Value</TableCell>
+                    <TableCell>Secure</TableCell>
+                    <TableCell align="right">Delete</TableCell>
+                  </TableRow>
+                </TableHead>
               <TableBody>
                 {entries.length === 0 ? (
                   <TableRow>
@@ -491,7 +496,8 @@ export default function CookieSources() {
                   ))
                 )}
               </TableBody>
-            </Table>
+              </Table>
+            </TableContainer>
           </Stack>
         </DialogContent>
         <DialogActions>
