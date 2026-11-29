@@ -642,8 +642,8 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           cmp = (a.name || '').localeCompare(b.name || '');
           break;
         case 'url': {
-          const aVal = a.task_type === 'js' ? a.script || '' : a.url || '';
-          const bVal = b.task_type === 'js' ? b.script || '' : b.url || '';
+          const aVal = a.url || '';
+          const bVal = b.url || '';
           cmp = aVal.localeCompare(bVal);
           break;
         }
@@ -1086,18 +1086,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                             lineHeight: '20px',
                             height: '40px',
                           }}
-                          title={t.task_type === 'js' ? t.script || '' : t.url || ''}
+                          title={t.url || ''}
                         >
-                          {t.task_type === 'js' ? (
-                            <Typography
-                              component="span"
-                              variant="caption"
-                              color="text.secondary"
-                              sx={{ fontFamily: 'monospace', lineHeight: '20px' }}
-                            >
-                              {t.script || '-'}
-                            </Typography>
-                          ) : t.url ? (
+                          {t.url ? (
                             <a href={t.url} target="_blank" rel="noopener noreferrer">
                               {t.url}
                             </a>

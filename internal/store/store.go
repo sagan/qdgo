@@ -1261,6 +1261,9 @@ func scanTask(row scanner) (Task, error) {
 		v := assertionID.Int64
 		t.AssertionID = &v
 	}
+	if t.TaskType == "js" && t.URL == "" {
+		t.URL = extractFirstURL(t.Script)
+	}
 	t.Tags = unmarshalTags(tagsJSON)
 	t.Headers = unmarshalHeaders(headersJSON)
 	t.FollowRedirects = followRedirects != 0
@@ -1280,6 +1283,9 @@ func applyTaskDefaults(t *Task) {
 	t.TaskType = strings.ToLower(strings.TrimSpace(t.TaskType))
 	if t.TaskType == "" {
 		t.TaskType = "url"
+	}
+	if t.TaskType == "js" {
+		t.URL = extractFirstURL(t.Script)
 	}
 	if t.Name == "" {
 		if t.TaskType == "js" {
@@ -1441,4 +1447,11 @@ func (s *Store) DeleteSavedFilter(id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+var scriptURLRe = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>\\)\]}]+`)
+
+// extractFirstURL returns the first http(s) URL found in a JS source, or "".
+func extractFirstURL(script string) string {
+	return scriptURLRe.FindString(script)
 }
