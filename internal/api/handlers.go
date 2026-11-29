@@ -125,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("PUT /api/v1/tasks/{id}", s.handleUpdateTask)
 	apiMux.HandleFunc("DELETE /api/v1/tasks/{id}", s.handleDeleteTask)
 	apiMux.HandleFunc("GET /api/v1/tasks/{id}/cached-cookie", s.handleGetTaskCachedCookie)
+	apiMux.HandleFunc("DELETE /api/v1/tasks/{id}/cached-cookie", s.handleClearTaskCachedCookie)
 	apiMux.HandleFunc("POST /api/v1/tasks/{id}/run", s.handleRunTask)
 	apiMux.HandleFunc("POST /api/v1/tasks/run-batch", s.handleRunTasksBatch)
 	apiMux.HandleFunc("GET /api/v1/tasks/run-batch", s.handleBatchRunStatus)
@@ -1009,6 +1010,27 @@ func (s *Server) handleGetTaskCachedCookie(w http.ResponseWriter, r *http.Reques
 		"payload":                 payload,
 		"raw_json":                cookiesJSON,
 	})
+}
+
+func (s *Server) handleClearTaskCachedCookie(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := s.store.GetTask(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.store.ClearTaskCookieCache(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"cleared": true})
 }
 
 func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {

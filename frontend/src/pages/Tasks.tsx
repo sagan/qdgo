@@ -662,6 +662,32 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     }
   };
 
+  const handleClearCachedCookie = async (taskId: number) => {
+    try {
+      await api.clearTaskCachedCookie(taskId);
+      setCachedCookieDialog((prev) =>
+        prev && prev.task.id === taskId && prev.data
+          ? {
+              ...prev,
+              data: {
+                ...prev.data,
+                has_cached_cookie: false,
+                cached_cookie_source_id: 0,
+                stale: false,
+                payload: null,
+                raw_json: '',
+              },
+            }
+          : prev
+      );
+      await load();
+    } catch (err) {
+      setCachedCookieDialog((prev) =>
+        prev ? { ...prev, error: err instanceof Error ? err.message : String(err) } : prev
+      );
+    }
+  };
+
   const handleToggleFav = async (t: Task) => {
     setFavTogglingId(t.id);
     const currentTags = t.tags || [];
@@ -1906,16 +1932,24 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         </DialogContent>
         <DialogActions>
           {cachedCookieDialog?.data?.has_cached_cookie && (
-            <Button
-              onClick={() => {
-                const d = cachedCookieDialog.data;
-                if (!d) return;
-                const text = d.payload ? JSON.stringify(d.payload, null, 2) : d.raw_json;
-                navigator.clipboard?.writeText(text);
-              }}
-            >
-              Copy JSON
-            </Button>
+            <>
+              <Button
+                color="error"
+                onClick={() => handleClearCachedCookie(cachedCookieDialog.task.id)}
+              >
+                Clear Cache
+              </Button>
+              <Button
+                onClick={() => {
+                  const d = cachedCookieDialog.data;
+                  if (!d) return;
+                  const text = d.payload ? JSON.stringify(d.payload, null, 2) : d.raw_json;
+                  navigator.clipboard?.writeText(text);
+                }}
+              >
+                Copy JSON
+              </Button>
+            </>
           )}
           <Button onClick={() => setCachedCookieDialog(null)}>Close</Button>
         </DialogActions>

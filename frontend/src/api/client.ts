@@ -277,6 +277,8 @@ export const api = {
     request<Task>(`/api/v1/tasks/${id}`, { method: "PUT", body: JSON.stringify(t) }),
   deleteTask: (id: number) => request<{ deleted: boolean }>(`/api/v1/tasks/${id}`, { method: "DELETE" }),
   getTaskCachedCookie: (id: number) => request<TaskCachedCookie>(`/api/v1/tasks/${id}/cached-cookie`),
+  clearTaskCachedCookie: (id: number) =>
+    request<{ cleared: boolean }>(`/api/v1/tasks/${id}/cached-cookie`, { method: "DELETE" }),
   runTask: (id: number, debug = false) =>
     request<TaskLog>(`/api/v1/tasks/${id}/run${debug ? "?debug=true" : ""}`, { method: "POST" }),
   runTasksBatch: (taskIds: number[]) =>

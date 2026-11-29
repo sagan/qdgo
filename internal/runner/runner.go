@@ -411,8 +411,10 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 		}
 		return finalize("failed", statusCode, cookiesUsed, reason, snippet, debugLog)
 	}
-	if task.CacheCookie && cookieRes.IsCloudCookie && !cookieRes.FromCache && cookieRes.Payload != nil {
-		r.saveTaskCookieCache(task.ID, cookieRes.CookieSourceID, cookieRes.Payload, cookieRes.Matched)
+	if task.CacheCookie && cookieRes.IsCloudCookie && cookieRes.Payload != nil {
+		if !cookieRes.FromCache || payloadCookieCount(cookieRes.Payload) != len(cookieRes.Matched) {
+			r.saveTaskCookieCache(task.ID, cookieRes.CookieSourceID, cookieRes.Payload, cookieRes.Matched)
+		}
 	}
 	return finalize("success", statusCode, cookiesUsed, reason, snippet, debugLog)
 }
@@ -477,6 +479,17 @@ func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store
 		return nil, false, err
 	}
 	return payload, false, nil
+}
+
+func payloadCookieCount(p *cloudcookie.SlotDataPayload) int {
+	if p == nil {
+		return 0
+	}
+	n := 0
+	for _, list := range p.Cookies {
+		n += len(list)
+	}
+	return n
 }
 
 func buildScopedCookiePayload(src *cloudcookie.SlotDataPayload, cookies []cloudcookie.SerializedCookie) *cloudcookie.SlotDataPayload {
