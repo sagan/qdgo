@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -445,5 +446,126 @@ func TestRunnerTaskCookieCache(t *testing.T) {
 	csID, cachedJSON, err = st.GetTaskCookieCache(task1.ID)
 	if err != nil || csID != 0 || cachedJSON != "" {
 		t.Fatalf("expected cache cleared on HTTP 401 error, got csID=%d json=%q err=%v", csID, cachedJSON, err)
+	}
+}
+
+func TestTaskEnvMergeURLOnceAndJSTemplate(t *testing.T) {
+	var gotHeader string
+	var gotBody string
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotHeader = r.Header.Get("X-Target-URL")
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	env := store.Env{
+		Name: "profile-env",
+		Vars: map[string]string{
+			"TOKEN": "from-profile",
+			"PATH":  "from-profile-path",
+			"URL":   "https://should-be-overridden.invalid",
+		},
+	}
+	if err := st.CreateEnv(&env); err != nil {
+		t.Fatalf("CreateEnv: %v", err)
+	}
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	prof := profiles[0]
+	prof.EnvID = &env.ID
+	if err := st.UpdateProfile(&prof); err != nil {
+		t.Fatalf("UpdateProfile: %v", err)
+	}
+
+	// 1. URL task: Task Env overrides Profile Env, URL is resolved once and written to env["URL"]
+	urlTask := store.Task{
+		Name:      "url-env-test",
+		TaskType:  "url",
+		ProfileID: prof.ID,
+		URL:       srv.URL + "/${PATH}",
+		Method:    "POST",
+		Headers:   map[string]string{"X-Target-URL": "${URL}"},
+		Body:      "token=${TOKEN}&url=${URL}",
+		Env:       "PATH=checkin\nTOKEN=from-task",
+		CronExpr:  "0 8 * * *",
+		Enabled:   true,
+	}
+	if err := st.CreateTask(&urlTask); err != nil {
+		t.Fatalf("CreateTask urlTask: %v", err)
+	}
+
+	r := NewRunner(st, nil)
+	logEntry, err := r.RunTask(context.Background(), urlTask.ID, "manual")
+	if err != nil || logEntry.Status != "success" {
+		t.Fatalf("urlTask failed: %+v err=%v", logEntry, err)
+	}
+	expectedURL := srv.URL + "/checkin"
+	if gotPath != "/checkin" {
+		t.Fatalf("expected path /checkin, got %q", gotPath)
+	}
+	if gotHeader != expectedURL {
+		t.Fatalf("expected X-Target-URL=%q, got %q", expectedURL, gotHeader)
+	}
+	if gotBody != "token=from-task&url="+expectedURL {
+		t.Fatalf("unexpected body: %q", gotBody)
+	}
+
+	// 2. JS task with Template + Task Env + once-resolved URL
+	tpl := store.Template{
+		Name: "js-tpl",
+		Type: "js",
+		Script: `
+(async () => {
+  if (!env.URL) throw new Error("missing env.URL");
+  const res = await fetch(env.URL, {
+    method: "POST",
+    headers: { "X-Target-URL": env.URL },
+    body: "token=" + env.TOKEN + "&url=" + env.URL
+  });
+  if (!res.ok) throw new Error("status " + res.status);
+  return 0;
+})()
+`,
+	}
+	if err := st.CreateTemplate(&tpl); err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+
+	jsTask := store.Task{
+		Name:       "js-tpl-test",
+		TaskType:   "js",
+		TemplateID: &tpl.ID,
+		ProfileID:  prof.ID,
+		URL:        srv.URL + "/${PATH}",
+		Env:        "PATH=js-checkin\nTOKEN=from-js-task",
+		CronExpr:   "0 8 * * *",
+		Enabled:    true,
+	}
+	if err := st.CreateTask(&jsTask); err != nil {
+		t.Fatalf("CreateTask jsTask: %v", err)
+	}
+
+	gotPath, gotHeader, gotBody = "", "", ""
+	jsLog, err := r.RunTask(context.Background(), jsTask.ID, "manual")
+	if err != nil || jsLog.Status != "success" {
+		t.Fatalf("jsTask failed: %+v err=%v", jsLog, err)
+	}
+	expectedJSURL := srv.URL + "/js-checkin"
+	if gotPath != "/js-checkin" || gotHeader != expectedJSURL || gotBody != "token=from-js-task&url="+expectedJSURL {
+		t.Fatalf("unexpected jsTask HTTP call: path=%q header=%q body=%q", gotPath, gotHeader, gotBody)
 	}
 }

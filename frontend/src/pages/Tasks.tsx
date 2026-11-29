@@ -50,14 +50,16 @@ import BookmarkAddIcon from '@mui/icons-material/BookmarkAdd';
 import StarIcon from '@mui/icons-material/Star';
 import StarBorderIcon from '@mui/icons-material/StarBorder';
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
-import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskLog } from '../api/client';
+import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskLog, Template } from '../api/client';
 import { makeDirtyDialogProps, useDirtyFormDialog } from '../utils/dirtyDialog';
 
 interface TaskForm {
   id?: number;
   task_type: 'url' | 'js';
+  template_id: number | '';
   url: string;
   script: string;
+  env: string;
   name: string;
   note: string;
   tags: string[];
@@ -79,8 +81,10 @@ interface TaskForm {
 
 const emptyForm = (defaultProfileId: number | '' = ''): TaskForm => ({
   task_type: 'url',
+  template_id: '',
   url: '',
   script: '',
+  env: '',
   name: '',
   note: '',
   tags: [],
@@ -182,6 +186,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [tasks, setTasks] = useState<Task[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [assertions, setAssertions] = useState<Assertion[]>([]);
+  const [templates, setTemplates] = useState<Template[]>([]);
   const {
     open,
     setOpen,
@@ -226,16 +231,18 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
   const load = async () => {
     try {
-      const [t, p, a, sf] = await Promise.all([
+      const [t, p, a, sf, tpl] = await Promise.all([
         api.listTasks(),
         api.listProfiles(),
         api.listAssertions(),
         api.listSavedFilters(),
+        api.listTemplates(),
       ]);
       setTasks(t);
       setProfiles(p);
       setAssertions(a);
       setSavedFilters(sf);
+      setTemplates(tpl);
       setError('');
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -305,8 +312,10 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     openWith({
       id: t.id,
       task_type: t.task_type === 'js' ? 'js' : 'url',
+      template_id: t.template_id ?? '',
       url: t.url,
       script: t.script || '',
+      env: t.env || '',
       name: t.name,
       note: t.note || '',
       tags: t.tags || [],
@@ -340,8 +349,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           : form.tags;
       const payload: Partial<Task> = {
         task_type: form.task_type,
+        template_id:
+          form.task_type === 'js' && form.template_id !== ''
+            ? Number(form.template_id)
+            : null,
         url: form.url.trim(),
-        script: form.script,
+        script: form.task_type === 'js' && form.template_id !== '' ? '' : form.script,
+        env: form.env,
         name: form.name.trim(),
         note: form.note,
         tags,
@@ -1304,16 +1318,44 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               <Select
                 label="Task Type"
                 value={form.task_type}
-                onChange={(e) =>
-                  setForm({ ...form, task_type: e.target.value as 'url' | 'js' })
-                }
+                onChange={(e) => {
+                  const nextType = e.target.value as 'url' | 'js';
+                  setForm({
+                    ...form,
+                    task_type: nextType,
+                    template_id: nextType === 'js' ? form.template_id : '',
+                  });
+                }}
               >
                 <MenuItem value="url">URL Request (url)</MenuItem>
                 <MenuItem value="js">JavaScript (js)</MenuItem>
               </Select>
             </FormControl>
 
-            {form.task_type === 'js' ? (
+            {form.task_type === 'js' && (
+              <FormControl fullWidth>
+                <InputLabel>Template (Optional)</InputLabel>
+                <Select
+                  label="Template (Optional)"
+                  value={form.template_id}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      template_id: e.target.value === '' ? '' : Number(e.target.value),
+                    })
+                  }
+                >
+                  <MenuItem value="">None (Custom Script)</MenuItem>
+                  {templates.map((tpl) => (
+                    <MenuItem key={tpl.id} value={tpl.id}>
+                      {tpl.name} ({tpl.type})
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            )}
+
+            {form.task_type === 'js' && form.template_id === '' && (
               <TextField
                 label="JavaScript Code *"
                 placeholder={`(async () => {\n  const res = await fetch("https://example.com/api/checkin", { method: "POST" });\n  console.log("status:", res.status);\n  return res.ok ? 0 : 1;\n})()`}
@@ -1324,18 +1366,23 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 fullWidth
                 autoFocus
                 InputProps={{ sx: { fontFamily: 'monospace', fontSize: '0.875rem' } }}
-                helperText="Supports fetch() (with profile TLS/HTTP2 fingerprint & auto cookies), console, setTimeout, Promises, and profile env globals. Return 0 (or resolve) for success, non-zero (or reject) for failure."
-              />
-            ) : (
-              <TextField
-                label="Check-in URL *"
-                placeholder="https://example.com/api/checkin"
-                value={form.url}
-                onChange={(e) => setForm({ ...form, url: e.target.value })}
-                fullWidth
-                autoFocus
+                helperText="Supports fetch() (with profile TLS/HTTP2 fingerprint & auto cookies), console, setTimeout, Promises, and env globals. Return 0 (or resolve) for success, non-zero (or reject) for failure."
               />
             )}
+
+            <TextField
+              label={form.task_type === 'url' ? 'Check-in URL *' : 'URL (Optional)'}
+              placeholder="https://example.com/api/checkin"
+              value={form.url}
+              onChange={(e) => setForm({ ...form, url: e.target.value })}
+              fullWidth
+              autoFocus={form.task_type === 'url'}
+              helperText={
+                form.task_type === 'js'
+                  ? 'Optional. Supports ${VAR} substitution and is exposed as env.URL.'
+                  : 'Supports ${VAR} substitution and is also exposed as env.URL.'
+              }
+            />
 
             <TextField
               label="Task Name (Optional)"
@@ -1426,6 +1473,19 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 ))}
               </Select>
             </FormControl>}
+
+            <TextField
+              label="Env (.env format, Optional)"
+              placeholder={`HOST=example.com\nTOKEN=secret123`}
+              value={form.env}
+              onChange={(e) => setForm({ ...form, env: e.target.value })}
+              multiline
+              minRows={3}
+              maxRows={8}
+              fullWidth
+              InputProps={{ sx: { fontFamily: 'monospace', fontSize: '0.875rem' } }}
+              helperText="Task-scope .env variables (KEY=VALUE). Merged with Profile Env (task overrides profile); task URL is auto-written to URL."
+            />
 
             <TextField
               label="Schedule (Cron)"
@@ -1557,7 +1617,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             onClick={handleSave}
             disabled={
               form.profile_id === '' ||
-              (form.task_type === 'js' ? !form.script.trim() : !form.url.trim())
+              (form.task_type === 'js'
+                ? form.template_id === '' && !form.script.trim()
+                : !form.url.trim())
             }
           >
             Save

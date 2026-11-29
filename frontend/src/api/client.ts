@@ -81,12 +81,24 @@ export interface Assertion {
   updated_at: string;
 }
 
+export interface Template {
+  id: number;
+  name: string;
+  type: string;
+  script: string;
+  note: string;
+  task_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Task {
   id: number;
   name: string;
   note: string;
   tags: string[];
   task_type: string;
+  template_id: number | null;
   profile_id: number;
   assertion_id: number | null;
   url: string;
@@ -94,6 +106,7 @@ export interface Task {
   headers: Record<string, string>;
   body: string;
   script: string;
+  env: string;
   cron_expr: string;
   timeout_seconds: number;
   follow_redirects: boolean;
@@ -272,6 +285,13 @@ export const api = {
   updateAssertion: (id: number, a: Partial<Assertion>) =>
     request<Assertion>(`/api/v1/assertions/${id}`, { method: "PUT", body: JSON.stringify(a) }),
   deleteAssertion: (id: number) => request<{ deleted: boolean }>(`/api/v1/assertions/${id}`, { method: "DELETE" }),
+
+  listTemplates: () => request<Template[]>("/api/v1/templates"),
+  createTemplate: (tpl: Partial<Template>) =>
+    request<Template>("/api/v1/templates", { method: "POST", body: JSON.stringify(tpl) }),
+  updateTemplate: (id: number, tpl: Partial<Template>) =>
+    request<Template>(`/api/v1/templates/${id}`, { method: "PUT", body: JSON.stringify(tpl) }),
+  deleteTemplate: (id: number) => request<{ deleted: boolean }>(`/api/v1/templates/${id}`, { method: "DELETE" }),
 
   listLogs: (taskId?: number, limit = 100) => {
     const params = new URLSearchParams({ limit: String(limit) });

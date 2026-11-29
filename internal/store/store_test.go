@@ -420,3 +420,79 @@ func TestDeleteAssertionInUse(t *testing.T) {
 		t.Fatalf("DeleteAssertion after unlink: %v", err)
 	}
 }
+
+func TestParseDotEnvAndTemplates(t *testing.T) {
+	vars, err := ParseDotEnv(`
+# comment
+FOO=bar
+export BAR="hello\nworld"
+SINGLE='literal # not comment'
+URL=https://example.com#frag
+INLINE=val # inline comment
+`)
+	if err != nil {
+		t.Fatalf("ParseDotEnv: %v", err)
+	}
+	if vars["FOO"] != "bar" || vars["BAR"] != "hello\nworld" || vars["SINGLE"] != "literal # not comment" || vars["URL"] != "https://example.com#frag" || vars["INLINE"] != "val" {
+		t.Fatalf("unexpected parsed env vars: %+v", vars)
+	}
+	if _, err := ParseDotEnv("INVALID_LINE"); err == nil {
+		t.Fatal("expected error for invalid .env line without '='")
+	}
+
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+
+	tpl := Template{
+		Name:   "JS Checkin",
+		Type:   "js",
+		Script: "console.log(env.URL);",
+		Note:   "Reusable checkin",
+	}
+	if err := st.CreateTemplate(&tpl); err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+
+	task := Task{
+		Name:       "templated-js-task",
+		TaskType:   "js",
+		TemplateID: &tpl.ID,
+		ProfileID:  profiles[0].ID,
+		URL:        "https://${HOST}/checkin",
+		Env:        "HOST=example.com",
+		CronExpr:   "0 8 * * *",
+		Enabled:    true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask with template: %v", err)
+	}
+	if task.URL != "https://${HOST}/checkin" {
+		t.Fatalf("expected task.URL preserved for js task, got %q", task.URL)
+	}
+
+	gotTpl, err := st.GetTemplate(tpl.ID)
+	if err != nil || gotTpl.TaskCount != 1 {
+		t.Fatalf("expected Template TaskCount=1, got %d err=%v", gotTpl.TaskCount, err)
+	}
+	if err := st.DeleteTemplate(tpl.ID); !errors.Is(err, ErrTemplateInUse) {
+		t.Fatalf("expected ErrTemplateInUse, got %v", err)
+	}
+
+	// Unlink template (switch to custom script) and delete template
+	task.TemplateID = nil
+	task.Script = "return 0;"
+	if err := st.UpdateTask(&task); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	if err := st.DeleteTemplate(tpl.ID); err != nil {
+		t.Fatalf("DeleteTemplate after unlink: %v", err)
+	}
+}

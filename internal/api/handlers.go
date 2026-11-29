@@ -115,6 +115,11 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("PUT /api/v1/assertions/{id}", s.handleUpdateAssertion)
 	apiMux.HandleFunc("DELETE /api/v1/assertions/{id}", s.handleDeleteAssertion)
 
+	apiMux.HandleFunc("GET /api/v1/templates", s.handleListTemplates)
+	apiMux.HandleFunc("POST /api/v1/templates", s.handleCreateTemplate)
+	apiMux.HandleFunc("PUT /api/v1/templates/{id}", s.handleUpdateTemplate)
+	apiMux.HandleFunc("DELETE /api/v1/templates/{id}", s.handleDeleteTemplate)
+
 	apiMux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	apiMux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
 	apiMux.HandleFunc("PUT /api/v1/tasks/{id}", s.handleUpdateTask)
@@ -789,6 +794,77 @@ func (s *Server) handleDeleteAssertion(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, store.ErrAssertionInUse) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+// --- Templates ---
+
+func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListTemplates()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.Template{}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateTemplate(w http.ResponseWriter, r *http.Request) {
+	var tpl store.Template
+	if err := json.NewDecoder(r.Body).Decode(&tpl); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := s.store.CreateTemplate(&tpl); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, tpl)
+}
+
+func (s *Server) handleUpdateTemplate(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var tpl store.Template
+	if err := json.NewDecoder(r.Body).Decode(&tpl); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	tpl.ID = id
+	if err := s.store.UpdateTemplate(&tpl); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "template not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tpl)
+}
+
+func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.DeleteTemplate(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "template not found")
+			return
+		}
+		if errors.Is(err, store.ErrTemplateInUse) {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}

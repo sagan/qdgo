@@ -26,6 +26,7 @@ var (
 	ErrCookieSourceInUse = errors.New("cookie source is in use by profiles")
 	ErrEnvInUse          = errors.New("env is in use by profiles")
 	ErrAssertionInUse    = errors.New("assertion is in use by tasks")
+	ErrTemplateInUse     = errors.New("template is in use by tasks")
 )
 
 type Store struct {
@@ -99,12 +100,24 @@ type Assertion struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+type Template struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	Type      string    `json:"type"` // currently "js"
+	Script    string    `json:"script"`
+	Note      string    `json:"note"`
+	TaskCount int       `json:"task_count"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 type Task struct {
 	ID                 int64             `json:"id"`
 	Name               string            `json:"name"`
 	Note               string            `json:"note"`
 	Tags               []string          `json:"tags"`
 	TaskType           string            `json:"task_type"` // "url" | "js"
+	TemplateID         *int64            `json:"template_id"`
 	ProfileID          int64             `json:"profile_id"`
 	AssertionID        *int64            `json:"assertion_id"`
 	URL                string            `json:"url"`
@@ -112,6 +125,7 @@ type Task struct {
 	Headers            map[string]string `json:"headers"`
 	Body               string            `json:"body"`
 	Script             string            `json:"script"`
+	Env                string            `json:"env"`
 	CronExpr           string            `json:"cron_expr"`
 	TimeoutSeconds     int               `json:"timeout_seconds"`
 	FollowRedirects    bool              `json:"follow_redirects"`
@@ -791,11 +805,133 @@ func (s *Store) DeleteAssertion(id int64) error {
 	return nil
 }
 
+// --- Templates ---
+
+func (s *Store) ListTemplates() ([]Template, error) {
+	rows, err := s.db.Query(`
+		SELECT tpl.id, tpl.name, tpl.type, tpl.script, tpl.note,
+		       (SELECT COUNT(*) FROM tasks t WHERE t.template_id = tpl.id) AS task_count,
+		       tpl.created_at, tpl.updated_at
+		FROM templates tpl
+		ORDER BY tpl.id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Template
+	for rows.Next() {
+		tpl, err := scanTemplate(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tpl)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetTemplate(id int64) (Template, error) {
+	row := s.db.QueryRow(`
+		SELECT tpl.id, tpl.name, tpl.type, tpl.script, tpl.note,
+		       (SELECT COUNT(*) FROM tasks t WHERE t.template_id = tpl.id) AS task_count,
+		       tpl.created_at, tpl.updated_at
+		FROM templates tpl
+		WHERE tpl.id = ?
+	`, id)
+	tpl, err := scanTemplate(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tpl, ErrNotFound
+	}
+	return tpl, err
+}
+
+func validateTemplate(tpl *Template) error {
+	tpl.Name = strings.TrimSpace(tpl.Name)
+	if tpl.Name == "" {
+		return errors.New("name is required")
+	}
+	tpl.Type = strings.ToLower(strings.TrimSpace(tpl.Type))
+	if tpl.Type == "" {
+		tpl.Type = "js"
+	}
+	if tpl.Type != "js" {
+		return fmt.Errorf("unsupported template type %q (only \"js\" is supported)", tpl.Type)
+	}
+	if strings.TrimSpace(tpl.Script) == "" {
+		return errors.New("script is required")
+	}
+	return nil
+}
+
+func (s *Store) CreateTemplate(tpl *Template) error {
+	if err := validateTemplate(tpl); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	res, err := s.db.Exec(`
+		INSERT INTO templates (name, type, script, note, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, now, now)
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	*tpl, err = s.GetTemplate(id)
+	return err
+}
+
+func (s *Store) UpdateTemplate(tpl *Template) error {
+	if err := validateTemplate(tpl); err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`
+		UPDATE templates
+		SET name = ?, type = ?, script = ?, note = ?, updated_at = ?
+		WHERE id = ?
+	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, time.Now().UTC(), tpl.ID)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrNotFound
+	}
+	*tpl, err = s.GetTemplate(tpl.ID)
+	return err
+}
+
+func (s *Store) DeleteTemplate(id int64) error {
+	var taskCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE template_id = ?`, id).Scan(&taskCount); err != nil {
+		return err
+	}
+	if taskCount > 0 {
+		return fmt.Errorf("%w (%d task(s))", ErrTemplateInUse, taskCount)
+	}
+	res, err := s.db.Exec(`DELETE FROM templates WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func scanTemplate(row scanner) (Template, error) {
+	var tpl Template
+	err := row.Scan(
+		&tpl.ID, &tpl.Name, &tpl.Type, &tpl.Script, &tpl.Note, &tpl.TaskCount, &tpl.CreatedAt, &tpl.UpdatedAt,
+	)
+	return tpl, err
+}
+
 // --- Tasks ---
 
 func (s *Store) ListTasks() ([]Task, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		SELECT id, name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
 		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
@@ -819,7 +955,7 @@ func (s *Store) ListTasks() ([]Task, error) {
 
 func (s *Store) GetTask(id int64) (Task, error) {
 	row := s.db.QueryRow(`
-		SELECT id, name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		SELECT id, name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
 		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
@@ -839,11 +975,15 @@ func validateTask(t *Task) error {
 	if t.TaskType == "url" && t.URL == "" {
 		return errors.New("url is required")
 	}
-	if t.TaskType == "js" && strings.TrimSpace(t.Script) == "" {
+	hasTemplate := t.TemplateID != nil && *t.TemplateID > 0
+	if t.TaskType == "js" && !hasTemplate && strings.TrimSpace(t.Script) == "" {
 		return errors.New("script is required")
 	}
 	if t.RealBrowser && t.TaskType != "url" {
 		return errors.New("real_browser is only supported for url tasks")
+	}
+	if _, err := ParseDotEnv(t.Env); err != nil {
+		return fmt.Errorf("invalid env: %w", err)
 	}
 	return nil
 }
@@ -856,6 +996,15 @@ func (s *Store) CreateTask(t *Task) error {
 	if _, err := s.GetProfile(t.ProfileID); err != nil {
 		return fmt.Errorf("invalid profile_id: %w", err)
 	}
+	if t.TemplateID != nil && *t.TemplateID > 0 {
+		tpl, err := s.GetTemplate(*t.TemplateID)
+		if err != nil {
+			return fmt.Errorf("invalid template_id: %w", err)
+		}
+		if tpl.Type != t.TaskType {
+			return fmt.Errorf("template %q type %q does not match task_type %q", tpl.Name, tpl.Type, t.TaskType)
+		}
+	}
 	if err := validateTask(t); err != nil {
 		return err
 	}
@@ -864,11 +1013,11 @@ func (s *Store) CreateTask(t *Task) error {
 	}
 	now := time.Now().UTC()
 	res, err := s.db.Exec(`
-		INSERT INTO tasks (name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		INSERT INTO tasks (name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		                   cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
 		                   failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method, marshalHeaders(t.Headers), t.Body, t.Script,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.TemplateID, t.ProfileID, t.AssertionID, t.URL, t.Method, marshalHeaders(t.Headers), t.Body, t.Script, t.Env,
 		t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects), t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword,
 		t.FailureKeyword, t.NotifyPolicy, boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser), now, now)
 	if err != nil {
@@ -887,6 +1036,15 @@ func (s *Store) UpdateTask(t *Task) error {
 	if _, err := s.GetProfile(t.ProfileID); err != nil {
 		return fmt.Errorf("invalid profile_id: %w", err)
 	}
+	if t.TemplateID != nil && *t.TemplateID > 0 {
+		tpl, err := s.GetTemplate(*t.TemplateID)
+		if err != nil {
+			return fmt.Errorf("invalid template_id: %w", err)
+		}
+		if tpl.Type != t.TaskType {
+			return fmt.Errorf("template %q type %q does not match task_type %q", tpl.Name, tpl.Type, t.TaskType)
+		}
+	}
 	if err := validateTask(t); err != nil {
 		return err
 	}
@@ -895,16 +1053,16 @@ func (s *Store) UpdateTask(t *Task) error {
 	}
 	res, err := s.db.Exec(`
 		UPDATE tasks
-		SET name = ?, note = ?, tags_json = ?, task_type = ?, profile_id = ?, assertion_id = ?, url = ?, method = ?,
-		    headers_json = ?, body = ?, script = ?, cron_expr = ?, timeout_seconds = ?, follow_redirects = ?,
+		SET name = ?, note = ?, tags_json = ?, task_type = ?, template_id = ?, profile_id = ?, assertion_id = ?, url = ?, method = ?,
+		    headers_json = ?, body = ?, script = ?, env = ?, cron_expr = ?, timeout_seconds = ?, follow_redirects = ?,
 		    max_retries = ?, success_status_codes = ?, success_keyword = ?, failure_keyword = ?, notify_policy = ?,
 		    enabled = ?, debug_mode = ?, cache_cookie = ?, real_browser = ?,
 		    cached_cookie_source_id = CASE WHEN ? = 0 THEN 0 ELSE cached_cookie_source_id END,
 		    cached_cookies_json = CASE WHEN ? = 0 THEN '' ELSE cached_cookies_json END,
 		    updated_at = ?
 		WHERE id = ?
-	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method,
-		marshalHeaders(t.Headers), t.Body, t.Script, t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects),
+	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.TemplateID, t.ProfileID, t.AssertionID, t.URL, t.Method,
+		marshalHeaders(t.Headers), t.Body, t.Script, t.Env, t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects),
 		t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword, t.FailureKeyword, t.NotifyPolicy,
 		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser),
 		boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), time.Now().UTC(), t.ID)
@@ -1302,6 +1460,7 @@ func normalizeVars(vars map[string]string) map[string]string {
 
 func scanTask(row scanner) (Task, error) {
 	var t Task
+	var templateID sql.NullInt64
 	var assertionID sql.NullInt64
 	var tagsJSON string
 	var headersJSON string
@@ -1312,13 +1471,17 @@ func scanTask(row scanner) (Task, error) {
 	var realBrowser int
 	var lastRunAt sql.NullTime
 	err := row.Scan(
-		&t.ID, &t.Name, &t.Note, &tagsJSON, &t.TaskType, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script,
+		&t.ID, &t.Name, &t.Note, &tagsJSON, &t.TaskType, &templateID, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script, &t.Env,
 		&t.CronExpr, &t.TimeoutSeconds, &followRedirects, &t.MaxRetries, &t.SuccessStatusCodes, &t.SuccessKeyword,
 		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &realBrowser, &lastRunAt, &t.LastStatus, &t.LastHTTPStatus,
 		&t.LastMessage, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return t, err
+	}
+	if templateID.Valid {
+		v := templateID.Int64
+		t.TemplateID = &v
 	}
 	if assertionID.Valid {
 		v := assertionID.Int64
@@ -1348,14 +1511,19 @@ func applyTaskDefaults(t *Task) {
 	if t.TaskType == "" {
 		t.TaskType = "url"
 	}
-	if t.TaskType == "js" {
+	if t.TaskType != "js" {
+		t.TemplateID = nil
+	} else if t.TemplateID != nil && *t.TemplateID <= 0 {
+		t.TemplateID = nil
+	}
+	if t.TaskType == "js" && t.URL == "" {
 		t.URL = extractFirstURL(t.Script)
 	}
 	if t.Name == "" {
-		if t.TaskType == "js" {
-			t.Name = "JS Task"
-		} else if t.URL != "" {
+		if t.URL != "" {
 			t.Name = deriveTaskName(t.URL)
+		} else if t.TaskType == "js" {
+			t.Name = "JS Task"
 		}
 	}
 	t.Tags = normalizeTags(t.Tags)
@@ -1518,4 +1686,54 @@ var scriptURLRe = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>\\)\]}]+`)
 // extractFirstURL returns the first http(s) URL found in a JS source, or "".
 func extractFirstURL(script string) string {
 	return scriptURLRe.FindString(script)
+}
+
+// ParseDotEnv parses .env formatted text (KEY=VALUE lines, # comments, optional export prefix, single/double quotes).
+func ParseDotEnv(raw string) (map[string]string, error) {
+	out := make(map[string]string)
+	if strings.TrimSpace(raw) == "" {
+		return out, nil
+	}
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	for idx, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "export ") || strings.HasPrefix(trimmed, "export\t") {
+			trimmed = strings.TrimSpace(trimmed[len("export"):])
+		}
+		eq := strings.IndexByte(trimmed, '=')
+		if eq < 0 {
+			return nil, fmt.Errorf("line %d: expected KEY=VALUE", idx+1)
+		}
+		key := strings.TrimSpace(trimmed[:eq])
+		if key == "" {
+			return nil, fmt.Errorf("line %d: empty variable name", idx+1)
+		}
+		valPart := strings.TrimSpace(trimmed[eq+1:])
+		var val string
+		if len(valPart) >= 2 && valPart[0] == '\'' && valPart[len(valPart)-1] == '\'' {
+			val = valPart[1 : len(valPart)-1]
+		} else if len(valPart) >= 2 && valPart[0] == '"' && valPart[len(valPart)-1] == '"' {
+			inner := valPart[1 : len(valPart)-1]
+			replacer := strings.NewReplacer(
+				`\n`, "\n",
+				`\r`, "\r",
+				`\t`, "\t",
+				`\"`, `"`,
+				`\\`, `\`,
+			)
+			val = replacer.Replace(inner)
+		} else {
+			if hashIdx := strings.Index(valPart, " #"); hashIdx >= 0 {
+				valPart = valPart[:hashIdx]
+			} else if hashIdx := strings.Index(valPart, "\t#"); hashIdx >= 0 {
+				valPart = valPart[:hashIdx]
+			}
+			val = strings.TrimSpace(valPart)
+		}
+		out[key] = val
+	}
+	return out, nil
 }

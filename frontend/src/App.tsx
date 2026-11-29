@@ -27,6 +27,7 @@ import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import CookieIcon from '@mui/icons-material/Cookie';
 import DataObjectIcon from '@mui/icons-material/DataObject';
 import RuleIcon from '@mui/icons-material/Rule';
+import LayersIcon from '@mui/icons-material/Layers';
 import HistoryIcon from '@mui/icons-material/History';
 import SettingsIcon from '@mui/icons-material/Settings';
 import MenuIcon from '@mui/icons-material/Menu';
@@ -42,15 +43,17 @@ import Profiles from './pages/Profiles';
 import CookieSources from './pages/CookieSources';
 import Envs from './pages/Envs';
 import Assertions from './pages/Assertions';
+import Templates from './pages/Templates';
 import Logs from './pages/Logs';
 import SettingsPage from './pages/Settings';
 
 const drawerWidth = 210;
 
-type NavKey = 'tasks' | 'profiles' | 'cookies' | 'envs' | 'assertions' | 'logs' | 'settings';
+type NavKey = 'tasks' | 'templates' | 'profiles' | 'cookies' | 'envs' | 'assertions' | 'logs' | 'settings';
 
 const NAV_ITEMS: { key: NavKey; path: string; label: string; icon: React.ReactNode }[] = [
   { key: 'tasks', path: '/tasks', label: 'Tasks', icon: <TaskAltIcon /> },
+  { key: 'templates', path: '/templates', label: 'Templates', icon: <LayersIcon /> },
   { key: 'profiles', path: '/profiles', label: 'Profiles', icon: <PersonOutlineIcon /> },
   { key: 'cookies', path: '/cookies', label: 'Cookies', icon: <CookieIcon /> },
   { key: 'envs', path: '/envs', label: 'Envs', icon: <DataObjectIcon /> },
@@ -271,6 +274,7 @@ export default function App() {
 
           <Box component="main" sx={{ flexGrow: 1, minWidth: 0, p: 2.5, mt: 6 }}>
             {nav === 'tasks' && <Tasks onViewLogs={(taskId) => navigate('logs', `task_id=${taskId}`)} />}
+            {nav === 'templates' && <Templates />}
             {nav === 'profiles' && <Profiles />}
             {nav === 'cookies' && <CookieSources />}
             {nav === 'envs' && <Envs />}

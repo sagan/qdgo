@@ -330,4 +330,56 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 when deleting unused assertion, got %d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// Templates API CRUD + 409 Conflict when in use
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/templates", bytes.NewBufferString(`{"name":"tpl1","type":"js","script":"return 0;","note":"n1"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/templates status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var tpl store.Template
+	if err := json.Unmarshal(rec.Body.Bytes(), &tpl); err != nil || tpl.ID == 0 {
+		t.Fatalf("unmarshal template: %+v err=%v", tpl, err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/templates", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/templates status=%d", rec.Code)
+	}
+
+	task3 := &store.Task{
+		Name:       "t-tpl",
+		TaskType:   "js",
+		TemplateID: &tpl.ID,
+		ProfileID:  prof2.ID,
+		CronExpr:   "0 8 * * *",
+		Enabled:    true,
+	}
+	if err := st.CreateTask(task3); err != nil {
+		t.Fatalf("CreateTask task3: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/templates/%d", tpl.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when deleting template in use, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	if err := st.DeleteTask(task3.ID); err != nil {
+		t.Fatalf("DeleteTask task3: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/templates/%d", tpl.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when deleting unused template, got %d body=%s", rec.Code, rec.Body.String())
+	}
 }

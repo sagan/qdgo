@@ -32,18 +32,21 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
    - "cookie_store": built-in domain-scoped cookie jar (manage entries with add_cookie_store_entry / list_cookie_store_entries / delete_cookie_store_entry).
    - "none": no cookies.
 2. **Envs** (optional): Key-value variable stores (create_env / update_env / list_envs).
+   - Tasks also support a task-scope env field in .env format (KEY=VALUE lines), which is merged with and overrides the Profile's Env.
+   - If a task has url set, it is expanded once via envsubst and automatically written into the effective URL env variable.
    - In "url" tasks, variables are substituted in URL, body, and headers using $VAR or ${VAR} (envsubst) syntax.
-   - In "js" tasks, variables are exposed via the global env object (e.g. env.MY_KEY).
+   - In "js" tasks, variables are exposed via the global env object (e.g. env.MY_KEY, env.URL).
 3. **Profiles** (required for tasks): Define the HTTP client identity—TLS/HTTP2 fingerprint (see list_tls_profiles), User-Agent, Accept-Language, optional proxy_url, cookie_source_id, and env_id.
 4. **Assertions** (optional, reusable): Validate HTTP responses via status_codes (e.g. "200-299" or "200,302"), body_regex, body_not_regex, and header_regex.
-5. **Tasks**:
+5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note).
+6. **Tasks**:
    - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id.
-   - "js" tasks: execute a JavaScript workflow (script) with fetch(), URL, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; throw an Error to fail the task.
+   - "js" tasks: execute a JavaScript workflow (script, or template_id to reuse a JS template) with fetch(), URL, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; throw an Error to fail the task.
    - cron_expr: 5-field cron supporting OpenBSD (~, A~B) and Jenkins (H, H(A-B)) randomized tokens (default "~ 8 * * *" = random minute at 08:xx).
    - Creating, updating, or deleting a task automatically reloads the scheduler.
 
 ## Recommended Workflow
-- Inspect existing resources first (list_profiles, list_cookie_sources, list_envs, list_assertions, list_tasks) before creating duplicates.
+- Inspect existing resources first (list_profiles, list_cookie_sources, list_envs, list_assertions, list_templates, list_tasks) before creating duplicates.
 - After creating or modifying a task, run it immediately with run_task to verify behavior, and check list_task_logs for execution history.
 - Use get_settings / update_settings / test_telegram for global Telegram notifications, and per-task notify_policy ("inherit" | "always" | "on_failure" | "never") to override.`
 
@@ -417,6 +420,77 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	})
 
 	// --- Tasks ---
+	s.AddTool(mcp.NewTool("list_templates",
+		mcp.WithDescription("List all reusable task Templates"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		items, err := deps.Store.ListTemplates()
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(items)
+	})
+
+	s.AddTool(mcp.NewTool("create_template",
+		mcp.WithDescription("Create a reusable task Template (currently only type 'js' is supported)"),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Unique template name")),
+		mcp.WithString("type", mcp.Description("Template type, currently fixed to 'js'")),
+		mcp.WithString("script", mcp.Required(), mcp.Description("Reusable JavaScript code")),
+		mcp.WithString("note", mcp.Description("Optional note")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		tpl := store.Template{
+			Name:   req.GetString("name", ""),
+			Type:   req.GetString("type", "js"),
+			Script: req.GetString("script", ""),
+			Note:   req.GetString("note", ""),
+		}
+		if err := deps.Store.CreateTemplate(&tpl); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(tpl)
+	})
+
+	s.AddTool(mcp.NewTool("update_template",
+		mcp.WithDescription("Update an existing Template"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Template ID")),
+		mcp.WithString("name", mcp.Description("Template name")),
+		mcp.WithString("type", mcp.Description("Template type (currently 'js')")),
+		mcp.WithString("script", mcp.Description("Reusable JavaScript code")),
+		mcp.WithString("note", mcp.Description("Optional note")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		tpl, err := deps.Store.GetTemplate(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		args := req.GetArguments()
+		if _, ok := args["name"]; ok {
+			tpl.Name = req.GetString("name", tpl.Name)
+		}
+		if _, ok := args["type"]; ok {
+			tpl.Type = req.GetString("type", tpl.Type)
+		}
+		if _, ok := args["script"]; ok {
+			tpl.Script = req.GetString("script", tpl.Script)
+		}
+		if _, ok := args["note"]; ok {
+			tpl.Note = req.GetString("note", tpl.Note)
+		}
+		if err := deps.Store.UpdateTemplate(&tpl); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(tpl)
+	})
+
+	s.AddTool(mcp.NewTool("delete_template",
+		mcp.WithDescription("Delete a Template (fails if any tasks are using it)"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Template ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if err := deps.Store.DeleteTemplate(int64(req.GetInt("id", 0))); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]bool{"deleted": true})
+	})
+
 	s.AddTool(mcp.NewTool("list_tasks",
 		mcp.WithDescription("List all check-in tasks"),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -441,8 +515,10 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	s.AddTool(mcp.NewTool("create_task",
 		mcp.WithDescription("Create a url or js check-in task"),
 		mcp.WithString("task_type", mcp.Description("Task type: 'url' (default) or 'js'")),
-		mcp.WithString("url", mcp.Description("Check-in URL (required for 'url' task)")),
-		mcp.WithString("script", mcp.Description("JavaScript code (required for 'js' task)")),
+		mcp.WithNumber("template_id", mcp.Description("Optional Template ID (for 'js' tasks; reuses template script)")),
+		mcp.WithString("url", mcp.Description("Check-in URL (required for 'url' task; optional for 'js' task, exposed as env.URL)")),
+		mcp.WithString("script", mcp.Description("JavaScript code (required for 'js' task unless template_id is set)")),
+		mcp.WithString("env", mcp.Description("Optional task-scope .env variables (KEY=VALUE lines), merged over Profile Env")),
 		mcp.WithNumber("profile_id", mcp.Required(), mcp.Description("Profile ID")),
 		mcp.WithString("name", mcp.Description("Task name (auto-derived from URL if omitted)")),
 		mcp.WithString("note", mcp.Description("Optional custom note")),
@@ -461,6 +537,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			TaskType:        req.GetString("task_type", "url"),
 			URL:             req.GetString("url", ""),
 			Script:          req.GetString("script", ""),
+			Env:             req.GetString("env", ""),
 			Name:            req.GetString("name", ""),
 			Note:            req.GetString("note", ""),
 			Tags:            req.GetStringSlice("tags", nil),
@@ -475,6 +552,10 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			Enabled:         req.GetBool("enabled", true),
 			CacheCookie:     req.GetBool("cache_cookie", true),
 			RealBrowser:     req.GetBool("real_browser", false),
+		}
+		if tplID := req.GetInt("template_id", 0); tplID > 0 {
+			v := int64(tplID)
+			t.TemplateID = &v
 		}
 		if aID := req.GetInt("assertion_id", 0); aID > 0 {
 			v := int64(aID)
@@ -493,11 +574,13 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithDescription("Update an existing check-in task"),
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
 		mcp.WithString("task_type", mcp.Description("Task type: 'url' or 'js'")),
+		mcp.WithNumber("template_id", mcp.Description("Template ID for 'js' task (0 to clear)")),
 		mcp.WithString("name", mcp.Description("Task name")),
 		mcp.WithString("note", mcp.Description("Custom note")),
 		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Task tags")),
-		mcp.WithString("url", mcp.Description("Check-in URL")),
-		mcp.WithString("script", mcp.Description("JavaScript code (for 'js' task)")),
+		mcp.WithString("url", mcp.Description("Check-in URL (also exposed as env.URL)")),
+		mcp.WithString("script", mcp.Description("JavaScript code (for 'js' task without template)")),
+		mcp.WithString("env", mcp.Description("Task-scope .env variables (KEY=VALUE lines)")),
 		mcp.WithNumber("profile_id", mcp.Description("Profile ID")),
 		mcp.WithNumber("assertion_id", mcp.Description("Reusable Assertion ID (0 to clear)")),
 		mcp.WithString("method", mcp.Description("HTTP method")),
@@ -516,6 +599,15 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		if _, ok := args["task_type"]; ok {
 			t.TaskType = req.GetString("task_type", t.TaskType)
 		}
+		if _, ok := args["template_id"]; ok {
+			tplID := req.GetInt("template_id", 0)
+			if tplID <= 0 {
+				t.TemplateID = nil
+			} else {
+				v := int64(tplID)
+				t.TemplateID = &v
+			}
+		}
 		if _, ok := args["name"]; ok {
 			t.Name = req.GetString("name", t.Name)
 		}
@@ -530,6 +622,9 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if _, ok := args["script"]; ok {
 			t.Script = req.GetString("script", t.Script)
+		}
+		if _, ok := args["env"]; ok {
+			t.Env = req.GetString("env", t.Env)
 		}
 		if _, ok := args["profile_id"]; ok {
 			t.ProfileID = int64(req.GetInt("profile_id", 0))

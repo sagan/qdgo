@@ -207,23 +207,54 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 		return logEntry, nil
 	}
 
-	// 0. Resolve Env variables and substitute placeholders for "url" tasks
-	var envVars map[string]string
+	// 0. Resolve Env variables (Profile Env + Task Env + once-resolved URL)
+	envVars := make(map[string]string)
 	if profile.EnvID != nil && *profile.EnvID > 0 {
 		env, err := r.store.GetEnv(*profile.EnvID)
 		if err != nil {
 			return finalize("failed", 0, 0, fmt.Sprintf("load env %d: %v", *profile.EnvID, err), "", "")
 		}
-		envVars = env.Vars
+		for k, v := range env.Vars {
+			envVars[k] = v
+		}
 	}
+	if task.Env != "" {
+		taskEnvVars, err := store.ParseDotEnv(task.Env)
+		if err != nil {
+			return finalize("failed", 0, 0, fmt.Sprintf("parse task env: %v", err), "", "")
+		}
+		for k, v := range taskEnvVars {
+			envVars[k] = v
+		}
+	}
+
 	resolvedTask := task
 	resolvedProfile := profile
+
+	// Resolve task.URL once before writing it to envVars["URL"] to avoid recursive expansion.
+	if resolvedTask.URL != "" {
+		mapping := func(key string) (string, bool) {
+			val, ok := envVars[key]
+			return val, ok
+		}
+		resolvedURL, err := envsubst.Eval(resolvedTask.URL, mapping)
+		if err != nil {
+			return finalize("failed", 0, 0, fmt.Sprintf("envsubst error: url: %v", err), "", "")
+		}
+		resolvedTask.URL = resolvedURL
+		envVars["URL"] = resolvedURL
+	}
+
 	if task.TaskType == "js" {
+		if task.TemplateID != nil && *task.TemplateID > 0 {
+			tpl, err := r.store.GetTemplate(*task.TemplateID)
+			if err != nil {
+				return finalize("failed", 0, 0, fmt.Sprintf("load template %d: %v", *task.TemplateID, err), "", "")
+			}
+			resolvedTask.Script = tpl.Script
+		}
 		if len(resolvedProfile.CustomHeaders) > 0 {
 			mapping := func(key string) (string, bool) {
-				if envVars == nil {
-					return "", false
-				}
 				val, ok := envVars[key]
 				return val, ok
 			}
@@ -240,7 +271,7 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 	}
 	if task.TaskType == "" || task.TaskType == "url" {
 		var err error
-		resolvedTask, resolvedProfile, err = substituteTaskVars(task, profile, envVars)
+		resolvedTask, resolvedProfile, err = substituteTaskVars(resolvedTask, resolvedProfile, envVars)
 		if err != nil {
 			return finalize("failed", 0, 0, fmt.Sprintf("envsubst error: %v", err), "", "")
 		}
@@ -698,9 +729,6 @@ func substituteTaskVars(task store.Task, profile store.Profile, envVars map[stri
 	}
 
 	var err error
-	if task.URL, err = envsubst.Eval(task.URL, mapping); err != nil {
-		return task, profile, fmt.Errorf("url: %w", err)
-	}
 	if task.Body, err = envsubst.Eval(task.Body, mapping); err != nil {
 		return task, profile, fmt.Errorf("body: %w", err)
 	}
