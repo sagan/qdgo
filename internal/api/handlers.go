@@ -234,6 +234,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateAuthSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		CurrentAdminToken  string `json:"current_admin_token"`
 		AdminToken         string `json:"admin_token"`
 		GenerateAdminToken bool   `json:"generate_admin_token"`
 		MCPToken           string `json:"mcp_token"`
@@ -241,6 +242,10 @@ func (s *Server) handleUpdateAuthSettings(w http.ResponseWriter, r *http.Request
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if !s.auth.VerifyAdminToken(strings.TrimSpace(body.CurrentAdminToken)) {
+		writeError(w, http.StatusUnauthorized, "invalid current admin token")
 		return
 	}
 	resp := map[string]any{"ok": true}

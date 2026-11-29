@@ -5,6 +5,10 @@ import {
   Button,
   Card,
   CardContent,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   FormControl,
   InputLabel,
   MenuItem,
@@ -31,6 +35,10 @@ export default function SettingsPage() {
   const [generatedMCP, setGeneratedMCP] = useState("");
   const [copiedKey, setCopiedKey] = useState<"admin" | "mcp" | null>(null);
   const [msg, setMsg] = useState<{ severity: "success" | "error"; text: string } | null>(null);
+  const [resetTarget, setResetTarget] = useState<"admin" | "mcp" | null>(null);
+  const [currentAdminToken, setCurrentAdminToken] = useState("");
+  const [resetError, setResetError] = useState("");
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     Promise.all([api.getSettings(), api.authStatus()])
@@ -61,40 +69,45 @@ export default function SettingsPage() {
     }
   };
 
-  const handleResetAdminToken = async () => {
+  const openResetDialog = (target: "admin" | "mcp") => {
+    setResetTarget(target);
+    setCurrentAdminToken("");
+    setResetError("");
+  };
+
+  const handleConfirmReset = async () => {
+    if (!resetTarget || !currentAdminToken.trim()) return;
+    setResetting(true);
+    setResetError("");
     try {
-      const res = await api.updateAuthSettings({ generate_admin_token: true });
+      const res = await api.updateAuthSettings({
+        current_admin_token: currentAdminToken.trim(),
+        ...(resetTarget === "admin"
+          ? { generate_admin_token: true }
+          : { generate_mcp_token: true }),
+      });
       setAuthStatus((prev) => ({
         authenticated: prev?.authenticated ?? true,
         admin_configured: res.admin_configured,
         mcp_configured: res.mcp_configured,
       }));
-      if (res.generated_admin_token) {
+      if (resetTarget === "admin" && res.generated_admin_token) {
         setGeneratedAdmin(res.generated_admin_token);
         setMsg({
           severity: "success",
           text: "Admin Token reset and session cookie refreshed. Copy it below!",
         });
       }
-    } catch (e: unknown) {
-      setMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
-    }
-  };
-
-  const handleResetMCPToken = async () => {
-    try {
-      const res = await api.updateAuthSettings({ generate_mcp_token: true });
-      setAuthStatus((prev) => ({
-        authenticated: prev?.authenticated ?? true,
-        admin_configured: res.admin_configured,
-        mcp_configured: res.mcp_configured,
-      }));
-      if (res.generated_mcp_token) {
+      if (resetTarget === "mcp" && res.generated_mcp_token) {
         setGeneratedMCP(res.generated_mcp_token);
         setMsg({ severity: "success", text: "MCP Bearer token reset. Copy it below!" });
       }
+      setResetTarget(null);
+      setCurrentAdminToken("");
     } catch (e: unknown) {
-      setMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+      setResetError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -205,7 +218,7 @@ export default function SettingsPage() {
               <Button
                 variant="contained"
                 startIcon={<KeyIcon />}
-                onClick={handleResetAdminToken}
+                onClick={() => openResetDialog("admin")}
                 sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
               >
                 Reset
@@ -243,7 +256,7 @@ export default function SettingsPage() {
                 variant="contained"
                 color="secondary"
                 startIcon={<KeyIcon />}
-                onClick={handleResetMCPToken}
+                onClick={() => openResetDialog("mcp")}
                 sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
               >
                 Reset
@@ -288,6 +301,52 @@ export default function SettingsPage() {
           </Stack>
         </CardContent>
       </Card>
+
+      <Dialog
+        open={resetTarget !== null}
+        onClose={() => !resetting && setResetTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>
+          {resetTarget === "admin" ? "Reset Admin Token" : "Reset MCP Bearer Token"}
+        </DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <Typography variant="body2" color="text.secondary">
+              Please enter your current Admin Token to verify this action.
+            </Typography>
+            {resetError && <Alert severity="error">{resetError}</Alert>}
+            <TextField
+              autoFocus
+              fullWidth
+              size="small"
+              type="password"
+              label="Current Admin Token"
+              value={currentAdminToken}
+              onChange={(e) => setCurrentAdminToken(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && currentAdminToken.trim() && !resetting) {
+                  handleConfirmReset();
+                }
+              }}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setResetTarget(null)} disabled={resetting}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color={resetTarget === "mcp" ? "secondary" : "primary"}
+            onClick={handleConfirmReset}
+            disabled={!currentAdminToken.trim() || resetting}
+          >
+            {resetting ? "Resetting..." : "Confirm Reset"}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   );
 }

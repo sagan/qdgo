@@ -200,4 +200,21 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 	if err != nil || len(gotTask.Tags) != 0 {
 		t.Fatalf("expected empty tags, got %+v err=%v", gotTask.Tags, err)
 	}
+
+	// Auth settings reset requires valid current_admin_token
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/auth", bytes.NewBufferString(`{"generate_mcp_token":true,"current_admin_token":"wrong"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong current_admin_token, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/auth", bytes.NewBufferString(`{"generate_mcp_token":true,"current_admin_token":"test-token"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid current_admin_token, got %d body=%s", rec.Code, rec.Body.String())
+	}
 }

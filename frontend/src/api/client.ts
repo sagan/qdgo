@@ -174,6 +174,7 @@ export const api = {
     request<AuthStatus>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ token }) }),
   logout: () => request<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
   updateAuthSettings: (payload: {
+    current_admin_token?: string;
     admin_token?: string;
     generate_admin_token?: boolean;
     mcp_token?: string;

@@ -1025,9 +1025,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                         height: 60,
                         ...(fav
                           ? {
-                              bgcolor: 'rgba(255, 193, 7, 0.08)',
-                              '&:hover': { bgcolor: 'rgba(255, 193, 7, 0.14)' },
-                            }
+                            bgcolor: 'rgba(255, 193, 7, 0.08)',
+                            '&:hover': { bgcolor: 'rgba(255, 193, 7, 0.14)' },
+                          }
                           : {}),
                       }}
                     >
@@ -1435,7 +1435,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               label="Schedule (Cron)"
               value={form.cron_expr}
               onChange={(e) => setForm({ ...form, cron_expr: e.target.value })}
-              helperText="Supports standard cron (~ 8 * * *), OpenBSD random (~ 8 * * *, 0~3~ 8 * * *), and Jenkins hash (H 8 * * *)"
+              helperText="Supports standard cron (0 8 * * *), OpenBSD random (~ 8 * * *, 0~3~ 8 * * *), and Jenkins hash (H 8 * * *)"
               fullWidth
             />
 
