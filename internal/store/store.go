@@ -92,6 +92,7 @@ type Assertion struct {
 type Task struct {
 	ID                 int64             `json:"id"`
 	Name               string            `json:"name"`
+	Note               string            `json:"note"`
 	Tags               []string          `json:"tags"`
 	TaskType           string            `json:"task_type"` // "url" | "js"
 	ProfileID          int64             `json:"profile_id"`
@@ -731,7 +732,7 @@ func (s *Store) DeleteAssertion(id int64) error {
 
 func (s *Store) ListTasks() ([]Task, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		SELECT id, name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
 		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, last_run_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
@@ -755,7 +756,7 @@ func (s *Store) ListTasks() ([]Task, error) {
 
 func (s *Store) GetTask(id int64) (Task, error) {
 	row := s.db.QueryRow(`
-		SELECT id, name, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		SELECT id, name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
 		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, last_run_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
@@ -797,11 +798,11 @@ func (s *Store) CreateTask(t *Task) error {
 	}
 	now := time.Now().UTC()
 	res, err := s.db.Exec(`
-		INSERT INTO tasks (name, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
+		INSERT INTO tasks (name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
 		                   cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
 		                   failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, t.Name, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method, marshalHeaders(t.Headers), t.Body, t.Script,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method, marshalHeaders(t.Headers), t.Body, t.Script,
 		t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects), t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword,
 		t.FailureKeyword, t.NotifyPolicy, boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), now, now)
 	if err != nil {
@@ -828,7 +829,7 @@ func (s *Store) UpdateTask(t *Task) error {
 	}
 	res, err := s.db.Exec(`
 		UPDATE tasks
-		SET name = ?, tags_json = ?, task_type = ?, profile_id = ?, assertion_id = ?, url = ?, method = ?,
+		SET name = ?, note = ?, tags_json = ?, task_type = ?, profile_id = ?, assertion_id = ?, url = ?, method = ?,
 		    headers_json = ?, body = ?, script = ?, cron_expr = ?, timeout_seconds = ?, follow_redirects = ?,
 		    max_retries = ?, success_status_codes = ?, success_keyword = ?, failure_keyword = ?, notify_policy = ?,
 		    enabled = ?, debug_mode = ?, cache_cookie = ?,
@@ -836,7 +837,7 @@ func (s *Store) UpdateTask(t *Task) error {
 		    cached_cookies_json = CASE WHEN ? = 0 THEN '' ELSE cached_cookies_json END,
 		    updated_at = ?
 		WHERE id = ?
-	`, t.Name, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method,
+	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method,
 		marshalHeaders(t.Headers), t.Body, t.Script, t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects),
 		t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword, t.FailureKeyword, t.NotifyPolicy,
 		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie),
@@ -1116,7 +1117,7 @@ func scanTask(row scanner) (Task, error) {
 	var cacheCookie int
 	var lastRunAt sql.NullTime
 	err := row.Scan(
-		&t.ID, &t.Name, &tagsJSON, &t.TaskType, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script,
+		&t.ID, &t.Name, &t.Note, &tagsJSON, &t.TaskType, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script,
 		&t.CronExpr, &t.TimeoutSeconds, &followRedirects, &t.MaxRetries, &t.SuccessStatusCodes, &t.SuccessKeyword,
 		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &lastRunAt, &t.LastStatus, &t.LastHTTPStatus,
 		&t.LastMessage, &t.CreatedAt, &t.UpdatedAt,

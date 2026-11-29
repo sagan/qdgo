@@ -24,9 +24,33 @@ type Dependencies struct {
 	Version   string
 }
 
+const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and check-in runner.
+
+## Core Data Model & Setup Order
+1. **Cookie Sources** (optional):
+   - "cloudcookie": connects to a CloudCookie server (use inspect_cloudcookie_slots to verify active slots).
+   - "cookie_store": built-in domain-scoped cookie jar (manage entries with add_cookie_store_entry / list_cookie_store_entries / delete_cookie_store_entry).
+   - "none": no cookies.
+2. **Envs** (optional): Key-value variable stores (create_env / update_env / list_envs).
+   - In "url" tasks, variables are substituted in URL, body, and headers using $VAR or ${VAR} (envsubst) syntax.
+   - In "js" tasks, variables are exposed via the global env object (e.g. env.MY_KEY).
+3. **Profiles** (required for tasks): Define the HTTP client identity—TLS/HTTP2 fingerprint (see list_tls_profiles), User-Agent, Accept-Language, optional proxy_url, cookie_source_id, and env_id.
+4. **Assertions** (optional, reusable): Validate HTTP responses via status_codes (e.g. "200-299" or "200,302"), body_regex, body_not_regex, and header_regex.
+5. **Tasks**:
+   - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id.
+   - "js" tasks: execute a JavaScript workflow (script) with fetch(), URL, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; throw an Error to fail the task.
+   - cron_expr: 5-field cron supporting OpenBSD (~, A~B) and Jenkins (H, H(A-B)) randomized tokens (default "~ 8 * * *" = random minute at 08:xx).
+   - Creating, updating, or deleting a task automatically reloads the scheduler.
+
+## Recommended Workflow
+- Inspect existing resources first (list_profiles, list_cookie_sources, list_envs, list_assertions, list_tasks) before creating duplicates.
+- After creating or modifying a task, run it immediately with run_task to verify behavior, and check list_task_logs for execution history.
+- Use get_settings / update_settings / test_telegram for global Telegram notifications, and per-task notify_policy ("inherit" | "always" | "on_failure" | "never") to override.`
+
 func NewMCPServer(deps Dependencies) *server.MCPServer {
 	s := server.NewMCPServer("qdgo", deps.Version,
 		server.WithToolCapabilities(false),
+		server.WithInstructions(mcpInstructions),
 	)
 
 	// --- TLS Profiles ---
@@ -421,6 +445,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("script", mcp.Description("JavaScript code (required for 'js' task)")),
 		mcp.WithNumber("profile_id", mcp.Required(), mcp.Description("Profile ID")),
 		mcp.WithString("name", mcp.Description("Task name (auto-derived from URL if omitted)")),
+		mcp.WithString("note", mcp.Description("Optional custom note")),
 		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Optional task tags")),
 		mcp.WithNumber("assertion_id", mcp.Description("Optional reusable Assertion ID")),
 		mcp.WithString("method", mcp.Description("HTTP method, default GET")),
@@ -436,6 +461,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			URL:             req.GetString("url", ""),
 			Script:          req.GetString("script", ""),
 			Name:            req.GetString("name", ""),
+			Note:            req.GetString("note", ""),
 			Tags:            req.GetStringSlice("tags", nil),
 			ProfileID:       int64(req.GetInt("profile_id", 0)),
 			Method:          req.GetString("method", "GET"),
@@ -466,6 +492,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
 		mcp.WithString("task_type", mcp.Description("Task type: 'url' or 'js'")),
 		mcp.WithString("name", mcp.Description("Task name")),
+		mcp.WithString("note", mcp.Description("Custom note")),
 		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Task tags")),
 		mcp.WithString("url", mcp.Description("Check-in URL")),
 		mcp.WithString("script", mcp.Description("JavaScript code (for 'js' task)")),
@@ -488,6 +515,9 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if _, ok := args["name"]; ok {
 			t.Name = req.GetString("name", t.Name)
+		}
+		if _, ok := args["note"]; ok {
+			t.Note = req.GetString("note", t.Note)
 		}
 		if _, ok := args["tags"]; ok {
 			t.Tags = req.GetStringSlice("tags", nil)

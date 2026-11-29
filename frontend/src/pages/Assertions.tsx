@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -18,11 +18,12 @@ import {
   TableRow,
   TextField,
   Typography,
-} from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import EditIcon from '@mui/icons-material/Edit';
-import DeleteIcon from '@mui/icons-material/Delete';
-import { api, Assertion } from '../api/client';
+} from "@mui/material";
+import AddIcon from "@mui/icons-material/Add";
+import EditIcon from "@mui/icons-material/Edit";
+import DeleteIcon from "@mui/icons-material/Delete";
+import { api, Assertion } from "../api/client";
+import { useDirtyFormDialog } from "../utils/dirtyDialog";
 
 interface AssertionForm {
   id?: number;
@@ -35,24 +36,23 @@ interface AssertionForm {
 }
 
 const emptyAssertion: AssertionForm = {
-  name: '',
-  description: '',
-  status_codes: '200-299',
-  body_regex: '',
-  body_not_regex: '',
-  header_regex: '',
+  name: "",
+  description: "",
+  status_codes: "200-299",
+  body_regex: "",
+  body_not_regex: "",
+  header_regex: "",
 };
 
 export default function Assertions() {
   const [assertions, setAssertions] = useState<Assertion[]>([]);
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<AssertionForm>(emptyAssertion);
-  const [error, setError] = useState('');
+  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<AssertionForm>(emptyAssertion);
+  const [error, setError] = useState("");
 
   const load = async () => {
     try {
       setAssertions(await api.listAssertions());
-      setError('');
+      setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -95,14 +95,7 @@ export default function Assertions() {
             Reusable HTTP status &amp; response regex rules to verify whether check-in requests actually succeeded.
           </Typography>
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<AddIcon />}
-          onClick={() => {
-            setForm(emptyAssertion);
-            setOpen(true);
-          }}
-        >
+        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyAssertion)}>
           Add Assertion
         </Button>
       </Box>
@@ -145,22 +138,22 @@ export default function Assertions() {
                     {a.status_codes ? (
                       <Chip size="small" label={a.status_codes} color="primary" variant="outlined" />
                     ) : (
-                      '-'
+                      "-"
                     )}
                   </TableCell>
                   <TableCell>
-                    <code>{a.body_regex || '-'}</code>
+                    <code>{a.body_regex || "-"}</code>
                   </TableCell>
                   <TableCell>
-                    <code>{a.body_not_regex || '-'}</code>
+                    <code>{a.body_not_regex || "-"}</code>
                   </TableCell>
                   <TableCell>
-                    <code>{a.header_regex || '-'}</code>
+                    <code>{a.header_regex || "-"}</code>
                   </TableCell>
                   <TableCell align="right">
                     <IconButton
-                      onClick={() => {
-                        setForm({
+                      onClick={() =>
+                        openWith({
                           id: a.id,
                           name: a.name,
                           description: a.description,
@@ -168,9 +161,8 @@ export default function Assertions() {
                           body_regex: a.body_regex,
                           body_not_regex: a.body_not_regex,
                           header_regex: a.header_regex,
-                        });
-                        setOpen(true);
-                      }}
+                        })
+                      }
                     >
                       <EditIcon />
                     </IconButton>
@@ -191,8 +183,8 @@ export default function Assertions() {
         </Table>
       </Card>
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>{form.id ? 'Edit Assertion' : 'Create Assertion'}</DialogTitle>
+      <Dialog {...dialogProps} maxWidth="sm" fullWidth>
+        <DialogTitle>{form.id ? "Edit Assertion" : "Create Assertion"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextField

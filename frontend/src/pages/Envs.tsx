@@ -27,6 +27,7 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
 import { api, Env } from '../api/client';
+import { useDirtyFormDialog } from '../utils/dirtyDialog';
 
 interface VarRow {
   key: string;
@@ -48,8 +49,7 @@ const emptyEnv: EnvForm = {
 
 export default function Envs() {
   const [envs, setEnvs] = useState<Env[]>([]);
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<EnvForm>(emptyEnv);
+  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<EnvForm>(emptyEnv);
   const [showValues, setShowValues] = useState(false);
   const [error, setError] = useState('');
 
@@ -67,14 +67,14 @@ export default function Envs() {
   }, []);
 
   const openCreate = () => {
-    setForm({ name: '', description: '', rows: [{ key: '', value: '' }] });
     setShowValues(true);
-    setOpen(true);
+    openWith({ name: '', description: '', rows: [{ key: '', value: '' }] });
   };
 
   const openEdit = (env: Env) => {
     const entries = Object.entries(env.vars || {}).sort(([a], [b]) => a.localeCompare(b));
-    setForm({
+    setShowValues(false);
+    openWith({
       id: env.id,
       name: env.name,
       description: env.description,
@@ -83,8 +83,6 @@ export default function Envs() {
           ? entries.map(([key, value]) => ({ key, value }))
           : [{ key: '', value: '' }],
     });
-    setShowValues(false);
-    setOpen(true);
   };
 
   const handleRowChange = (index: number, field: 'key' | 'value', val: string) => {
@@ -228,7 +226,7 @@ export default function Envs() {
         </Table>
       </Card>
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="md" fullWidth>
+      <Dialog {...dialogProps} maxWidth="md" fullWidth>
         <DialogTitle>{form.id ? 'Edit Env' : 'Create Env'}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>

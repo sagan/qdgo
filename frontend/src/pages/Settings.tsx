@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -12,25 +12,25 @@ import {
   Stack,
   TextField,
   Typography,
-} from '@mui/material';
-import CheckIcon from '@mui/icons-material/Check';
-import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import SaveIcon from '@mui/icons-material/Save';
-import SendIcon from '@mui/icons-material/Send';
-import KeyIcon from '@mui/icons-material/Key';
-import { api, AuthStatus, Settings } from '../api/client';
+} from "@mui/material";
+import CheckIcon from "@mui/icons-material/Check";
+import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import SaveIcon from "@mui/icons-material/Save";
+import SendIcon from "@mui/icons-material/Send";
+import KeyIcon from "@mui/icons-material/Key";
+import { api, AuthStatus, Settings } from "../api/client";
 
 export default function SettingsPage() {
   const [cfg, setCfg] = useState<Settings>({
-    telegram_bot_token: '',
-    telegram_chat_id: '',
-    telegram_notify_mode: 'on_failure',
+    telegram_bot_token: "",
+    telegram_chat_id: "",
+    telegram_notify_mode: "on_failure",
   });
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [generatedAdmin, setGeneratedAdmin] = useState('');
-  const [generatedMCP, setGeneratedMCP] = useState('');
-  const [copiedKey, setCopiedKey] = useState<'admin' | 'mcp' | null>(null);
-  const [msg, setMsg] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
+  const [generatedAdmin, setGeneratedAdmin] = useState("");
+  const [generatedMCP, setGeneratedMCP] = useState("");
+  const [copiedKey, setCopiedKey] = useState<"admin" | "mcp" | null>(null);
+  const [msg, setMsg] = useState<{ severity: "success" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     Promise.all([api.getSettings(), api.authStatus()])
@@ -38,16 +38,16 @@ export default function SettingsPage() {
         setCfg(settings);
         setAuthStatus(auth);
       })
-      .catch((e) => setMsg({ severity: 'error', text: String(e) }));
+      .catch((e) => setMsg({ severity: "error", text: String(e) }));
   }, []);
 
   const handleSave = async () => {
     try {
       const saved = await api.saveSettings(cfg);
       setCfg(saved);
-      setMsg({ severity: 'success', text: 'Settings saved.' });
+      setMsg({ severity: "success", text: "Settings saved." });
     } catch (e: unknown) {
-      setMsg({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+      setMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
     }
   };
 
@@ -55,9 +55,9 @@ export default function SettingsPage() {
     try {
       await api.saveSettings(cfg);
       await api.testTelegram();
-      setMsg({ severity: 'success', text: 'Test Telegram notification sent!' });
+      setMsg({ severity: "success", text: "Test Telegram notification sent!" });
     } catch (e: unknown) {
-      setMsg({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+      setMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
     }
   };
 
@@ -72,12 +72,12 @@ export default function SettingsPage() {
       if (res.generated_admin_token) {
         setGeneratedAdmin(res.generated_admin_token);
         setMsg({
-          severity: 'success',
-          text: 'Admin Token reset and session cookie refreshed. Copy it below!',
+          severity: "success",
+          text: "Admin Token reset and session cookie refreshed. Copy it below!",
         });
       }
     } catch (e: unknown) {
-      setMsg({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+      setMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
     }
   };
 
@@ -91,25 +91,25 @@ export default function SettingsPage() {
       }));
       if (res.generated_mcp_token) {
         setGeneratedMCP(res.generated_mcp_token);
-        setMsg({ severity: 'success', text: 'MCP Bearer token reset. Copy it below!' });
+        setMsg({ severity: "success", text: "MCP Bearer token reset. Copy it below!" });
       }
     } catch (e: unknown) {
-      setMsg({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+      setMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
     }
   };
 
-  const handleCopyToken = async (kind: 'admin' | 'mcp', value: string) => {
+  const handleCopyToken = async (kind: "admin" | "mcp", value: string) => {
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(value);
       } else {
-        const textarea = document.createElement('textarea');
+        const textarea = document.createElement("textarea");
         textarea.value = value;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
         document.body.appendChild(textarea);
         textarea.select();
-        document.execCommand('copy');
+        document.execCommand("copy");
         document.body.removeChild(textarea);
       }
       setCopiedKey(kind);
@@ -117,7 +117,7 @@ export default function SettingsPage() {
         setCopiedKey((prev) => (prev === kind ? null : prev));
       }, 2000);
     } catch (e: unknown) {
-      setMsg({ severity: 'error', text: e instanceof Error ? e.message : 'Failed to copy token' });
+      setMsg({ severity: "error", text: e instanceof Error ? e.message : "Failed to copy token" });
     }
   };
 
@@ -161,7 +161,7 @@ export default function SettingsPage() {
                 onChange={(e) =>
                   setCfg({
                     ...cfg,
-                    telegram_notify_mode: e.target.value as Settings['telegram_notify_mode'],
+                    telegram_notify_mode: e.target.value as Settings["telegram_notify_mode"],
                   })
                 }
               >
@@ -198,34 +198,33 @@ export default function SettingsPage() {
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   {authStatus?.admin_configured
-                    ? 'Already configured (hash stored in SQLite).'
-                    : 'Not configured yet (currently using an ephemeral token for this run).'}
+                    ? "Already configured (hash stored in SQLite)."
+                    : "Not configured yet (currently using an ephemeral token for this run)."}
                 </Typography>
               </Box>
               <Button
                 variant="contained"
                 startIcon={<KeyIcon />}
                 onClick={handleResetAdminToken}
-                sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
               >
                 Reset
               </Button>
             </Box>
             {generatedAdmin && (
-              <Alert severity="warning" onClose={() => setGeneratedAdmin('')}>
+              <Alert severity="warning" onClose={() => setGeneratedAdmin("")}>
                 <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
                   <Box>
-                    Copy your new Admin Token now (it will not be shown again):{' '}
-                    <code>{generatedAdmin}</code>
+                    Copy your new Admin Token now (it will not be shown again): <code>{generatedAdmin}</code>
                   </Box>
                   <Button
                     size="small"
                     variant="outlined"
                     color="inherit"
-                    startIcon={copiedKey === 'admin' ? <CheckIcon /> : <ContentCopyIcon />}
-                    onClick={() => handleCopyToken('admin', generatedAdmin)}
+                    startIcon={copiedKey === "admin" ? <CheckIcon /> : <ContentCopyIcon />}
+                    onClick={() => handleCopyToken("admin", generatedAdmin)}
                   >
-                    {copiedKey === 'admin' ? 'Copied' : 'Copy'}
+                    {copiedKey === "admin" ? "Copied" : "Copy"}
                   </Button>
                 </Stack>
               </Alert>
@@ -237,9 +236,7 @@ export default function SettingsPage() {
                   MCP Bearer Token
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  {authStatus?.mcp_configured
-                    ? 'Already configured (hash stored in SQLite).'
-                    : 'Not configured yet.'}
+                  {authStatus?.mcp_configured ? "Already configured (hash stored in SQLite)." : "Not configured yet."}
                 </Typography>
               </Box>
               <Button
@@ -247,26 +244,25 @@ export default function SettingsPage() {
                 color="secondary"
                 startIcon={<KeyIcon />}
                 onClick={handleResetMCPToken}
-                sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
               >
                 Reset
               </Button>
             </Box>
             {generatedMCP && (
-              <Alert severity="warning" onClose={() => setGeneratedMCP('')}>
+              <Alert severity="warning" onClose={() => setGeneratedMCP("")}>
                 <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
                   <Box>
-                    Copy your new MCP Bearer Token now (it will not be shown again):{' '}
-                    <code>{generatedMCP}</code>
+                    Copy your new MCP Bearer Token now (it will not be shown again): <code>{generatedMCP}</code>
                   </Box>
                   <Button
                     size="small"
                     variant="outlined"
                     color="inherit"
-                    startIcon={copiedKey === 'mcp' ? <CheckIcon /> : <ContentCopyIcon />}
-                    onClick={() => handleCopyToken('mcp', generatedMCP)}
+                    startIcon={copiedKey === "mcp" ? <CheckIcon /> : <ContentCopyIcon />}
+                    onClick={() => handleCopyToken("mcp", generatedMCP)}
                   >
-                    {copiedKey === 'mcp' ? 'Copied' : 'Copy'}
+                    {copiedKey === "mcp" ? "Copied" : "Copy"}
                   </Button>
                 </Stack>
               </Alert>
@@ -282,10 +278,11 @@ export default function SettingsPage() {
               Built-in MCP Server (AI Native)
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              AI agents can manage profiles, cookie sources, tasks, logs, and trigger check-ins via Streamable HTTP (requires <code>Authorization: Bearer &lt;mcp_token&gt;</code>):
+              AI agents can manage profiles, cookie sources, tasks, logs, and trigger check-ins via Streamable HTTP
+              (requires <code>Authorization: Bearer &lt;mcp_token&gt;</code>):
             </Typography>
             <Typography variant="subtitle2">Streamable HTTP Endpoint:</Typography>
-            <Box component="pre" sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1, fontSize: 13 }}>
+            <Box component="pre" sx={{ p: 1.5, bgcolor: "action.hover", borderRadius: 1, fontSize: 13 }}>
               {mcpURL}
             </Box>
           </Stack>

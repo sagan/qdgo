@@ -58,6 +58,7 @@ func TestStoreCRUD(t *testing.T) {
 	// Create url task with URL and explicit profile_id
 	task := Task{
 		URL:       "https://example.com/api/checkin",
+		Note:      "Daily check-in note",
 		Tags:      []string{" daily ", "forum", "daily", ""},
 		ProfileID: p2.ID,
 		Enabled:   true,
@@ -68,6 +69,9 @@ func TestStoreCRUD(t *testing.T) {
 	if task.Name != "example.com" {
 		t.Fatalf("expected derived name 'example.com', got %q", task.Name)
 	}
+	if task.Note != "Daily check-in note" {
+		t.Fatalf("expected note 'Daily check-in note', got %q", task.Note)
+	}
 	if task.Method != "GET" || task.CronExpr != "~ 8 * * *" {
 		t.Fatalf("unexpected defaults: method=%q cron=%q", task.Method, task.CronExpr)
 	}
@@ -77,12 +81,13 @@ func TestStoreCRUD(t *testing.T) {
 
 	// Update task with explicit name and updated tags
 	task.Name = "My Check-in"
+	task.Note = "Updated task note"
 	task.Tags = []string{"forum", "vip"}
 	if err := st.UpdateTask(&task); err != nil {
 		t.Fatalf("UpdateTask: %v", err)
 	}
-	if task.Name != "My Check-in" || len(task.Tags) != 2 || task.Tags[0] != "forum" || task.Tags[1] != "vip" {
-		t.Fatalf("unexpected updated task: name=%q tags=%v", task.Name, task.Tags)
+	if task.Name != "My Check-in" || task.Note != "Updated task note" || len(task.Tags) != 2 || task.Tags[0] != "forum" || task.Tags[1] != "vip" {
+		t.Fatalf("unexpected updated task: name=%q note=%q tags=%v", task.Name, task.Note, task.Tags)
 	}
 
 	// Log & update result

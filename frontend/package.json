@@ -1,7 +1,7 @@
 {
   "name": "qdgo-frontend",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,6 +20,7 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "prettier": "^3.10.1",
     "typescript": "~5.7.2",
     "vite": "^6.2.0"
   }

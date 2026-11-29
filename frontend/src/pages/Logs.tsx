@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -20,13 +20,13 @@ import {
   TableHead,
   TableRow,
   Typography,
-} from '@mui/material';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import DeleteSweepIcon from '@mui/icons-material/DeleteSweep';
-import { api, Task, TaskLog } from '../api/client';
+} from "@mui/material";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
+import { api, Task, TaskLog } from "../api/client";
 
 function readTaskIdFromURL(): number {
-  const raw = new URLSearchParams(window.location.search).get('task_id');
+  const raw = new URLSearchParams(window.location.search).get("task_id");
   const parsed = raw ? Number(raw) : 0;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
@@ -40,27 +40,27 @@ export default function Logs() {
   const [copied, setCopied] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState("");
 
-  const load = useCallback(async (filterTaskId = taskIdFilter) => {
-    try {
-      const [logItems, taskItems] = await Promise.all([
-        api.listLogs(filterTaskId, 100),
-        api.listTasks(),
-      ]);
-      setLogs(logItems);
-      setTasks(taskItems);
-      setError('');
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [taskIdFilter]);
+  const load = useCallback(
+    async (filterTaskId = taskIdFilter) => {
+      try {
+        const [logItems, taskItems] = await Promise.all([api.listLogs(filterTaskId, 100), api.listTasks()]);
+        setLogs(logItems);
+        setTasks(taskItems);
+        setError("");
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [taskIdFilter],
+  );
 
   const handleTaskFilterChange = (nextId: number) => {
     setTaskIdFilter(nextId);
-    const url = nextId > 0 ? `/logs?task_id=${nextId}` : '/logs';
+    const url = nextId > 0 ? `/logs?task_id=${nextId}` : "/logs";
     if (window.location.pathname + window.location.search !== url) {
-      window.history.replaceState({}, '', url);
+      window.history.replaceState({}, "", url);
     }
   };
 
@@ -162,16 +162,16 @@ export default function Logs() {
               </TableRow>
             ) : (
               logs.map((l) => (
-                <TableRow
-                  key={l.id}
-                  hover
-                  sx={{ cursor: 'pointer' }}
-                  onClick={() => openDetail(l)}
-                >
+                <TableRow key={l.id} hover sx={{ cursor: "pointer" }} onClick={() => openDetail(l)}>
                   <TableCell>{new Date(l.created_at).toLocaleString()}</TableCell>
                   <TableCell>
                     <Typography variant="body2">
-                      <Typography component="span" variant="caption" color="text.secondary" sx={{ mr: 0.75, fontFamily: 'monospace' }}>
+                      <Typography
+                        component="span"
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ mr: 0.75, fontFamily: "monospace" }}
+                      >
                         #{l.task_id}
                       </Typography>
                       {l.task_name}
@@ -187,8 +187,8 @@ export default function Logs() {
                   <TableCell>
                     <Chip
                       size="small"
-                      label={`${l.status} (${l.http_status || '-'})`}
-                      color={l.status === 'success' ? 'success' : 'error'}
+                      label={`${l.status} (${l.http_status || "-"})`}
+                      color={l.status === "success" ? "success" : "error"}
                     />
                   </TableCell>
                   <TableCell>{l.cookies_used}</TableCell>
@@ -217,14 +217,14 @@ export default function Logs() {
                 component="pre"
                 sx={{
                   p: 1.5,
-                  bgcolor: 'action.hover',
+                  bgcolor: "action.hover",
                   borderRadius: 1,
-                  overflow: 'auto',
+                  overflow: "auto",
                   maxHeight: 240,
                   fontSize: 12,
                 }}
               >
-                {selected.response_snippet || '(empty)'}
+                {selected.response_snippet || "(empty)"}
               </Box>
               {(loadingDetail || selected.debug_log) && (
                 <>
@@ -234,11 +234,11 @@ export default function Logs() {
                       <Button
                         size="small"
                         onClick={() => {
-                          navigator.clipboard?.writeText(selected.debug_log || '');
+                          navigator.clipboard?.writeText(selected.debug_log || "");
                           setCopied(true);
                         }}
                       >
-                        {copied ? 'Copied' : 'Copy'}
+                        {copied ? "Copied" : "Copy"}
                       </Button>
                     )}
                   </Box>
@@ -246,16 +246,16 @@ export default function Logs() {
                     component="pre"
                     sx={{
                       p: 1.5,
-                      bgcolor: 'action.hover',
+                      bgcolor: "action.hover",
                       borderRadius: 1,
-                      overflow: 'auto',
+                      overflow: "auto",
                       maxHeight: 420,
                       fontSize: 12,
-                      whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-all',
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-all",
                     }}
                   >
-                    {loadingDetail ? 'Loading debug log...' : selected.debug_log}
+                    {loadingDetail ? "Loading debug log..." : selected.debug_log}
                   </Box>
                 </>
               )}
@@ -279,7 +279,7 @@ export default function Logs() {
             Cancel
           </Button>
           <Button color="error" variant="contained" onClick={handleClearAll} disabled={clearing}>
-            {clearing ? 'Clearing...' : 'Clear All'}
+            {clearing ? "Clearing..." : "Clear All"}
           </Button>
         </DialogActions>
       </Dialog>

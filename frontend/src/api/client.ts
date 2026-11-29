@@ -80,6 +80,7 @@ export interface Assertion {
 export interface Task {
   id: number;
   name: string;
+  note: string;
   tags: string[];
   task_type: string;
   profile_id: number;
@@ -220,8 +221,7 @@ export const api = {
     request<TaskLog>(`/api/v1/tasks/${id}/run${debug ? "?debug=true" : ""}`, { method: "POST" }),
 
   listEnvs: () => request<Env[]>("/api/v1/envs"),
-  createEnv: (e: Partial<Env>) =>
-    request<Env>("/api/v1/envs", { method: "POST", body: JSON.stringify(e) }),
+  createEnv: (e: Partial<Env>) => request<Env>("/api/v1/envs", { method: "POST", body: JSON.stringify(e) }),
   updateEnv: (id: number, e: Partial<Env>) =>
     request<Env>(`/api/v1/envs/${id}`, { method: "PUT", body: JSON.stringify(e) }),
   deleteEnv: (id: number) => request<{ deleted: boolean }>(`/api/v1/envs/${id}`, { method: "DELETE" }),

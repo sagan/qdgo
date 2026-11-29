@@ -35,6 +35,7 @@ import Brightness7Icon from '@mui/icons-material/Brightness7';
 import LogoutIcon from '@mui/icons-material/Logout';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 
+import { version as VERSION } from "../package.json"
 import { api, AuthStatus } from './api/client';
 import Tasks from './pages/Tasks';
 import Profiles from './pages/Profiles';
@@ -141,7 +142,7 @@ export default function App() {
     <Box>
       <Toolbar>
         <Typography variant="h6" fontWeight={700} noWrap>
-          qdgo
+          qdgo v{VERSION}
         </Typography>
       </Toolbar>
       <List dense>
@@ -235,7 +236,7 @@ export default function App() {
                 </IconButton>
               )}
               <Typography variant="subtitle1" fontWeight={700} sx={{ flexGrow: 1 }}>
-                qdgo
+                qdgo v{VERSION}
               </Typography>
               <IconButton color="inherit" onClick={() => setDarkMode(!darkMode)} title="Toggle theme">
                 {darkMode ? <Brightness7Icon /> : <Brightness4Icon />}

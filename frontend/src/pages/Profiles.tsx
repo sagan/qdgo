@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -22,11 +22,12 @@ import {
   TableRow,
   TextField,
   Typography,
-} from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import EditIcon from '@mui/icons-material/Edit';
-import DeleteIcon from '@mui/icons-material/Delete';
-import { api, CookieSource, Env, Profile, TLSProfileInfo } from '../api/client';
+} from "@mui/material";
+import AddIcon from "@mui/icons-material/Add";
+import EditIcon from "@mui/icons-material/Edit";
+import DeleteIcon from "@mui/icons-material/Delete";
+import { api, CookieSource, Env, Profile, TLSProfileInfo } from "../api/client";
+import { useDirtyFormDialog } from "../utils/dirtyDialog";
 
 interface ProfileForm {
   id?: number;
@@ -36,21 +37,21 @@ interface ProfileForm {
   tls_profile: string;
   user_agent: string;
   accept_language: string;
-  cookie_source_id: number | '';
-  env_id: number | '';
+  cookie_source_id: number | "";
+  env_id: number | "";
   proxy_url: string;
 }
 
 const emptyProfile: ProfileForm = {
-  name: '',
-  description: '',
-  note: '',
-  tls_profile: 'latest',
-  user_agent: '',
-  accept_language: 'en-US,en;q=0.9',
-  cookie_source_id: '',
-  env_id: '',
-  proxy_url: '',
+  name: "",
+  description: "",
+  note: "",
+  tls_profile: "latest",
+  user_agent: "",
+  accept_language: "en-US,en;q=0.9",
+  cookie_source_id: "",
+  env_id: "",
+  proxy_url: "",
 };
 
 export default function Profiles() {
@@ -58,9 +59,8 @@ export default function Profiles() {
   const [sources, setSources] = useState<CookieSource[]>([]);
   const [envs, setEnvs] = useState<Env[]>([]);
   const [tlsProfiles, setTlsProfiles] = useState<TLSProfileInfo[]>([]);
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<ProfileForm>(emptyProfile);
-  const [error, setError] = useState('');
+  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<ProfileForm>(emptyProfile);
+  const [error, setError] = useState("");
 
   const load = async () => {
     try {
@@ -74,7 +74,7 @@ export default function Profiles() {
       setSources(cs);
       setEnvs(envList);
       setTlsProfiles(tls);
-      setError('');
+      setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -92,10 +92,9 @@ export default function Profiles() {
         note: form.note,
         tls_profile: form.tls_profile,
         user_agent: form.user_agent.trim(),
-        accept_language: form.accept_language.trim() || 'en-US,en;q=0.9',
-        cookie_source_id:
-          form.cookie_source_id === '' ? null : Number(form.cookie_source_id),
-        env_id: form.env_id === '' ? null : Number(form.env_id),
+        accept_language: form.accept_language.trim() || "en-US,en;q=0.9",
+        cookie_source_id: form.cookie_source_id === "" ? null : Number(form.cookie_source_id),
+        env_id: form.env_id === "" ? null : Number(form.env_id),
         proxy_url: form.proxy_url.trim(),
       };
       if (form.id) {
@@ -119,11 +118,9 @@ export default function Profiles() {
     }
   };
 
-  const sourceName = (id: number | null) =>
-    id ? sources.find((s) => s.id === id)?.name || `#${id}` : 'None';
+  const sourceName = (id: number | null) => (id ? sources.find((s) => s.id === id)?.name || `#${id}` : "None");
 
-  const envName = (id: number | null) =>
-    id ? envs.find((e) => e.id === id)?.name || `#${id}` : 'None';
+  const envName = (id: number | null) => (id ? envs.find((e) => e.id === id)?.name || `#${id}` : "None");
 
   return (
     <Stack spacing={2.5}>
@@ -136,14 +133,7 @@ export default function Profiles() {
             Manage separate self-use identities with distinct TLS/HTTP2 fingerprints, User-Agents, proxies, and cookies.
           </Typography>
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<AddIcon />}
-          onClick={() => {
-            setForm(emptyProfile);
-            setOpen(true);
-          }}
-        >
+        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyProfile)}>
           Add Profile
         </Button>
       </Box>
@@ -180,7 +170,7 @@ export default function Profiles() {
                 <TableCell>
                   <Chip size="small" label={p.tls_profile} color="primary" variant="outlined" />
                   <Typography variant="caption" display="block" color="text.secondary" sx={{ mt: 0.5 }}>
-                    {p.user_agent ? p.user_agent : 'Auto Win11 x86_64 Chrome UA'}
+                    {p.user_agent ? p.user_agent : "Auto Win11 x86_64 Chrome UA"}
                   </Typography>
                 </TableCell>
                 <TableCell>
@@ -191,16 +181,14 @@ export default function Profiles() {
                 </TableCell>
                 <TableCell>
                   <Typography variant="body2">{p.accept_language}</Typography>
-                  {p.proxy_url && (
-                    <Typography variant="caption" color="text.secondary">
-                      Proxy: {p.proxy_url}
-                    </Typography>
-                  )}
+                  <Typography variant="caption" color="text.secondary">
+                    Proxy: {p.proxy_url || "None"}
+                  </Typography>
                 </TableCell>
                 <TableCell align="right">
                   <IconButton
-                    onClick={() => {
-                      setForm({
+                    onClick={() =>
+                      openWith({
                         id: p.id,
                         name: p.name,
                         description: p.description,
@@ -208,20 +196,15 @@ export default function Profiles() {
                         tls_profile: p.tls_profile,
                         user_agent: p.user_agent,
                         accept_language: p.accept_language,
-                        cookie_source_id: p.cookie_source_id ?? '',
-                        env_id: p.env_id ?? '',
+                        cookie_source_id: p.cookie_source_id ?? "",
+                        env_id: p.env_id ?? "",
                         proxy_url: p.proxy_url,
-                      });
-                      setOpen(true);
-                    }}
+                      })
+                    }
                   >
                     <EditIcon />
                   </IconButton>
-                  <IconButton
-                    color="error"
-                    disabled={profiles.length <= 1}
-                    onClick={() => handleDelete(p.id)}
-                  >
+                  <IconButton color="error" disabled={profiles.length <= 1} onClick={() => handleDelete(p.id)}>
                     <DeleteIcon />
                   </IconButton>
                 </TableCell>
@@ -231,8 +214,8 @@ export default function Profiles() {
         </Table>
       </Card>
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>{form.id ? 'Edit Profile' : 'Create Profile'}</DialogTitle>
+      <Dialog {...dialogProps} maxWidth="sm" fullWidth>
+        <DialogTitle>{form.id ? "Edit Profile" : "Create Profile"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextField
@@ -277,7 +260,7 @@ export default function Profiles() {
                 onChange={(e) =>
                   setForm({
                     ...form,
-                    cookie_source_id: e.target.value === '' ? '' : Number(e.target.value),
+                    cookie_source_id: e.target.value === "" ? "" : Number(e.target.value),
                   })
                 }
               >
@@ -297,7 +280,7 @@ export default function Profiles() {
                 onChange={(e) =>
                   setForm({
                     ...form,
-                    env_id: e.target.value === '' ? '' : Number(e.target.value),
+                    env_id: e.target.value === "" ? "" : Number(e.target.value),
                   })
                 }
               >

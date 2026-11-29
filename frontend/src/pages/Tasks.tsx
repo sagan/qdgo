@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Accordion,
   AccordionDetails,
@@ -26,8 +26,10 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
+  TableSortLabel,
   TextField,
   Typography,
 } from '@mui/material';
@@ -40,7 +42,9 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import SearchIcon from '@mui/icons-material/Search';
 import HistoryIcon from '@mui/icons-material/History';
+import RefreshIcon from '@mui/icons-material/Refresh';
 import { api, Assertion, Profile, Task, TaskLog } from '../api/client';
+import { makeDirtyDialogProps, useDirtyFormDialog } from '../utils/dirtyDialog';
 
 interface TaskForm {
   id?: number;
@@ -48,6 +52,7 @@ interface TaskForm {
   url: string;
   script: string;
   name: string;
+  note: string;
   tags: string[];
   profile_id: number | '';
   assertion_id: number | '';
@@ -69,6 +74,7 @@ const emptyForm = (defaultProfileId: number | '' = ''): TaskForm => ({
   url: '',
   script: '',
   name: '',
+  note: '',
   tags: [],
   profile_id: defaultProfileId,
   assertion_id: '',
@@ -85,24 +91,83 @@ const emptyForm = (defaultProfileId: number | '' = ''): TaskForm => ({
   cache_cookie: true,
 });
 
+type StatusFilter = 'all' | 'success' | 'failed' | 'pending';
+type SortKey =
+  | 'id'
+  | 'name'
+  | 'url'
+  | 'note'
+  | 'profile'
+  | 'assertion'
+  | 'cron'
+  | 'last_result'
+  | 'enabled';
+type SortDir = 'asc' | 'desc';
+
+const VALID_STATUS_FILTERS: StatusFilter[] = ['all', 'success', 'failed', 'pending'];
+const VALID_SORT_KEYS: SortKey[] = [
+  'id',
+  'name',
+  'url',
+  'note',
+  'profile',
+  'assertion',
+  'cron',
+  'last_result',
+  'enabled',
+];
+
+function readInitialQueryState() {
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get('q') || '';
+  const profile = params.get('profile') || 'all';
+  const rawStatus = params.get('status') as StatusFilter | null;
+  const status: StatusFilter =
+    rawStatus && VALID_STATUS_FILTERS.includes(rawStatus) ? rawStatus : 'all';
+  const rawTags = params.get('tags') || '';
+  const tags = rawTags
+    ? Array.from(new Set(rawTags.split(',').map((s) => s.trim()).filter(Boolean)))
+    : [];
+  const rawSort = params.get('sort') as SortKey | null;
+  const sortBy: SortKey = rawSort && VALID_SORT_KEYS.includes(rawSort) ? rawSort : 'id';
+  const rawOrder = params.get('order');
+  const sortDir: SortDir = rawOrder === 'desc' ? 'desc' : 'asc';
+  return { q, profile, status, tags, sortBy, sortDir };
+}
+
 export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) => void }) {
+  const [initialQuery] = useState(readInitialQueryState);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [assertions, setAssertions] = useState<Assertion[]>([]);
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<TaskForm>(emptyForm());
+  const {
+    open,
+    setOpen,
+    form,
+    setForm,
+    openWith,
+    close: closeFormDialog,
+    isDirty: isFormFieldsDirty,
+  } = useDirtyFormDialog<TaskForm>(emptyForm());
   const [tagInput, setTagInput] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [profileFilter, setProfileFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'success' | 'failed' | 'pending'>('all');
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [searchQuery, setSearchQuery] = useState(initialQuery.q);
+  const [profileFilter, setProfileFilter] = useState(initialQuery.profile);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialQuery.status);
+  const [selectedTags, setSelectedTags] = useState<string[]>(initialQuery.tags);
+  const [sortBy, setSortBy] = useState<SortKey>(initialQuery.sortBy);
+  const [sortDir, setSortDir] = useState<SortDir>(initialQuery.sortDir);
   const [error, setError] = useState('');
-  const [banner, setBanner] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
-  const [toast, setToast] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
+  const [toast, setToast] = useState<{
+    severity: 'success' | 'error';
+    text: string;
+    log?: TaskLog;
+  } | null>(null);
   const [runningId, setRunningId] = useState<number | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [debugLogDialog, setDebugLogDialog] = useState<TaskLog | null>(null);
-  const [lastRunLog, setLastRunLog] = useState<TaskLog | null>(null);
 
   const load = async () => {
     try {
@@ -124,19 +189,54 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     load();
   }, []);
 
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (searchQuery) {
+      params.set('q', searchQuery);
+    }
+    if (profileFilter !== 'all') {
+      params.set('profile', profileFilter);
+    }
+    if (statusFilter !== 'all') {
+      params.set('status', statusFilter);
+    }
+    if (selectedTags.length > 0) {
+      params.set('tags', selectedTags.join(','));
+    }
+    if (sortBy !== 'id' || sortDir !== 'asc') {
+      params.set('sort', sortBy);
+      params.set('order', sortDir);
+    }
+    const qs = params.toString();
+    const target = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (window.location.pathname + window.location.search !== target) {
+      window.history.replaceState({}, '', target);
+    }
+  }, [searchQuery, profileFilter, statusFilter, selectedTags, sortBy, sortDir]);
+
   const openCreate = () => {
-    setForm(emptyForm(profiles[0]?.id ?? ''));
     setTagInput('');
-    setOpen(true);
+    openWith(emptyForm(profiles[0]?.id ?? ''));
   };
 
   const openEdit = (t: Task) => {
-    setForm({
+    setTagInput('');
+    openWith({
       id: t.id,
       task_type: t.task_type === 'js' ? 'js' : 'url',
       url: t.url,
       script: t.script || '',
       name: t.name,
+      note: t.note || '',
       tags: t.tags || [],
       profile_id: t.profile_id,
       assertion_id: t.assertion_id ?? '',
@@ -152,8 +252,6 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       debug_mode: Boolean(t.debug_mode),
       cache_cookie: t.cache_cookie ?? true,
     });
-    setTagInput('');
-    setOpen(true);
   };
 
   const handleSave = async () => {
@@ -172,6 +270,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         url: form.url.trim(),
         script: form.script,
         name: form.name.trim(),
+        note: form.note,
         tags,
         profile_id: Number(form.profile_id),
         assertion_id: form.assertion_id === '' ? null : Number(form.assertion_id),
@@ -200,15 +299,21 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     }
   };
 
-  const handleDelete = async (t: Task) => {
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
     try {
-      await api.deleteTask(t.id);
+      await api.deleteTask(deleteTarget.id);
+      const deletedName = deleteTarget.name;
+      setDeleteTarget(null);
       await load();
-      setToast({ severity: 'success', text: `Task "${t.name}" deleted.` });
+      setToast({ severity: 'success', text: `Task "${deletedName}" deleted.` });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
       setToast({ severity: 'error', text: msg });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -230,21 +335,19 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
   const handleRun = async (t: Task, debug = false) => {
     setRunningId(t.id);
-    setBanner(null);
-    setLastRunLog(null);
     try {
       const log = await api.runTask(t.id, debug);
-      setLastRunLog(log);
-      setBanner({
+      setToast({
         severity: log.status === 'success' ? 'success' : 'error',
         text: `[${t.name}] ${log.status.toUpperCase()} — HTTP ${log.http_status} (${log.duration_ms}ms, ${log.cookies_used} cookies): ${log.message}`,
+        log,
       });
       if (debug && log.debug_log) {
         setDebugLogDialog(log);
       }
       await load();
     } catch (e: unknown) {
-      setBanner({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+      setToast({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
     } finally {
       setRunningId(null);
     }
@@ -270,7 +373,8 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     if (normalizedQuery) {
       const nameMatch = (t.name || '').toLowerCase().includes(normalizedQuery);
       const urlMatch = (t.url || '').toLowerCase().includes(normalizedQuery);
-      if (!nameMatch && !urlMatch) {
+      const noteMatch = (t.note || '').toLowerCase().includes(normalizedQuery);
+      if (!nameMatch && !urlMatch && !noteMatch) {
         return false;
       }
     }
@@ -302,6 +406,70 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     statusFilter !== 'all' ||
     selectedTags.length > 0;
 
+  const handleSort = (key: SortKey) => {
+    if (sortBy === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(key);
+      setSortDir('asc');
+    }
+  };
+
+  const sortedTasks = useMemo(() => {
+    const dir = sortDir === 'asc' ? 1 : -1;
+    const items = [...filteredTasks];
+    items.sort((a, b) => {
+      let cmp = 0;
+      switch (sortBy) {
+        case 'id':
+          cmp = a.id - b.id;
+          break;
+        case 'name':
+          cmp = (a.name || '').localeCompare(b.name || '');
+          break;
+        case 'url': {
+          const aVal = a.task_type === 'js' ? a.script || '' : a.url || '';
+          const bVal = b.task_type === 'js' ? b.script || '' : b.url || '';
+          cmp = aVal.localeCompare(bVal);
+          break;
+        }
+        case 'note':
+          cmp = (a.note || '').localeCompare(b.note || '');
+          break;
+        case 'profile':
+          cmp = profileName(a.profile_id).localeCompare(profileName(b.profile_id));
+          break;
+        case 'assertion':
+          cmp = (assertionName(a.assertion_id) || 'HTTP 200-299').localeCompare(
+            assertionName(b.assertion_id) || 'HTTP 200-299',
+          );
+          break;
+        case 'cron':
+          cmp = (a.cron_expr || '').localeCompare(b.cron_expr || '');
+          break;
+        case 'last_result': {
+          const aStatus = a.last_status || 'pending';
+          const bStatus = b.last_status || 'pending';
+          cmp = aStatus.localeCompare(bStatus);
+          if (cmp === 0) {
+            const aTime = a.last_run_at ? new Date(a.last_run_at).getTime() : 0;
+            const bTime = b.last_run_at ? new Date(b.last_run_at).getTime() : 0;
+            cmp = aTime - bTime;
+          }
+          break;
+        }
+        case 'enabled':
+          cmp = Number(a.enabled) - Number(b.enabled);
+          break;
+      }
+      if (cmp !== 0) {
+        return cmp * dir;
+      }
+      return (a.id - b.id) * dir;
+    });
+    return items;
+  }, [filteredTasks, sortBy, sortDir, profiles, assertions]);
+
   return (
     <Stack spacing={2.5}>
       <Box display="flex" justifyContent="space-between" alignItems="center">
@@ -313,9 +481,19 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             Add a new url / js task
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate}>
-          Add Task
-        </Button>
+        <Stack direction="row" spacing={1.5} alignItems="center">
+          <Button
+            variant="outlined"
+            startIcon={<RefreshIcon />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
+          <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate}>
+            Add Task
+          </Button>
+        </Stack>
       </Box>
 
       <Card variant="outlined" sx={{ p: 2 }}>
@@ -324,7 +502,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             <TextField
               size="small"
               fullWidth
-              placeholder="Filter tasks by name or URL..."
+              placeholder="Filter tasks by name, URL, or note..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               InputProps={{
@@ -430,192 +608,386 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       </Card>
 
       {error && <Alert severity="error">{error}</Alert>}
-      {banner && (
-        <Alert
-          severity={banner.severity}
-          onClose={() => {
-            setBanner(null);
-            setLastRunLog(null);
-          }}
-          action={
-            lastRunLog?.debug_log ? (
-              <Button color="inherit" size="small" onClick={() => setDebugLogDialog(lastRunLog)}>
-                View Debug Log
-              </Button>
-            ) : undefined
-          }
-        >
-          {banner.text}
-        </Alert>
-      )}
 
       <Card>
-        <Table>
-          <TableHead>
-            <TableRow>
-              <TableCell>Task / URL</TableCell>
-              <TableCell>Profile</TableCell>
-              <TableCell>Assertion</TableCell>
-              <TableCell>Cron</TableCell>
-              <TableCell>Last Result</TableCell>
-              <TableCell>Enabled</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {filteredTasks.length === 0 ? (
+        <TableContainer>
+          <Table size="small" sx={{ tableLayout: 'fixed', minWidth: 1180 }}>
+            <TableHead>
               <TableRow>
-                <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
-                  <Typography color="text.secondary">
-                    {tasks.length === 0
-                      ? 'No check-in tasks yet. Click "Add Task" to get started.'
-                      : 'No tasks match the current filter.'}
-                  </Typography>
+                <TableCell sx={{ width: 76 }}>
+                  <TableSortLabel
+                    active={sortBy === 'id'}
+                    direction={sortBy === 'id' ? sortDir : 'asc'}
+                    onClick={() => handleSort('id')}
+                  >
+                    ID
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell sx={{ width: 170 }}>
+                  <TableSortLabel
+                    active={sortBy === 'name'}
+                    direction={sortBy === 'name' ? sortDir : 'asc'}
+                    onClick={() => handleSort('name')}
+                  >
+                    Name
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell sx={{ width: 220 }}>
+                  <TableSortLabel
+                    active={sortBy === 'url'}
+                    direction={sortBy === 'url' ? sortDir : 'asc'}
+                    onClick={() => handleSort('url')}
+                  >
+                    URL
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell sx={{ width: 150 }}>
+                  <TableSortLabel
+                    active={sortBy === 'note'}
+                    direction={sortBy === 'note' ? sortDir : 'asc'}
+                    onClick={() => handleSort('note')}
+                  >
+                    Note
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell sx={{ width: 115 }}>
+                  <TableSortLabel
+                    active={sortBy === 'profile'}
+                    direction={sortBy === 'profile' ? sortDir : 'asc'}
+                    onClick={() => handleSort('profile')}
+                  >
+                    Profile
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell sx={{ width: 115 }}>
+                  <TableSortLabel
+                    active={sortBy === 'assertion'}
+                    direction={sortBy === 'assertion' ? sortDir : 'asc'}
+                    onClick={() => handleSort('assertion')}
+                  >
+                    Assertion
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell sx={{ width: 150 }}>
+                  <TableSortLabel
+                    active={sortBy === 'cron'}
+                    direction={sortBy === 'cron' ? sortDir : 'asc'}
+                    onClick={() => handleSort('cron')}
+                  >
+                    Cron
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell sx={{ width: 190 }}>
+                  <TableSortLabel
+                    active={sortBy === 'last_result'}
+                    direction={sortBy === 'last_result' ? sortDir : 'asc'}
+                    onClick={() => handleSort('last_result')}
+                  >
+                    Last Result
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell sx={{ width: 82 }}>
+                  <TableSortLabel
+                    active={sortBy === 'enabled'}
+                    direction={sortBy === 'enabled' ? sortDir : 'asc'}
+                    onClick={() => handleSort('enabled')}
+                  >
+                    Enabled
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell align="right" sx={{ width: 170 }}>
+                  Actions
                 </TableCell>
               </TableRow>
-            ) : (
-              filteredTasks.map((t) => (
-                <TableRow key={t.id}>
-                  <TableCell>
-                    <Typography fontWeight={600}>
-                      <Chip
-                        size="small"
-                        label={`#${t.id}`}
-                        variant="outlined"
-                        sx={{ mr: 0.75, fontFamily: 'monospace' }}
-                      />
-                      <Chip
-                        size="small"
-                        label={t.task_type === 'js' ? 'JS' : t.method}
-                        color={t.task_type === 'js' ? 'secondary' : 'default'}
-                        sx={{ mr: 1 }}
-                      />
-                      {t.name}
-                      {t.debug_mode && (
-                        <Chip
-                          size="small"
-                          label="DEBUG"
-                          color="warning"
-                          variant="outlined"
-                          sx={{ ml: 1 }}
-                        />
-                      )}
+            </TableHead>
+            <TableBody>
+              {sortedTasks.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={10} align="center" sx={{ py: 4 }}>
+                    <Typography color="text.secondary">
+                      {tasks.length === 0
+                        ? 'No check-in tasks yet. Click "Add Task" to get started.'
+                        : 'No tasks match the current filter.'}
                     </Typography>
-                    <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-all' }}>
-                      {t.task_type === 'js'
-                        ? (t.script || '').slice(0, 80) + ((t.script || '').length > 80 ? '...' : '')
-                        : t.url ? <a href={t.url} target="_blank" rel="noopener noreferrer">{t.url}</a> : ""}
-                    </Typography>
-                    {t.tags && t.tags.length > 0 && (
-                      <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 0.75 }}>
-                        {t.tags.map((tag) => (
-                          <Chip
-                            key={tag}
-                            size="small"
-                            label={tag}
-                            variant={selectedTags.includes(tag) ? 'filled' : 'outlined'}
-                            color={selectedTags.includes(tag) ? 'primary' : 'default'}
-                            onClick={() => toggleTag(tag)}
-                            sx={{ height: 20, fontSize: '0.7rem' }}
-                          />
-                        ))}
-                      </Stack>
-                    )}
-                  </TableCell>
-                  <TableCell>{profileName(t.profile_id)}</TableCell>
-                  <TableCell>
-                    {assertionName(t.assertion_id) ? (
-                      <Chip size="small" label={assertionName(t.assertion_id)} variant="outlined" color="info" />
-                    ) : (
-                      <Typography variant="caption" color="text.secondary">
-                        HTTP 200-299
-                      </Typography>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <code>{t.cron_expr}</code>
-                    <Typography variant="caption" color="text.secondary" display="block">
-                      Next:{' '}
-                      {!t.enabled
-                        ? 'disabled'
-                        : t.next_run_at
-                          ? new Date(t.next_run_at).toLocaleString()
-                          : '-'}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    {t.last_status ? (
-                      <Stack spacing={0.5}>
-                        <Chip
-                          size="small"
-                          label={`${t.last_status} (${t.last_http_status || '-'})`}
-                          color={t.last_status === 'success' ? 'success' : 'error'}
-                        />
-                        {t.last_run_at && (
-                          <Typography variant="caption" color="text.secondary">
-                            Last: {new Date(t.last_run_at).toLocaleString()}
-                          </Typography>
-                        )}
-                        <Typography variant="caption" color="text.secondary">
-                          {t.last_message}
-                        </Typography>
-                      </Stack>
-                    ) : (
-                      <Chip size="small" label="pending" />
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <Switch
-                      checked={t.enabled}
-                      disabled={togglingId === t.id}
-                      onChange={(e) => handleToggleEnabled(t, e.target.checked)}
-                    />
-                  </TableCell>
-                  <TableCell align="right">
-                    <IconButton
-                      color="primary"
-                      title="Run now"
-                      disabled={runningId === t.id}
-                      onClick={() => handleRun(t, false)}
-                    >
-                      <PlayArrowIcon />
-                    </IconButton>
-                    <IconButton
-                      color="warning"
-                      title="Run (Debug)"
-                      disabled={runningId === t.id}
-                      onClick={() => handleRun(t, true)}
-                    >
-                      <BugReportIcon />
-                    </IconButton>
-                    <IconButton
-                      component="a"
-                      href={`/logs?task_id=${t.id}`}
-                      title="View logs"
-                      onClick={(e: React.MouseEvent) => {
-                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && onViewLogs) {
-                          e.preventDefault();
-                          onViewLogs(t.id);
-                        }
-                      }}
-                    >
-                      <HistoryIcon />
-                    </IconButton>
-                    <IconButton title="Edit" onClick={() => openEdit(t)}>
-                      <EditIcon />
-                    </IconButton>
-                    <IconButton color="error" title="Delete" onClick={() => handleDelete(t)}>
-                      <DeleteIcon />
-                    </IconButton>
                   </TableCell>
                 </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
+              ) : (
+                sortedTasks.map((t) => {
+                  const assertionLabel = assertionName(t.assertion_id) || 'HTTP 200-299';
+                  const nextRunText = !t.enabled
+                    ? 'Next: disabled'
+                    : t.next_run_at
+                      ? `Next: ${new Date(t.next_run_at).toLocaleString()}`
+                      : 'Next: -';
+                  const lastRunTime = t.last_run_at
+                    ? new Date(t.last_run_at).toLocaleString()
+                    : '';
+                  const lastStatusSummary = t.last_status
+                    ? `${t.last_status} (${t.last_http_status || '-'})${lastRunTime ? ` · ${lastRunTime}` : ''}`
+                    : 'pending · never run';
+
+                  return (
+                    <TableRow key={t.id} hover sx={{ height: 60 }}>
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Typography
+                          variant="body2"
+                          fontWeight={600}
+                          sx={{ fontFamily: 'monospace', lineHeight: '20px' }}
+                          noWrap
+                        >
+                          #{t.id}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          display="block"
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                        >
+                          {t.task_type === 'js' ? 'JS' : t.method}
+                          {t.debug_mode ? ' · DBG' : ''}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Typography
+                          variant="body2"
+                          fontWeight={600}
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                          title={t.name}
+                        >
+                          {t.name}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          color={t.tags && t.tags.length > 0 ? 'text.secondary' : 'text.disabled'}
+                          display="block"
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                          title={t.tags && t.tags.length > 0 ? t.tags.join(', ') : ''}
+                        >
+                          {t.tags && t.tags.length > 0 ? t.tags.join(', ') : '-'}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Box
+                          sx={{
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                            wordBreak: 'break-all',
+                            fontSize: '0.75rem',
+                            lineHeight: '20px',
+                            height: '40px',
+                          }}
+                          title={t.task_type === 'js' ? t.script || '' : t.url || ''}
+                        >
+                          {t.task_type === 'js' ? (
+                            <Typography
+                              component="span"
+                              variant="caption"
+                              color="text.secondary"
+                              sx={{ fontFamily: 'monospace', lineHeight: '20px' }}
+                            >
+                              {t.script || '-'}
+                            </Typography>
+                          ) : t.url ? (
+                            <a href={t.url} target="_blank" rel="noopener noreferrer">
+                              {t.url}
+                            </a>
+                          ) : (
+                            <Typography component="span" variant="caption" color="text.disabled">
+                              -
+                            </Typography>
+                          )}
+                        </Box>
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Box
+                          sx={{
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                            wordBreak: 'break-word',
+                            fontSize: '0.8125rem',
+                            lineHeight: '20px',
+                            height: '40px',
+                            color: t.note ? 'text.secondary' : 'text.disabled',
+                          }}
+                          title={t.note || ''}
+                        >
+                          {t.note || '-'}
+                        </Box>
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Typography
+                          variant="body2"
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                          title={profileName(t.profile_id)}
+                        >
+                          {profileName(t.profile_id)}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          color="text.disabled"
+                          display="block"
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                        >
+                          #{t.profile_id}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Typography
+                          variant="body2"
+                          color={t.assertion_id ? 'text.primary' : 'text.secondary'}
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                          title={assertionLabel}
+                        >
+                          {assertionLabel}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          color="text.disabled"
+                          display="block"
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                        >
+                          {t.assertion_id ? 'Custom' : 'Default'}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Typography
+                          variant="body2"
+                          sx={{ fontFamily: 'monospace', fontSize: '0.8125rem', lineHeight: '20px' }}
+                          noWrap
+                          title={t.cron_expr}
+                        >
+                          {t.cron_expr}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          display="block"
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                          title={nextRunText}
+                        >
+                          {nextRunText}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Typography
+                          variant="body2"
+                          sx={{
+                            fontSize: '0.8125rem',
+                            lineHeight: '20px',
+                            color: !t.last_status
+                              ? 'text.secondary'
+                              : t.last_status === 'success'
+                                ? 'success.main'
+                                : 'error.main',
+                            fontWeight: t.last_status ? 500 : 400,
+                          }}
+                          noWrap
+                          title={lastStatusSummary}
+                        >
+                          ● {lastStatusSummary}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          display="block"
+                          sx={{ lineHeight: '20px' }}
+                          noWrap
+                          title={t.last_message || ''}
+                        >
+                          {t.last_message || '-'}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Switch
+                          size="small"
+                          checked={t.enabled}
+                          disabled={togglingId === t.id}
+                          onChange={(e) => handleToggleEnabled(t, e.target.checked)}
+                        />
+                      </TableCell>
+
+                      <TableCell align="right" sx={{ py: 1, verticalAlign: 'middle' }}>
+                        <Stack direction="row" justifyContent="flex-end" spacing={0.25}>
+                          <IconButton
+                            size="small"
+                            color="primary"
+                            title="Run now"
+                            disabled={runningId === t.id}
+                            onClick={() => handleRun(t, false)}
+                          >
+                            <PlayArrowIcon fontSize="small" />
+                          </IconButton>
+                          <IconButton
+                            size="small"
+                            color="warning"
+                            title="Run (Debug)"
+                            disabled={runningId === t.id}
+                            onClick={() => handleRun(t, true)}
+                          >
+                            <BugReportIcon fontSize="small" />
+                          </IconButton>
+                          <IconButton
+                            size="small"
+                            component="a"
+                            href={`/logs?task_id=${t.id}`}
+                            title="View logs"
+                            onClick={(e: React.MouseEvent) => {
+                              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && onViewLogs) {
+                                e.preventDefault();
+                                onViewLogs(t.id);
+                              }
+                            }}
+                          >
+                            <HistoryIcon fontSize="small" />
+                          </IconButton>
+                          <IconButton size="small" title="Edit" onClick={() => openEdit(t)}>
+                            <EditIcon fontSize="small" />
+                          </IconButton>
+                          <IconButton
+                            size="small"
+                            color="error"
+                            title="Delete"
+                            onClick={() => setDeleteTarget(t)}
+                          >
+                            <DeleteIcon fontSize="small" />
+                          </IconButton>
+                        </Stack>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
+          </Table>
+        </TableContainer>
       </Card>
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog
+        open={open}
+        {...makeDirtyDialogProps(isFormFieldsDirty || tagInput !== '', closeFormDialog)}
+        maxWidth="sm"
+        fullWidth
+      >
         <DialogTitle>{form.id ? 'Edit Check-in Task' : 'Add Check-in Task'}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
@@ -663,6 +1035,16 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               helperText="Optional. Auto-derived from URL if left blank."
+              fullWidth
+            />
+
+            <TextField
+              label="Note (Optional)"
+              placeholder="Optional custom note"
+              value={form.note}
+              onChange={(e) => setForm({ ...form, note: e.target.value })}
+              multiline
+              maxRows={3}
               fullWidth
             />
 
@@ -904,14 +1286,59 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         </DialogActions>
       </Dialog>
 
+      <Dialog
+        open={!!deleteTarget}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Delete Task</DialogTitle>
+        <DialogContent>
+          <Typography>
+            Are you sure you want to delete task &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={confirmDelete}
+            disabled={deleting}
+          >
+            {deleting ? 'Deleting...' : 'Delete'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       <Snackbar
         open={toast !== null}
-        autoHideDuration={3000}
+        autoHideDuration={5000}
         onClose={() => setToast(null)}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       >
         {toast ? (
-          <Alert severity={toast.severity} variant="filled" onClose={() => setToast(null)}>
+          <Alert
+            severity={toast.severity}
+            variant="filled"
+            onClose={() => setToast(null)}
+            action={
+              toast.log?.debug_log ? (
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => {
+                    setDebugLogDialog(toast.log!);
+                    setToast(null);
+                  }}
+                >
+                  View Debug Log
+                </Button>
+              ) : undefined
+            }
+          >
             {toast.text}
           </Alert>
         ) : undefined}

@@ -32,6 +32,7 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import SyncIcon from '@mui/icons-material/Sync';
 import StorageIcon from '@mui/icons-material/Storage';
 import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry } from '../api/client';
+import { useDirtyFormDialog } from '../utils/dirtyDialog';
 
 interface CSForm {
   id?: number;
@@ -52,8 +53,7 @@ const emptyCS: CSForm = {
 
 export default function CookieSources() {
   const [sources, setSources] = useState<CookieSource[]>([]);
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<CSForm>(emptyCS);
+  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<CSForm>(emptyCS);
   const [error, setError] = useState('');
   const [testResult, setTestResult] = useState<{
     name: string;
@@ -177,10 +177,7 @@ export default function CookieSources() {
         <Button
           variant="contained"
           startIcon={<AddIcon />}
-          onClick={() => {
-            setForm(emptyCS);
-            setOpen(true);
-          }}
+          onClick={() => openWith(emptyCS)}
         >
           Add Cookie Source
         </Button>
@@ -264,17 +261,16 @@ export default function CookieSources() {
                       </Button>
                     )}
                     <IconButton
-                      onClick={() => {
-                        setForm({
+                      onClick={() =>
+                        openWith({
                           id: cs.id,
                           name: cs.name,
                           type: cs.type,
                           server_url: cs.server_url,
                           e2e_key: cs.e2e_key,
                           slot: cs.slot,
-                        });
-                        setOpen(true);
-                      }}
+                        })
+                      }
                     >
                       <EditIcon />
                     </IconButton>
@@ -296,7 +292,7 @@ export default function CookieSources() {
       </Card>
 
       {/* Add / Edit Cookie Source */}
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog {...dialogProps} maxWidth="sm" fullWidth>
         <DialogTitle>{form.id ? 'Edit Cookie Source' : 'Add Cookie Source'}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
