@@ -227,3 +227,34 @@ func TestStoreCRUD(t *testing.T) {
 		t.Fatalf("expected empty cookie cache after clear, got csID=%d json=%q err=%v", gotCSID, gotJSON, err)
 	}
 }
+
+func TestSavedFiltersCRUD(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	sf := &SavedFilter{
+		Name:        "Failed tasks",
+		QueryString: "?status=failed&sort=name&order=desc",
+	}
+	if err := st.CreateSavedFilter(sf); err != nil {
+		t.Fatalf("CreateSavedFilter: %v", err)
+	}
+	if sf.ID == 0 || sf.QueryString != "status=failed&sort=name&order=desc" {
+		t.Fatalf("unexpected saved filter: %+v", sf)
+	}
+
+	items, err := st.ListSavedFilters()
+	if err != nil || len(items) != 1 || items[0].Name != "Failed tasks" {
+		t.Fatalf("ListSavedFilters: got %+v err=%v", items, err)
+	}
+
+	if err := st.DeleteSavedFilter(sf.ID); err != nil {
+		t.Fatalf("DeleteSavedFilter: %v", err)
+	}
+	if err := st.DeleteSavedFilter(sf.ID); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound on second delete, got %v", err)
+	}
+}

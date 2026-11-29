@@ -43,7 +43,8 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import SearchIcon from '@mui/icons-material/Search';
 import HistoryIcon from '@mui/icons-material/History';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import { api, Assertion, Profile, Task, TaskLog } from '../api/client';
+import BookmarkAddIcon from '@mui/icons-material/BookmarkAdd';
+import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskLog } from '../api/client';
 import { makeDirtyDialogProps, useDirtyFormDialog } from '../utils/dirtyDialog';
 
 interface TaskForm {
@@ -117,8 +118,9 @@ const VALID_SORT_KEYS: SortKey[] = [
   'enabled',
 ];
 
-function readInitialQueryState() {
-  const params = new URLSearchParams(window.location.search);
+function parseQueryState(search: string) {
+  const normalized = search.startsWith('?') ? search : `?${search}`;
+  const params = new URLSearchParams(normalized);
   const q = params.get('q') || '';
   const profile = params.get('profile') || 'all';
   const rawStatus = params.get('status') as StatusFilter | null;
@@ -133,6 +135,38 @@ function readInitialQueryState() {
   const rawOrder = params.get('order');
   const sortDir: SortDir = rawOrder === 'desc' ? 'desc' : 'asc';
   return { q, profile, status, tags, sortBy, sortDir };
+}
+
+function buildQueryString(state: {
+  q: string;
+  profile: string;
+  status: StatusFilter;
+  tags: string[];
+  sortBy: SortKey;
+  sortDir: SortDir;
+}) {
+  const params = new URLSearchParams();
+  if (state.q) {
+    params.set('q', state.q);
+  }
+  if (state.profile !== 'all') {
+    params.set('profile', state.profile);
+  }
+  if (state.status !== 'all') {
+    params.set('status', state.status);
+  }
+  if (state.tags.length > 0) {
+    params.set('tags', state.tags.join(','));
+  }
+  if (state.sortBy !== 'id' || state.sortDir !== 'asc') {
+    params.set('sort', state.sortBy);
+    params.set('order', state.sortDir);
+  }
+  return params.toString();
+}
+
+function readInitialQueryState() {
+  return parseQueryState(window.location.search);
 }
 
 export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) => void }) {
@@ -168,17 +202,26 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [debugLogDialog, setDebugLogDialog] = useState<TaskLog | null>(null);
+  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>([]);
+  const [saveFilterOpen, setSaveFilterOpen] = useState(false);
+  const [saveFilterName, setSaveFilterName] = useState('');
+  const [savingFilter, setSavingFilter] = useState(false);
+  const [runAllConfirmOpen, setRunAllConfirmOpen] = useState(false);
+  const [runningBatch, setRunningBatch] = useState(false);
+  const [batchStatus, setBatchStatus] = useState<BatchRunStatus>({ pending: 0, running: 0 });
 
   const load = async () => {
     try {
-      const [t, p, a] = await Promise.all([
+      const [t, p, a, sf] = await Promise.all([
         api.listTasks(),
         api.listProfiles(),
         api.listAssertions(),
+        api.listSavedFilters(),
       ]);
       setTasks(t);
       setProfiles(p);
       setAssertions(a);
+      setSavedFilters(sf);
       setError('');
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -198,30 +241,45 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     }
   };
 
+  const currentQueryString = useMemo(
+    () =>
+      buildQueryString({
+        q: searchQuery,
+        profile: profileFilter,
+        status: statusFilter,
+        tags: selectedTags,
+        sortBy,
+        sortDir,
+      }),
+    [searchQuery, profileFilter, statusFilter, selectedTags, sortBy, sortDir],
+  );
+
   useEffect(() => {
-    const params = new URLSearchParams();
-    if (searchQuery) {
-      params.set('q', searchQuery);
-    }
-    if (profileFilter !== 'all') {
-      params.set('profile', profileFilter);
-    }
-    if (statusFilter !== 'all') {
-      params.set('status', statusFilter);
-    }
-    if (selectedTags.length > 0) {
-      params.set('tags', selectedTags.join(','));
-    }
-    if (sortBy !== 'id' || sortDir !== 'asc') {
-      params.set('sort', sortBy);
-      params.set('order', sortDir);
-    }
-    const qs = params.toString();
-    const target = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    const target = currentQueryString
+      ? `${window.location.pathname}?${currentQueryString}`
+      : window.location.pathname;
     if (window.location.pathname + window.location.search !== target) {
       window.history.replaceState({}, '', target);
     }
-  }, [searchQuery, profileFilter, statusFilter, selectedTags, sortBy, sortDir]);
+  }, [currentQueryString]);
+
+  useEffect(() => {
+    if (batchStatus.pending === 0 && batchStatus.running === 0) {
+      return;
+    }
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.getBatchRunStatus();
+        setBatchStatus(st);
+        if (st.pending === 0 && st.running === 0) {
+          await load();
+        }
+      } catch {
+        // ignore transient polling error
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [batchStatus.pending, batchStatus.running]);
 
   const openCreate = () => {
     setTagInput('');
@@ -353,6 +411,71 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     }
   };
 
+  const executeRunAll = async (taskIds: number[]) => {
+    if (taskIds.length === 0) return;
+    setRunningBatch(true);
+    try {
+      const res = await api.runTasksBatch(taskIds);
+      setBatchStatus({ pending: res.pending, running: res.running });
+      setRunAllConfirmOpen(false);
+      setToast({
+        severity: 'success',
+        text: `Queued ${res.queued} task(s) for execution (pending: ${res.pending}, running: ${res.running}).`,
+      });
+    } catch (e: unknown) {
+      setToast({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setRunningBatch(false);
+    }
+  };
+
+  const handleRunAllClick = () => {
+    if (filteredTasks.length === 0) return;
+    if (filteredTasks.length > 5) {
+      setRunAllConfirmOpen(true);
+    } else {
+      executeRunAll(filteredTasks.map((t) => t.id));
+    }
+  };
+
+  const handleConfirmSaveFilter = async () => {
+    const name = saveFilterName.trim();
+    if (!name) return;
+    setSavingFilter(true);
+    try {
+      await api.createSavedFilter({ name, query_string: currentQueryString });
+      const sf = await api.listSavedFilters();
+      setSavedFilters(sf);
+      setSaveFilterOpen(false);
+      setSaveFilterName('');
+      setToast({ severity: 'success', text: `Filter "${name}" saved.` });
+    } catch (e: unknown) {
+      setToast({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setSavingFilter(false);
+    }
+  };
+
+  const applySavedFilter = (sf: SavedFilter) => {
+    const parsed = parseQueryState(sf.query_string);
+    setSearchQuery(parsed.q);
+    setProfileFilter(parsed.profile);
+    setStatusFilter(parsed.status);
+    setSelectedTags(parsed.tags);
+    setSortBy(parsed.sortBy);
+    setSortDir(parsed.sortDir);
+  };
+
+  const handleDeleteSavedFilter = async (sf: SavedFilter) => {
+    try {
+      await api.deleteSavedFilter(sf.id);
+      setSavedFilters((prev) => prev.filter((item) => item.id !== sf.id));
+      setToast({ severity: 'success', text: `Saved filter "${sf.name}" deleted.` });
+    } catch (e: unknown) {
+      setToast({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
   const profileName = (id: number) => profiles.find((p) => p.id === id)?.name || `#${id}`;
 
   const assertionName = (id: number | null) =>
@@ -363,9 +486,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   );
 
   const toggleTag = (tag: string) => {
-    setSelectedTags((prev) =>
-      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
-    );
+    setSelectedTags((prev) => (prev.length === 1 && prev[0] === tag ? [] : [tag]));
   };
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -484,6 +605,17 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         <Stack direction="row" spacing={1.5} alignItems="center">
           <Button
             variant="outlined"
+            color="secondary"
+            startIcon={<PlayArrowIcon />}
+            onClick={handleRunAllClick}
+            disabled={filteredTasks.length === 0 || runningBatch}
+          >
+            {batchStatus.pending + batchStatus.running > 0
+              ? `Run All (${batchStatus.pending + batchStatus.running} queued)`
+              : `Run All (${filteredTasks.length})`}
+          </Button>
+          <Button
+            variant="outlined"
             startIcon={<RefreshIcon />}
             onClick={handleRefresh}
             disabled={refreshing}
@@ -548,7 +680,18 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             >
               Clear all ({filteredTasks.length}/{tasks.length})
             </Button>
-            )
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<BookmarkAddIcon />}
+              onClick={() => {
+                setSaveFilterName('');
+                setSaveFilterOpen(true);
+              }}
+              sx={{ flexShrink: 0 }}
+            >
+              Save filter
+            </Button>
           </Stack>
 
           <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
@@ -599,6 +742,29 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     color={active ? 'primary' : 'default'}
                     variant={active ? 'filled' : 'outlined'}
                     onClick={() => toggleTag(tag)}
+                  />
+                );
+              })}
+            </Stack>
+          )}
+
+          {savedFilters.length > 0 && (
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+              <Typography variant="caption" color="text.secondary" sx={{ mr: 0.5 }}>
+                Saved:
+              </Typography>
+              {savedFilters.map((sf) => {
+                const active = sf.query_string === currentQueryString;
+                return (
+                  <Chip
+                    key={sf.id}
+                    size="small"
+                    label={sf.name}
+                    clickable
+                    color={active ? 'primary' : 'default'}
+                    variant={active ? 'filled' : 'outlined'}
+                    onClick={() => applySavedFilter(sf)}
+                    onDelete={() => handleDeleteSavedFilter(sf)}
                   />
                 );
               })}
@@ -1309,6 +1475,75 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             disabled={deleting}
           >
             {deleting ? 'Deleting...' : 'Delete'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={runAllConfirmOpen}
+        onClose={() => !runningBatch && setRunAllConfirmOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Confirm Run All</DialogTitle>
+        <DialogContent>
+          <Typography>
+            You are about to queue <strong>{filteredTasks.length}</strong> filtered tasks for execution. Continue?
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRunAllConfirmOpen(false)} disabled={runningBatch}>
+            Cancel
+          </Button>
+          <Button
+            color="primary"
+            variant="contained"
+            onClick={() => executeRunAll(filteredTasks.map((t) => t.id))}
+            disabled={runningBatch}
+          >
+            {runningBatch ? 'Queuing...' : `Run All (${filteredTasks.length})`}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={saveFilterOpen}
+        onClose={() => !savingFilter && setSaveFilterOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Save Filter</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1.5} sx={{ mt: 1 }}>
+            <TextField
+              autoFocus
+              fullWidth
+              size="small"
+              label="Filter Name"
+              placeholder="e.g. Failed daily tasks"
+              value={saveFilterName}
+              onChange={(e) => setSaveFilterName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && saveFilterName.trim() && !savingFilter) {
+                  handleConfirmSaveFilter();
+                }
+              }}
+            />
+            <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-all' }}>
+              Query: {currentQueryString ? `?${currentQueryString}` : '(default / all tasks)'}
+            </Typography>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setSaveFilterOpen(false)} disabled={savingFilter}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={handleConfirmSaveFilter}
+            disabled={!saveFilterName.trim() || savingFilter}
+          >
+            {savingFilter ? 'Saving...' : 'Save'}
           </Button>
         </DialogActions>
       </Dialog>

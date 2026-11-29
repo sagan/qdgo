@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,14 +25,15 @@ import (
 )
 
 type Server struct {
-	store     *store.Store
-	auth      *auth.Manager
-	runner    *runner.Runner
-	scheduler *scheduler.Scheduler
-	notifier  *notify.TelegramNotifier
-	mcpHTTP   http.Handler
-	spaFS     fs.FS
-	version   string
+	store      *store.Store
+	auth       *auth.Manager
+	runner     *runner.Runner
+	scheduler  *scheduler.Scheduler
+	notifier   *notify.TelegramNotifier
+	batchQueue *BatchRunQueue
+	mcpHTTP    http.Handler
+	spaFS      fs.FS
+	version    string
 }
 
 func NewServer(
@@ -51,15 +54,25 @@ func NewServer(
 	})
 	mcpHandler := server.NewStreamableHTTPServer(mcpSrv, server.WithStateLess(true))
 
+	batchQueue := NewBatchRunQueue(3, func(ctx context.Context, taskID int64) {
+		if r == nil {
+			return
+		}
+		if _, err := r.RunTaskWithDebug(ctx, taskID, "manual", false); err != nil {
+			log.Printf("[batch-run] task #%d error: %v", taskID, err)
+		}
+	})
+
 	return &Server{
-		store:     st,
-		auth:      authMgr,
-		runner:    r,
-		scheduler: sched,
-		notifier:  notifier,
-		mcpHTTP:   mcpHandler,
-		spaFS:     spaFS,
-		version:   version,
+		store:      st,
+		auth:       authMgr,
+		runner:     r,
+		scheduler:  sched,
+		notifier:   notifier,
+		batchQueue: batchQueue,
+		mcpHTTP:    mcpHandler,
+		spaFS:      spaFS,
+		version:    version,
 	}
 }
 
@@ -107,6 +120,12 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("PUT /api/v1/tasks/{id}", s.handleUpdateTask)
 	apiMux.HandleFunc("DELETE /api/v1/tasks/{id}", s.handleDeleteTask)
 	apiMux.HandleFunc("POST /api/v1/tasks/{id}/run", s.handleRunTask)
+	apiMux.HandleFunc("POST /api/v1/tasks/run-batch", s.handleRunTasksBatch)
+	apiMux.HandleFunc("GET /api/v1/tasks/run-batch", s.handleBatchRunStatus)
+
+	apiMux.HandleFunc("GET /api/v1/saved-filters", s.handleListSavedFilters)
+	apiMux.HandleFunc("POST /api/v1/saved-filters", s.handleCreateSavedFilter)
+	apiMux.HandleFunc("DELETE /api/v1/saved-filters/{id}", s.handleDeleteSavedFilter)
 
 	apiMux.HandleFunc("GET /api/v1/logs", s.handleListLogs)
 	apiMux.HandleFunc("DELETE /api/v1/logs", s.handleClearLogs)
@@ -869,6 +888,74 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, logEntry)
+}
+
+func (s *Server) handleRunTasksBatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TaskIDs []int64 `json:"task_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if len(req.TaskIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "task_ids must not be empty")
+		return
+	}
+	queued, status := s.batchQueue.Enqueue(req.TaskIDs)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"queued":  queued,
+		"pending": status.Pending,
+		"running": status.Running,
+	})
+}
+
+func (s *Server) handleBatchRunStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.batchQueue.Status())
+}
+
+// --- Saved Filters ---
+
+func (s *Server) handleListSavedFilters(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListSavedFilters()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.SavedFilter{}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateSavedFilter(w http.ResponseWriter, r *http.Request) {
+	var f store.SavedFilter
+	if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := s.store.CreateSavedFilter(&f); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, f)
+}
+
+func (s *Server) handleDeleteSavedFilter(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.DeleteSavedFilter(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "saved filter not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
 // --- Logs ---

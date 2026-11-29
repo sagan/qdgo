@@ -139,6 +139,18 @@ export interface AuthStatus {
   mcp_configured: boolean;
 }
 
+export interface SavedFilter {
+  id: number;
+  name: string;
+  query_string: string;
+  created_at: string;
+}
+
+export interface BatchRunStatus {
+  pending: number;
+  running: number;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: "include",
@@ -219,6 +231,18 @@ export const api = {
   deleteTask: (id: number) => request<{ deleted: boolean }>(`/api/v1/tasks/${id}`, { method: "DELETE" }),
   runTask: (id: number, debug = false) =>
     request<TaskLog>(`/api/v1/tasks/${id}/run${debug ? "?debug=true" : ""}`, { method: "POST" }),
+  runTasksBatch: (taskIds: number[]) =>
+    request<{ queued: number; pending: number; running: number }>("/api/v1/tasks/run-batch", {
+      method: "POST",
+      body: JSON.stringify({ task_ids: taskIds }),
+    }),
+  getBatchRunStatus: () => request<BatchRunStatus>("/api/v1/tasks/run-batch"),
+
+  listSavedFilters: () => request<SavedFilter[]>("/api/v1/saved-filters"),
+  createSavedFilter: (f: { name: string; query_string: string }) =>
+    request<SavedFilter>("/api/v1/saved-filters", { method: "POST", body: JSON.stringify(f) }),
+  deleteSavedFilter: (id: number) =>
+    request<{ deleted: boolean }>(`/api/v1/saved-filters/${id}`, { method: "DELETE" }),
 
   listEnvs: () => request<Env[]>("/api/v1/envs"),
   createEnv: (e: Partial<Env>) => request<Env>("/api/v1/envs", { method: "POST", body: JSON.stringify(e) }),

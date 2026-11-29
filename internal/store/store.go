@@ -145,6 +145,13 @@ type Settings struct {
 	TelegramNotifyMode string `json:"telegram_notify_mode"` // "on_failure" | "always" | "never"
 }
 
+type SavedFilter struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	QueryString string    `json:"query_string"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 func Open(dbPath string) (*Store, error) {
 	dsn := dbPath
 	if !strings.Contains(dsn, "?") && dsn != ":memory:" {
@@ -1253,4 +1260,60 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+func (s *Store) ListSavedFilters() ([]SavedFilter, error) {
+	rows, err := s.db.Query(`SELECT id, name, query_string, created_at FROM saved_filters ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []SavedFilter
+	for rows.Next() {
+		var f SavedFilter
+		if err := rows.Scan(&f.ID, &f.Name, &f.QueryString, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CreateSavedFilter(f *SavedFilter) error {
+	f.Name = strings.TrimSpace(f.Name)
+	if f.Name == "" {
+		return errors.New("filter name is required")
+	}
+	f.QueryString = strings.TrimPrefix(strings.TrimSpace(f.QueryString), "?")
+	now := time.Now().UTC()
+	res, err := s.db.Exec(
+		`INSERT INTO saved_filters (name, query_string, created_at) VALUES (?, ?, ?)`,
+		f.Name, f.QueryString, now,
+	)
+	if err != nil {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	f.ID = id
+	f.CreatedAt = now
+	return nil
+}
+
+func (s *Store) DeleteSavedFilter(id int64) error {
+	res, err := s.db.Exec(`DELETE FROM saved_filters WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
