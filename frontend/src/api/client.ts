@@ -237,6 +237,15 @@ export const api = {
       body: JSON.stringify({ task_ids: taskIds }),
     }),
   getBatchRunStatus: () => request<BatchRunStatus>("/api/v1/tasks/run-batch"),
+  batchUpdateTasks: (payload: {
+    task_ids: number[];
+    action: "enable" | "disable" | "add_tag" | "remove_tag";
+    tag?: string;
+  }) =>
+    request<{ updated: number }>("/api/v1/tasks/batch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   listSavedFilters: () => request<SavedFilter[]>("/api/v1/saved-filters"),
   createSavedFilter: (f: { name: string; query_string: string }) =>

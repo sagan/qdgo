@@ -122,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/v1/tasks/{id}/run", s.handleRunTask)
 	apiMux.HandleFunc("POST /api/v1/tasks/run-batch", s.handleRunTasksBatch)
 	apiMux.HandleFunc("GET /api/v1/tasks/run-batch", s.handleBatchRunStatus)
+	apiMux.HandleFunc("POST /api/v1/tasks/batch", s.handleBatchTasks)
 
 	apiMux.HandleFunc("GET /api/v1/saved-filters", s.handleListSavedFilters)
 	apiMux.HandleFunc("POST /api/v1/saved-filters", s.handleCreateSavedFilter)
@@ -912,6 +913,49 @@ func (s *Server) handleRunTasksBatch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBatchRunStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.batchQueue.Status())
+}
+
+func (s *Server) handleBatchTasks(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TaskIDs []int64 `json:"task_ids"`
+		Action  string  `json:"action"`
+		Tag     string  `json:"tag"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if len(req.TaskIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "task_ids must not be empty")
+		return
+	}
+
+	var updated int64
+	var err error
+	switch req.Action {
+	case "enable":
+		updated, err = s.store.BatchSetTasksEnabled(req.TaskIDs, true)
+		if err == nil && s.scheduler != nil {
+			_ = s.scheduler.Reload()
+		}
+	case "disable":
+		updated, err = s.store.BatchSetTasksEnabled(req.TaskIDs, false)
+		if err == nil && s.scheduler != nil {
+			_ = s.scheduler.Reload()
+		}
+	case "add_tag":
+		updated, err = s.store.BatchUpdateTaskTag(req.TaskIDs, req.Tag, true)
+	case "remove_tag":
+		updated, err = s.store.BatchUpdateTaskTag(req.TaskIDs, req.Tag, false)
+	default:
+		writeError(w, http.StatusBadRequest, "invalid action: must be enable, disable, add_tag, or remove_tag")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"updated": updated})
 }
 
 // --- Saved Filters ---

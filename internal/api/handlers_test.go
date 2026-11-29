@@ -144,4 +144,60 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/tasks/run-batch status=%d", rec.Code)
 	}
+
+	// Create profile + task for batch update test
+	prof := &store.Profile{Name: "default"}
+	if err := st.CreateProfile(prof); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	task := &store.Task{
+		Name:      "t1",
+		TaskType:  "url",
+		ProfileID: prof.ID,
+		URL:       "https://example.com",
+		CronExpr:  "0 8 * * *",
+		Enabled:   true,
+	}
+	if err := st.CreateTask(task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// Disable via batch
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(`{"task_ids":[1],"action":"disable"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tasks/batch disable status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	gotTask, err := st.GetTask(task.ID)
+	if err != nil || gotTask.Enabled {
+		t.Fatalf("expected task disabled, got %+v err=%v", gotTask, err)
+	}
+
+	// Add tag via batch
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(`{"task_ids":[1],"action":"add_tag","tag":"vip"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tasks/batch add_tag status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	gotTask, err = st.GetTask(task.ID)
+	if err != nil || len(gotTask.Tags) != 1 || gotTask.Tags[0] != "vip" {
+		t.Fatalf("expected tag vip, got %+v err=%v", gotTask.Tags, err)
+	}
+
+	// Remove tag via batch
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(`{"task_ids":[1],"action":"remove_tag","tag":"vip"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tasks/batch remove_tag status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	gotTask, err = st.GetTask(task.ID)
+	if err != nil || len(gotTask.Tags) != 0 {
+		t.Fatalf("expected empty tags, got %+v err=%v", gotTask.Tags, err)
+	}
 }

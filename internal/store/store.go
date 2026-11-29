@@ -860,6 +860,131 @@ func (s *Store) UpdateTask(t *Task) error {
 	return err
 }
 
+func (s *Store) BatchSetTasksEnabled(ids []int64, enabled bool) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE tasks SET enabled = ?, updated_at = ? WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	now := time.Now().UTC()
+	val := boolToInt(enabled)
+	var updated int64
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		res, err := stmt.Exec(val, now, id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		updated += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
+func (s *Store) BatchUpdateTaskTag(ids []int64, tag string, add bool) (int64, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return 0, errors.New("tag is required")
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	selectStmt, err := tx.Prepare(`SELECT tags_json FROM tasks WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer selectStmt.Close()
+
+	updateStmt, err := tx.Prepare(`UPDATE tasks SET tags_json = ?, updated_at = ? WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer updateStmt.Close()
+
+	now := time.Now().UTC()
+	var updated int64
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+
+		var tagsJSON string
+		if err := selectStmt.QueryRow(id).Scan(&tagsJSON); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return 0, err
+		}
+		tags := unmarshalTags(tagsJSON)
+		changed := false
+		if add {
+			exists := false
+			for _, existing := range tags {
+				if existing == tag {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				tags = append(tags, tag)
+				changed = true
+			}
+		} else {
+			filtered := make([]string, 0, len(tags))
+			for _, existing := range tags {
+				if existing == tag {
+					changed = true
+					continue
+				}
+				filtered = append(filtered, existing)
+			}
+			tags = filtered
+		}
+		if !changed {
+			continue
+		}
+		if _, err := updateStmt.Exec(marshalTags(tags), now, id); err != nil {
+			return 0, err
+		}
+		updated++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
 func (s *Store) DeleteTask(id int64) error {
 	res, err := s.db.Exec(`DELETE FROM tasks WHERE id = ?`, id)
 	if err != nil {

@@ -18,6 +18,7 @@ import {
   IconButton,
   InputAdornment,
   InputLabel,
+  Menu,
   MenuItem,
   Select,
   Snackbar,
@@ -31,6 +32,8 @@ import {
   TableRow,
   TableSortLabel,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
@@ -46,6 +49,7 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import BookmarkAddIcon from '@mui/icons-material/BookmarkAdd';
 import StarIcon from '@mui/icons-material/Star';
 import StarBorderIcon from '@mui/icons-material/StarBorder';
+import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
 import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskLog } from '../api/client';
 import { makeDirtyDialogProps, useDirtyFormDialog } from '../utils/dirtyDialog';
 
@@ -212,6 +216,11 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [runAllConfirmOpen, setRunAllConfirmOpen] = useState(false);
   const [runningBatch, setRunningBatch] = useState(false);
   const [batchStatus, setBatchStatus] = useState<BatchRunStatus>({ pending: 0, running: 0 });
+  const [moreAnchorEl, setMoreAnchorEl] = useState<HTMLElement | null>(null);
+  const [batchUpdating, setBatchUpdating] = useState(false);
+  const [editTagsOpen, setEditTagsOpen] = useState(false);
+  const [editTagsAction, setEditTagsAction] = useState<'add_tag' | 'remove_tag'>('add_tag');
+  const [editTagsValue, setEditTagsValue] = useState('');
 
   const load = async () => {
     try {
@@ -441,6 +450,61 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     }
   };
 
+  const handleBatchEnableDisable = async (enable: boolean) => {
+    setMoreAnchorEl(null);
+    if (filteredTasks.length === 0) return;
+    setBatchUpdating(true);
+    try {
+      const res = await api.batchUpdateTasks({
+        task_ids: filteredTasks.map((t) => t.id),
+        action: enable ? 'enable' : 'disable',
+      });
+      await load();
+      setToast({
+        severity: 'success',
+        text: `${enable ? 'Enabled' : 'Disabled'} ${res.updated} task(s).`,
+      });
+    } catch (e: unknown) {
+      setToast({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBatchUpdating(false);
+    }
+  };
+
+  const handleOpenEditTags = () => {
+    setMoreAnchorEl(null);
+    setEditTagsAction('add_tag');
+    setEditTagsValue('');
+    setEditTagsOpen(true);
+  };
+
+  const handleConfirmEditTags = async () => {
+    const tag = editTagsValue.trim();
+    if (!tag || filteredTasks.length === 0) return;
+    setBatchUpdating(true);
+    try {
+      const res = await api.batchUpdateTasks({
+        task_ids: filteredTasks.map((t) => t.id),
+        action: editTagsAction,
+        tag,
+      });
+      await load();
+      setEditTagsOpen(false);
+      setEditTagsValue('');
+      setToast({
+        severity: 'success',
+        text:
+          editTagsAction === 'add_tag'
+            ? `Added tag "${tag}" to ${res.updated} task(s).`
+            : `Removed tag "${tag}" from ${res.updated} task(s).`,
+      });
+    } catch (e: unknown) {
+      setToast({ severity: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBatchUpdating(false);
+    }
+  };
+
   const handleConfirmSaveFilter = async () => {
     const name = saveFilterName.trim();
     if (!name) return;
@@ -622,7 +686,15 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center">
+      <Box
+        sx={{
+          display: 'flex',
+          flexDirection: { xs: 'column', sm: 'row' },
+          justifyContent: 'space-between',
+          alignItems: { xs: 'stretch', sm: 'center' },
+          gap: 1.5,
+        }}
+      >
         <Box>
           <Typography variant="h5" fontWeight={700}>
             Tasks
@@ -631,7 +703,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             Add a new url / js task
           </Typography>
         </Box>
-        <Stack direction="row" spacing={1.5} alignItems="center">
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
           <Button
             variant="outlined"
             color="secondary"
@@ -643,6 +715,29 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               ? `Run All (${batchStatus.pending + batchStatus.running} queued)`
               : `Run All (${filteredTasks.length})`}
           </Button>
+          <Button
+            variant="outlined"
+            endIcon={<ArrowDropDownIcon />}
+            onClick={(e) => setMoreAnchorEl(e.currentTarget)}
+            disabled={filteredTasks.length === 0 || batchUpdating}
+          >
+            More
+          </Button>
+          <Menu
+            anchorEl={moreAnchorEl}
+            open={Boolean(moreAnchorEl)}
+            onClose={() => setMoreAnchorEl(null)}
+          >
+            <MenuItem onClick={() => handleBatchEnableDisable(true)}>
+              Enable All ({filteredTasks.length})
+            </MenuItem>
+            <MenuItem onClick={() => handleBatchEnableDisable(false)}>
+              Disable All ({filteredTasks.length})
+            </MenuItem>
+            <MenuItem onClick={handleOpenEditTags}>
+              Edit Tags ({filteredTasks.length})
+            </MenuItem>
+          </Menu>
           <Button
             variant="outlined"
             startIcon={<RefreshIcon />}
@@ -1595,6 +1690,64 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             disabled={!saveFilterName.trim() || savingFilter}
           >
             {savingFilter ? 'Saving...' : 'Save'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={editTagsOpen}
+        onClose={() => !batchUpdating && setEditTagsOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Edit Tags ({filteredTasks.length} tasks)</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <ToggleButtonGroup
+              exclusive
+              fullWidth
+              size="small"
+              value={editTagsAction}
+              onChange={(_, val) => {
+                if (val) setEditTagsAction(val);
+              }}
+            >
+              <ToggleButton value="add_tag">Add Tag</ToggleButton>
+              <ToggleButton value="remove_tag">Remove Tag</ToggleButton>
+            </ToggleButtonGroup>
+            <Autocomplete
+              freeSolo
+              options={allTags}
+              inputValue={editTagsValue}
+              onInputChange={(_, val) => setEditTagsValue(val)}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  autoFocus
+                  size="small"
+                  label="Tag"
+                  placeholder="Enter or select tag"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && editTagsValue.trim() && !batchUpdating) {
+                      e.preventDefault();
+                      handleConfirmEditTags();
+                    }
+                  }}
+                />
+              )}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setEditTagsOpen(false)} disabled={batchUpdating}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={handleConfirmEditTags}
+            disabled={!editTagsValue.trim() || batchUpdating}
+          >
+            {batchUpdating ? 'Applying...' : 'Apply'}
           </Button>
         </DialogActions>
       </Dialog>
