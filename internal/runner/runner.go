@@ -412,7 +412,7 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 		return finalize("failed", statusCode, cookiesUsed, reason, snippet, debugLog)
 	}
 	if task.CacheCookie && cookieRes.IsCloudCookie && !cookieRes.FromCache && cookieRes.Payload != nil {
-		r.saveTaskCookieCache(task.ID, cookieRes.CookieSourceID, cookieRes.Payload)
+		r.saveTaskCookieCache(task.ID, cookieRes.CookieSourceID, cookieRes.Payload, cookieRes.Matched)
 	}
 	return finalize("success", statusCode, cookiesUsed, reason, snippet, debugLog)
 }
@@ -479,11 +479,51 @@ func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store
 	return payload, false, nil
 }
 
-func (r *Runner) saveTaskCookieCache(taskID int64, cookieSourceID int64, payload *cloudcookie.SlotDataPayload) {
+func buildScopedCookiePayload(src *cloudcookie.SlotDataPayload, cookies []cloudcookie.SerializedCookie) *cloudcookie.SlotDataPayload {
+	out := &cloudcookie.SlotDataPayload{
+		Cookies: make(map[string][]cloudcookie.SerializedCookie),
+	}
+	if src != nil {
+		out.SchemaVersion = src.SchemaVersion
+		out.Slot = src.Slot
+		out.InstanceName = src.InstanceName
+		out.UpdatedAt = src.UpdatedAt
+		out.Meta = src.Meta
+	}
+	type cookieKey struct {
+		normDomain string
+		name       string
+		domain     string
+		path       string
+	}
+	seen := make(map[cookieKey]struct{}, len(cookies))
+	count := 0
+	for _, c := range cookies {
+		norm := cloudcookie.NormalizeDomain(c.Domain)
+		k := cookieKey{
+			normDomain: norm,
+			name:       c.Name,
+			domain:     c.Domain,
+			path:       c.Path,
+		}
+		if _, exists := seen[k]; exists {
+			continue
+		}
+		seen[k] = struct{}{}
+		out.Cookies[norm] = append(out.Cookies[norm], c)
+		count++
+	}
+	out.CookieCount = count
+	out.DomainCount = len(out.Cookies)
+	return out
+}
+
+func (r *Runner) saveTaskCookieCache(taskID int64, cookieSourceID int64, payload *cloudcookie.SlotDataPayload, matched []cloudcookie.SerializedCookie) {
 	if taskID <= 0 || cookieSourceID <= 0 || payload == nil {
 		return
 	}
-	b, err := json.Marshal(payload)
+	scoped := buildScopedCookiePayload(payload, matched)
+	b, err := json.Marshal(scoped)
 	if err != nil {
 		return
 	}

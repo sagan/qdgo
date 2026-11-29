@@ -94,10 +94,21 @@ type cookieMatcher struct {
 	cookieSourceID int64
 	fromCache      bool
 	payload        *cloudcookie.SlotDataPayload
+
+	mu             sync.Mutex
+	matchedCookies []cloudcookie.SerializedCookie
 }
 
 func newCookieMatcher(r *Runner, task store.Task, profile store.Profile) *cookieMatcher {
 	return &cookieMatcher{runner: r, task: task, profile: profile}
+}
+
+func (cm *cookieMatcher) collectedCookies() []cloudcookie.SerializedCookie {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	out := make([]cloudcookie.SerializedCookie, len(cm.matchedCookies))
+	copy(out, cm.matchedCookies)
+	return out
 }
 
 func (cm *cookieMatcher) matchForURL(ctx context.Context, rawURL string) (string, int, error) {
@@ -172,6 +183,11 @@ func (cm *cookieMatcher) matchForURL(ctx context.Context, rawURL string) (string
 	matched, err := cloudcookie.MatchCookiesForURL(cm.payload, rawURL)
 	if err != nil {
 		return "", 0, err
+	}
+	if cm.isCloudCookie && !cm.fromCache && len(matched) > 0 {
+		cm.mu.Lock()
+		cm.matchedCookies = append(cm.matchedCookies, matched...)
+		cm.mu.Unlock()
 	}
 	return cloudcookie.FormatCookieHeader(matched), len(matched), nil
 }
@@ -694,7 +710,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 	ok, msg := evalJSReturnValue(val)
 	if ok {
 		if task.CacheCookie && cm.isCloudCookie && !cm.fromCache && cm.payload != nil {
-			r.saveTaskCookieCache(task.ID, cm.cookieSourceID, cm.payload)
+			r.saveTaskCookieCache(task.ID, cm.cookieSourceID, cm.payload, cm.collectedCookies())
 		}
 	} else if task.CacheCookie && cm.isCloudCookie && lastStatus > 0 && runCtx.Err() == nil {
 		_ = r.store.MarkTaskCookieCacheStale(task.ID)

@@ -10,6 +10,7 @@ import (
 
 	fhttp "github.com/bogdanfinn/fhttp"
 
+	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/store"
 )
 
@@ -577,5 +578,58 @@ func TestTaskEnvMergeURLOnceAndJSTemplate(t *testing.T) {
 	expectedJSURL := srv.URL + "/js-checkin"
 	if gotPath != "/js-checkin" || gotHeader != expectedJSURL || gotBody != "token=from-js-task&url="+expectedJSURL {
 		t.Fatalf("unexpected jsTask HTTP call: path=%q header=%q body=%q", gotPath, gotHeader, gotBody)
+	}
+}
+
+func TestBuildScopedCookiePayloadAndJSMultiFetch(t *testing.T) {
+	src := &cloudcookie.SlotDataPayload{
+		SchemaVersion: 1,
+		Slot:          2,
+		InstanceName:  "main",
+		UpdatedAt:     123456,
+		CookieCount:   4,
+		DomainCount:   3,
+		Cookies: map[string][]cloudcookie.SerializedCookie{
+			"a.example.com": {
+				{Name: "sid", Value: "a1", Domain: "a.example.com", Path: "/"},
+			},
+			"b.example.com": {
+				{Name: "tok", Value: "b1", Domain: "b.example.com", Path: "/api"},
+			},
+			"unrelated.com": {
+				{Name: "other1", Value: "x", Domain: "unrelated.com", Path: "/"},
+				{Name: "other2", Value: "y", Domain: "unrelated.com", Path: "/"},
+			},
+		},
+	}
+
+	// Simulate JS task calling fetch on a.example.com twice and b.example.com once
+	m1, err := cloudcookie.MatchCookiesForURL(src, "https://a.example.com/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := cloudcookie.MatchCookiesForURL(src, "https://a.example.com/2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m3, err := cloudcookie.MatchCookiesForURL(src, "https://b.example.com/api/me")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var combined []cloudcookie.SerializedCookie
+	combined = append(combined, m1...)
+	combined = append(combined, m2...)
+	combined = append(combined, m3...)
+
+	scoped := buildScopedCookiePayload(src, combined)
+	if scoped.CookieCount != 2 || scoped.DomainCount != 2 {
+		t.Fatalf("expected 2 cookies across 2 domains, got cookieCount=%d domainCount=%d", scoped.CookieCount, scoped.DomainCount)
+	}
+	if _, ok := scoped.Cookies["unrelated.com"]; ok {
+		t.Fatalf("expected unrelated.com cookies to be excluded from scoped cache")
+	}
+	if len(scoped.Cookies["a.example.com"]) != 1 || len(scoped.Cookies["b.example.com"]) != 1 {
+		t.Fatalf("expected deduplicated cookies for a.example.com and b.example.com, got %+v", scoped.Cookies)
 	}
 }
