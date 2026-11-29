@@ -17,6 +17,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
@@ -47,6 +48,8 @@ const emptyAssertion: AssertionForm = {
 export default function Assertions() {
   const [assertions, setAssertions] = useState<Assertion[]>([]);
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<AssertionForm>(emptyAssertion);
+  const [deleteTarget, setDeleteTarget] = useState<Assertion | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
 
   const load = async () => {
@@ -124,7 +127,13 @@ export default function Assertions() {
                 </TableCell>
               </TableRow>
             ) : (
-              assertions.map((a) => (
+              assertions.map((a) => {
+                const taskCount = a.task_count ?? 0;
+                const deleteDisabled = taskCount > 0;
+                const deleteTooltip = deleteDisabled
+                  ? `Cannot delete: ${taskCount} task(s) using this assertion`
+                  : "Delete assertion";
+                return (
                 <TableRow key={a.id}>
                   <TableCell>
                     <Typography fontWeight={600}>{a.name}</Typography>
@@ -133,6 +142,9 @@ export default function Assertions() {
                         {a.description}
                       </Typography>
                     )}
+                    <Typography variant="caption" display="block" color="text.secondary">
+                      Tasks: {taskCount}
+                    </Typography>
                   </TableCell>
                   <TableCell>
                     {a.status_codes ? (
@@ -166,18 +178,21 @@ export default function Assertions() {
                     >
                       <EditIcon />
                     </IconButton>
-                    <IconButton
-                      color="error"
-                      onClick={async () => {
-                        await api.deleteAssertion(a.id);
-                        await load();
-                      }}
-                    >
-                      <DeleteIcon />
-                    </IconButton>
+                    <Tooltip title={deleteTooltip}>
+                      <span>
+                        <IconButton
+                          color="error"
+                          disabled={deleteDisabled}
+                          onClick={() => setDeleteTarget(a)}
+                        >
+                          <DeleteIcon />
+                        </IconButton>
+                      </span>
+                    </Tooltip>
                   </TableCell>
                 </TableRow>
-              ))
+                );
+              })
             )}
           </TableBody>
         </Table>
@@ -235,6 +250,46 @@ export default function Assertions() {
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSave} disabled={!form.name.trim()}>
             Save
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={!!deleteTarget}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Delete Assertion</DialogTitle>
+        <DialogContent>
+          <Typography>
+            Are you sure you want to delete assertion &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button
+            color="error"
+            variant="contained"
+            disabled={deleting}
+            onClick={async () => {
+              if (!deleteTarget) return;
+              setDeleting(true);
+              try {
+                await api.deleteAssertion(deleteTarget.id);
+                setDeleteTarget(null);
+                await load();
+              } catch (e: unknown) {
+                setError(e instanceof Error ? e.message : String(e));
+                setDeleteTarget(null);
+              } finally {
+                setDeleting(false);
+              }
+            }}
+          >
+            {deleting ? "Deleting..." : "Delete"}
           </Button>
         </DialogActions>
       </Dialog>

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -162,12 +163,19 @@ func TestStoreCRUD(t *testing.T) {
 		t.Fatalf("ListEnvs: %+v err=%v", envs, err)
 	}
 
+	if err := st.DeleteEnv(env.ID); !errors.Is(err, ErrEnvInUse) {
+		t.Fatalf("expected ErrEnvInUse while profile references env, got %v", err)
+	}
+	p2.EnvID = nil
+	if err := st.UpdateProfile(&p2); err != nil {
+		t.Fatalf("UpdateProfile clearing EnvID: %v", err)
+	}
 	if err := st.DeleteEnv(env.ID); err != nil {
-		t.Fatalf("DeleteEnv: %v", err)
+		t.Fatalf("DeleteEnv after unlinking profile: %v", err)
 	}
 	gotP2After, err := st.GetProfile(p2.ID)
 	if err != nil || gotP2After.EnvID != nil {
-		t.Fatalf("expected Profile EnvID=nil after DeleteEnv, got %+v err=%v", gotP2After.EnvID, err)
+		t.Fatalf("expected Profile EnvID=nil, got %+v err=%v", gotP2After.EnvID, err)
 	}
 
 	// Debug mode & debug_log persistence
@@ -256,5 +264,159 @@ func TestSavedFiltersCRUD(t *testing.T) {
 	}
 	if err := st.DeleteSavedFilter(sf.ID); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound on second delete, got %v", err)
+	}
+}
+
+func TestDeleteProfileInUse(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	p2 := Profile{Name: "Second Profile"}
+	if err := st.CreateProfile(&p2); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+
+	task := Task{
+		Name:      "task-using-p2",
+		TaskType:  "url",
+		ProfileID: p2.ID,
+		URL:       "https://example.com",
+		CronExpr:  "0 8 * * *",
+		Enabled:   true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	gotP2, err := st.GetProfile(p2.ID)
+	if err != nil || gotP2.TaskCount != 1 {
+		t.Fatalf("expected TaskCount=1, got %+v err=%v", gotP2.TaskCount, err)
+	}
+
+	if err := st.DeleteProfile(p2.ID); !errors.Is(err, ErrProfileInUse) {
+		t.Fatalf("expected ErrProfileInUse, got %v", err)
+	}
+
+	// Profile and task must still exist
+	if _, err := st.GetProfile(p2.ID); err != nil {
+		t.Fatalf("expected profile to still exist, got %v", err)
+	}
+	if _, err := st.GetTask(task.ID); err != nil {
+		t.Fatalf("expected task to still exist, got %v", err)
+	}
+
+	// Delete the task, then deleting the profile should succeed
+	if err := st.DeleteTask(task.ID); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+	if err := st.DeleteProfile(p2.ID); err != nil {
+		t.Fatalf("expected DeleteProfile to succeed after task removal, got %v", err)
+	}
+}
+
+func TestDeleteCookieSourceAndEnvInUse(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	cs := CookieSource{Name: "CS In Use", Type: "cookie_store"}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatalf("CreateCookieSource: %v", err)
+	}
+	env := Env{Name: "Env In Use", Vars: map[string]string{"K": "V"}}
+	if err := st.CreateEnv(&env); err != nil {
+		t.Fatalf("CreateEnv: %v", err)
+	}
+
+	p := Profile{
+		Name:                  "Linked Profile",
+		DefaultCookieSourceID: &cs.ID,
+		EnvID:                 &env.ID,
+	}
+	if err := st.CreateProfile(&p); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+
+	gotCS, err := st.GetCookieSource(cs.ID)
+	if err != nil || gotCS.ProfileCount != 1 {
+		t.Fatalf("expected CookieSource ProfileCount=1, got %d err=%v", gotCS.ProfileCount, err)
+	}
+	gotEnv, err := st.GetEnv(env.ID)
+	if err != nil || gotEnv.ProfileCount != 1 {
+		t.Fatalf("expected Env ProfileCount=1, got %d err=%v", gotEnv.ProfileCount, err)
+	}
+
+	if err := st.DeleteCookieSource(cs.ID); !errors.Is(err, ErrCookieSourceInUse) {
+		t.Fatalf("expected ErrCookieSourceInUse, got %v", err)
+	}
+	if err := st.DeleteEnv(env.ID); !errors.Is(err, ErrEnvInUse) {
+		t.Fatalf("expected ErrEnvInUse, got %v", err)
+	}
+
+	// Unlink profile and verify deletion succeeds
+	p.DefaultCookieSourceID = nil
+	p.EnvID = nil
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatalf("UpdateProfile: %v", err)
+	}
+	if err := st.DeleteCookieSource(cs.ID); err != nil {
+		t.Fatalf("DeleteCookieSource after unlink: %v", err)
+	}
+	if err := st.DeleteEnv(env.ID); err != nil {
+		t.Fatalf("DeleteEnv after unlink: %v", err)
+	}
+}
+
+func TestDeleteAssertionInUse(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %+v err=%v", profiles, err)
+	}
+
+	a := Assertion{Name: "OK 200", StatusCodes: "200"}
+	if err := st.CreateAssertion(&a); err != nil {
+		t.Fatalf("CreateAssertion: %v", err)
+	}
+
+	task := Task{
+		Name:        "task-using-assertion",
+		TaskType:    "url",
+		ProfileID:   profiles[0].ID,
+		AssertionID: &a.ID,
+		URL:         "https://example.com",
+		CronExpr:    "0 8 * * *",
+		Enabled:     true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	gotA, err := st.GetAssertion(a.ID)
+	if err != nil || gotA.TaskCount != 1 {
+		t.Fatalf("expected Assertion TaskCount=1, got %d err=%v", gotA.TaskCount, err)
+	}
+
+	if err := st.DeleteAssertion(a.ID); !errors.Is(err, ErrAssertionInUse) {
+		t.Fatalf("expected ErrAssertionInUse, got %v", err)
+	}
+
+	// Unlink task and verify deletion succeeds
+	task.AssertionID = nil
+	if err := st.UpdateTask(&task); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	if err := st.DeleteAssertion(a.ID); err != nil {
+		t.Fatalf("DeleteAssertion after unlink: %v", err)
 	}
 }

@@ -20,7 +20,13 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-var ErrNotFound = errors.New("record not found")
+var (
+	ErrNotFound          = errors.New("record not found")
+	ErrProfileInUse      = errors.New("profile is in use by tasks")
+	ErrCookieSourceInUse = errors.New("cookie source is in use by profiles")
+	ErrEnvInUse          = errors.New("env is in use by profiles")
+	ErrAssertionInUse    = errors.New("assertion is in use by tasks")
+)
 
 type Store struct {
 	db *sql.DB
@@ -38,19 +44,21 @@ type Profile struct {
 	EnvID                 *int64            `json:"env_id"`
 	ProxyURL              string            `json:"proxy_url"`
 	CustomHeaders         map[string]string `json:"custom_headers"`
+	TaskCount             int               `json:"task_count"`
 	CreatedAt             time.Time         `json:"created_at"`
 	UpdatedAt             time.Time         `json:"updated_at"`
 }
 
 type CookieSource struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	Type      string    `json:"type"` // "cloudcookie" | "cookie_store" | "none"
-	ServerURL string    `json:"server_url"`
-	E2EKey    string    `json:"e2e_key"`
-	Slot      uint32    `json:"slot"` // 0 = auto-discover
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID           int64     `json:"id"`
+	Name         string    `json:"name"`
+	Type         string    `json:"type"` // "cloudcookie" | "cookie_store" | "none"
+	ServerURL    string    `json:"server_url"`
+	E2EKey       string    `json:"e2e_key"`
+	Slot         uint32    `json:"slot"` // 0 = auto-discover
+	ProfileCount int       `json:"profile_count"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type CookieStoreEntry struct {
@@ -69,12 +77,13 @@ type CookieStoreEntry struct {
 }
 
 type Env struct {
-	ID          int64             `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Vars        map[string]string `json:"vars"`
-	CreatedAt   time.Time         `json:"created_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
+	ID           int64             `json:"id"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description"`
+	Vars         map[string]string `json:"vars"`
+	ProfileCount int               `json:"profile_count"`
+	CreatedAt    time.Time         `json:"created_at"`
+	UpdatedAt    time.Time         `json:"updated_at"`
 }
 
 type Assertion struct {
@@ -85,6 +94,7 @@ type Assertion struct {
 	BodyRegex    string    `json:"body_regex"`
 	BodyNotRegex string    `json:"body_not_regex"`
 	HeaderRegex  string    `json:"header_regex"`
+	TaskCount    int       `json:"task_count"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -260,7 +270,9 @@ func (s *Store) migrate() error {
 func (s *Store) ListProfiles() ([]Profile, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, description, note, tls_profile, user_agent, accept_language,
-		       cookie_source_id, env_id, proxy_url, custom_headers_json, created_at, updated_at
+		       cookie_source_id, env_id, proxy_url, custom_headers_json,
+		       (SELECT COUNT(*) FROM tasks WHERE tasks.profile_id = profiles.id) AS task_count,
+		       created_at, updated_at
 		FROM profiles ORDER BY id ASC
 	`)
 	if err != nil {
@@ -282,7 +294,9 @@ func (s *Store) ListProfiles() ([]Profile, error) {
 func (s *Store) GetProfile(id int64) (Profile, error) {
 	row := s.db.QueryRow(`
 		SELECT id, name, description, note, tls_profile, user_agent, accept_language,
-		       cookie_source_id, env_id, proxy_url, custom_headers_json, created_at, updated_at
+		       cookie_source_id, env_id, proxy_url, custom_headers_json,
+		       (SELECT COUNT(*) FROM tasks WHERE tasks.profile_id = profiles.id) AS task_count,
+		       created_at, updated_at
 		FROM profiles WHERE id = ?
 	`, id)
 	p, err := scanProfile(row)
@@ -352,6 +366,13 @@ func (s *Store) DeleteProfile(id int64) error {
 	if total <= 1 {
 		return errors.New("cannot delete the last remaining profile")
 	}
+	var taskCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE profile_id = ?`, id).Scan(&taskCount); err != nil {
+		return err
+	}
+	if taskCount > 0 {
+		return fmt.Errorf("%w (%d task(s))", ErrProfileInUse, taskCount)
+	}
 	res, err := s.db.Exec(`DELETE FROM profiles WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -367,7 +388,9 @@ func (s *Store) DeleteProfile(id int64) error {
 
 func (s *Store) ListCookieSources() ([]CookieSource, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, type, server_url, e2e_key, slot, created_at, updated_at
+		SELECT id, name, type, server_url, e2e_key, slot,
+		       (SELECT COUNT(*) FROM profiles WHERE profiles.cookie_source_id = cookie_sources.id) AS profile_count,
+		       created_at, updated_at
 		FROM cookie_sources ORDER BY id ASC
 	`)
 	if err != nil {
@@ -378,7 +401,7 @@ func (s *Store) ListCookieSources() ([]CookieSource, error) {
 	var out []CookieSource
 	for rows.Next() {
 		var cs CookieSource
-		if err := rows.Scan(&cs.ID, &cs.Name, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.CreatedAt, &cs.UpdatedAt); err != nil {
+		if err := rows.Scan(&cs.ID, &cs.Name, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.ProfileCount, &cs.CreatedAt, &cs.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, cs)
@@ -389,9 +412,11 @@ func (s *Store) ListCookieSources() ([]CookieSource, error) {
 func (s *Store) GetCookieSource(id int64) (CookieSource, error) {
 	var cs CookieSource
 	err := s.db.QueryRow(`
-		SELECT id, name, type, server_url, e2e_key, slot, created_at, updated_at
+		SELECT id, name, type, server_url, e2e_key, slot,
+		       (SELECT COUNT(*) FROM profiles WHERE profiles.cookie_source_id = cookie_sources.id) AS profile_count,
+		       created_at, updated_at
 		FROM cookie_sources WHERE id = ?
-	`, id).Scan(&cs.ID, &cs.Name, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.CreatedAt, &cs.UpdatedAt)
+	`, id).Scan(&cs.ID, &cs.Name, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.ProfileCount, &cs.CreatedAt, &cs.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return cs, ErrNotFound
 	}
@@ -442,6 +467,13 @@ func (s *Store) UpdateCookieSource(cs *CookieSource) error {
 }
 
 func (s *Store) DeleteCookieSource(id int64) error {
+	var profileCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM profiles WHERE cookie_source_id = ?`, id).Scan(&profileCount); err != nil {
+		return err
+	}
+	if profileCount > 0 {
+		return fmt.Errorf("%w (%d profile(s))", ErrCookieSourceInUse, profileCount)
+	}
 	res, err := s.db.Exec(`DELETE FROM cookie_sources WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -548,7 +580,9 @@ func (s *Store) DeleteCookieStoreEntry(cookieSourceID, entryID int64) error {
 
 func (s *Store) ListEnvs() ([]Env, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, description, vars_json, created_at, updated_at
+		SELECT id, name, description, vars_json,
+		       (SELECT COUNT(*) FROM profiles WHERE profiles.env_id = envs.id) AS profile_count,
+		       created_at, updated_at
 		FROM envs ORDER BY id ASC
 	`)
 	if err != nil {
@@ -569,7 +603,9 @@ func (s *Store) ListEnvs() ([]Env, error) {
 
 func (s *Store) GetEnv(id int64) (Env, error) {
 	row := s.db.QueryRow(`
-		SELECT id, name, description, vars_json, created_at, updated_at
+		SELECT id, name, description, vars_json,
+		       (SELECT COUNT(*) FROM profiles WHERE profiles.env_id = envs.id) AS profile_count,
+		       created_at, updated_at
 		FROM envs WHERE id = ?
 	`, id)
 	e, err := scanEnv(row)
@@ -622,6 +658,13 @@ func (s *Store) UpdateEnv(e *Env) error {
 }
 
 func (s *Store) DeleteEnv(id int64) error {
+	var profileCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM profiles WHERE env_id = ?`, id).Scan(&profileCount); err != nil {
+		return err
+	}
+	if profileCount > 0 {
+		return fmt.Errorf("%w (%d profile(s))", ErrEnvInUse, profileCount)
+	}
 	res, err := s.db.Exec(`DELETE FROM envs WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -636,7 +679,9 @@ func (s *Store) DeleteEnv(id int64) error {
 
 func (s *Store) ListAssertions() ([]Assertion, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, description, status_codes, body_regex, body_not_regex, header_regex, created_at, updated_at
+		SELECT id, name, description, status_codes, body_regex, body_not_regex, header_regex,
+		       (SELECT COUNT(*) FROM tasks WHERE tasks.assertion_id = assertions.id) AS task_count,
+		       created_at, updated_at
 		FROM assertions ORDER BY id ASC
 	`)
 	if err != nil {
@@ -647,7 +692,7 @@ func (s *Store) ListAssertions() ([]Assertion, error) {
 	var out []Assertion
 	for rows.Next() {
 		var a Assertion
-		if err := rows.Scan(&a.ID, &a.Name, &a.Description, &a.StatusCodes, &a.BodyRegex, &a.BodyNotRegex, &a.HeaderRegex, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Description, &a.StatusCodes, &a.BodyRegex, &a.BodyNotRegex, &a.HeaderRegex, &a.TaskCount, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -658,9 +703,11 @@ func (s *Store) ListAssertions() ([]Assertion, error) {
 func (s *Store) GetAssertion(id int64) (Assertion, error) {
 	var a Assertion
 	err := s.db.QueryRow(`
-		SELECT id, name, description, status_codes, body_regex, body_not_regex, header_regex, created_at, updated_at
+		SELECT id, name, description, status_codes, body_regex, body_not_regex, header_regex,
+		       (SELECT COUNT(*) FROM tasks WHERE tasks.assertion_id = assertions.id) AS task_count,
+		       created_at, updated_at
 		FROM assertions WHERE id = ?
-	`, id).Scan(&a.ID, &a.Name, &a.Description, &a.StatusCodes, &a.BodyRegex, &a.BodyNotRegex, &a.HeaderRegex, &a.CreatedAt, &a.UpdatedAt)
+	`, id).Scan(&a.ID, &a.Name, &a.Description, &a.StatusCodes, &a.BodyRegex, &a.BodyNotRegex, &a.HeaderRegex, &a.TaskCount, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -727,6 +774,13 @@ func (s *Store) UpdateAssertion(a *Assertion) error {
 }
 
 func (s *Store) DeleteAssertion(id int64) error {
+	var taskCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assertion_id = ?`, id).Scan(&taskCount); err != nil {
+		return err
+	}
+	if taskCount > 0 {
+		return fmt.Errorf("%w (%d task(s))", ErrAssertionInUse, taskCount)
+	}
 	res, err := s.db.Exec(`DELETE FROM assertions WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -1206,7 +1260,7 @@ func scanProfile(row scanner) (Profile, error) {
 	var headersJSON string
 	err := row.Scan(
 		&p.ID, &p.Name, &p.Description, &p.Note, &p.TLSProfile, &p.UserAgent, &p.AcceptLanguage,
-		&defaultCS, &envID, &p.ProxyURL, &headersJSON, &p.CreatedAt, &p.UpdatedAt,
+		&defaultCS, &envID, &p.ProxyURL, &headersJSON, &p.TaskCount, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return p, err
@@ -1226,7 +1280,7 @@ func scanProfile(row scanner) (Profile, error) {
 func scanEnv(row scanner) (Env, error) {
 	var e Env
 	var varsJSON string
-	err := row.Scan(&e.ID, &e.Name, &e.Description, &varsJSON, &e.CreatedAt, &e.UpdatedAt)
+	err := row.Scan(&e.ID, &e.Name, &e.Description, &varsJSON, &e.ProfileCount, &e.CreatedAt, &e.UpdatedAt)
 	if err != nil {
 		return e, err
 	}

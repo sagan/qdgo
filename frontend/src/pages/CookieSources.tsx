@@ -24,6 +24,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
@@ -54,6 +55,8 @@ const emptyCS: CSForm = {
 export default function CookieSources() {
   const [sources, setSources] = useState<CookieSource[]>([]);
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<CSForm>(emptyCS);
+  const [deleteTarget, setDeleteTarget] = useState<CookieSource | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const [testResult, setTestResult] = useState<{
     name: string;
@@ -220,10 +223,19 @@ export default function CookieSources() {
                 </TableCell>
               </TableRow>
             ) : (
-              sources.map((cs) => (
+              sources.map((cs) => {
+                const profileCount = cs.profile_count ?? 0;
+                const deleteDisabled = profileCount > 0;
+                const deleteTooltip = deleteDisabled
+                  ? `Cannot delete: ${profileCount} profile(s) using this cookie source`
+                  : 'Delete cookie source';
+                return (
                 <TableRow key={cs.id}>
                   <TableCell>
                     <Typography fontWeight={600}>{cs.name}</Typography>
+                    <Typography variant="caption" display="block" color="text.secondary">
+                      Profiles: {profileCount}
+                    </Typography>
                   </TableCell>
                   <TableCell>
                     <Chip
@@ -274,18 +286,21 @@ export default function CookieSources() {
                     >
                       <EditIcon />
                     </IconButton>
-                    <IconButton
-                      color="error"
-                      onClick={async () => {
-                        await api.deleteCookieSource(cs.id);
-                        await load();
-                      }}
-                    >
-                      <DeleteIcon />
-                    </IconButton>
+                    <Tooltip title={deleteTooltip}>
+                      <span>
+                        <IconButton
+                          color="error"
+                          disabled={deleteDisabled}
+                          onClick={() => setDeleteTarget(cs)}
+                        >
+                          <DeleteIcon />
+                        </IconButton>
+                      </span>
+                    </Tooltip>
                   </TableCell>
                 </TableRow>
-              ))
+                );
+              })
             )}
           </TableBody>
         </Table>
@@ -481,6 +496,46 @@ export default function CookieSources() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setStoreSource(null)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={!!deleteTarget}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Delete Cookie Source</DialogTitle>
+        <DialogContent>
+          <Typography>
+            Are you sure you want to delete cookie source &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button
+            color="error"
+            variant="contained"
+            disabled={deleting}
+            onClick={async () => {
+              if (!deleteTarget) return;
+              setDeleting(true);
+              try {
+                await api.deleteCookieSource(deleteTarget.id);
+                setDeleteTarget(null);
+                await load();
+              } catch (e: unknown) {
+                setError(e instanceof Error ? e.message : String(e));
+                setDeleteTarget(null);
+              } finally {
+                setDeleting(false);
+              }
+            }}
+          >
+            {deleting ? 'Deleting...' : 'Delete'}
+          </Button>
         </DialogActions>
       </Dialog>
     </Stack>

@@ -171,7 +171,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool("delete_profile",
-		mcp.WithDescription("Delete an Profile and its tasks"),
+		mcp.WithDescription("Delete a profile (fails if any tasks are using it or it is the last remaining profile)"),
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Profile ID")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := int64(req.GetInt("id", 0))

@@ -356,6 +356,10 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "profile not found")
 			return
 		}
+		if errors.Is(err, store.ErrProfileInUse) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -424,6 +428,10 @@ func (s *Server) handleDeleteCookieSource(w http.ResponseWriter, r *http.Request
 	if err := s.store.DeleteCookieSource(id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "cookie source not found")
+			return
+		}
+		if errors.Is(err, store.ErrCookieSourceInUse) {
+			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -709,6 +717,10 @@ func (s *Server) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "env not found")
 			return
 		}
+		if errors.Is(err, store.ErrEnvInUse) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -774,6 +786,10 @@ func (s *Server) handleDeleteAssertion(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteAssertion(id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "assertion not found")
+			return
+		}
+		if errors.Is(err, store.ErrAssertionInUse) {
+			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())

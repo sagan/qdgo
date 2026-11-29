@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -216,5 +217,117 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 with valid current_admin_token, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Deleting a profile in use by a task must be rejected with 409 Conflict
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/profiles/%d", prof.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when deleting profile in use, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Delete the task, then deleting the profile should succeed with 200 OK
+	if err := st.DeleteTask(task.ID); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/profiles/%d", prof.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when deleting unused profile, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Deleting cookie source or env referenced by a profile must return 409 Conflict
+	cs := &store.CookieSource{Name: "cs-in-use", Type: "cookie_store"}
+	if err := st.CreateCookieSource(cs); err != nil {
+		t.Fatalf("CreateCookieSource: %v", err)
+	}
+	env := &store.Env{Name: "env-in-use", Vars: map[string]string{"A": "1"}}
+	if err := st.CreateEnv(env); err != nil {
+		t.Fatalf("CreateEnv: %v", err)
+	}
+	prof2 := &store.Profile{Name: "p-ref", DefaultCookieSourceID: &cs.ID, EnvID: &env.ID}
+	if err := st.CreateProfile(prof2); err != nil {
+		t.Fatalf("CreateProfile prof2: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/cookies/%d", cs.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when deleting cookie source in use, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/envs/%d", env.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when deleting env in use, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Unlink prof2, then deleting cookie source and env should succeed
+	prof2.DefaultCookieSourceID = nil
+	prof2.EnvID = nil
+	if err := st.UpdateProfile(prof2); err != nil {
+		t.Fatalf("UpdateProfile prof2: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/cookies/%d", cs.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when deleting unused cookie source, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/envs/%d", env.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when deleting unused env, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Deleting assertion referenced by a task must return 409 Conflict
+	as := &store.Assertion{Name: "as-in-use", StatusCodes: "200"}
+	if err := st.CreateAssertion(as); err != nil {
+		t.Fatalf("CreateAssertion: %v", err)
+	}
+	task2 := &store.Task{
+		Name:        "t-as",
+		TaskType:    "url",
+		ProfileID:   prof2.ID,
+		AssertionID: &as.ID,
+		URL:         "https://example.com",
+		CronExpr:    "0 8 * * *",
+		Enabled:     true,
+	}
+	if err := st.CreateTask(task2); err != nil {
+		t.Fatalf("CreateTask task2: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/assertions/%d", as.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when deleting assertion in use, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	task2.AssertionID = nil
+	if err := st.UpdateTask(task2); err != nil {
+		t.Fatalf("UpdateTask task2: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/assertions/%d", as.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when deleting unused assertion, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }

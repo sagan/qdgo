@@ -19,6 +19,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
@@ -51,6 +52,8 @@ export default function Envs() {
   const [envs, setEnvs] = useState<Env[]>([]);
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<EnvForm>(emptyEnv);
   const [showValues, setShowValues] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Env | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
 
   const load = async () => {
@@ -130,12 +133,18 @@ export default function Envs() {
     }
   };
 
-  const handleDelete = async (id: number) => {
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
     try {
-      await api.deleteEnv(id);
+      await api.deleteEnv(deleteTarget.id);
+      setDeleteTarget(null);
       await load();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -179,6 +188,11 @@ export default function Envs() {
             ) : (
               envs.map((env) => {
                 const keys = Object.keys(env.vars || {}).sort();
+                const profileCount = env.profile_count ?? 0;
+                const deleteDisabled = profileCount > 0;
+                const deleteTooltip = deleteDisabled
+                  ? `Cannot delete: ${profileCount} profile(s) using this env`
+                  : 'Delete Env';
                 return (
                   <TableRow key={env.id}>
                     <TableCell>
@@ -188,6 +202,9 @@ export default function Envs() {
                           {env.description}
                         </Typography>
                       )}
+                      <Typography variant="caption" display="block" color="text.secondary">
+                        Profiles: {profileCount}
+                      </Typography>
                     </TableCell>
                     <TableCell>
                       <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
@@ -214,9 +231,17 @@ export default function Envs() {
                       <IconButton onClick={() => openEdit(env)} title="Edit Env & Variables">
                         <EditIcon />
                       </IconButton>
-                      <IconButton color="error" onClick={() => handleDelete(env.id)} title="Delete Env">
-                        <DeleteIcon />
-                      </IconButton>
+                      <Tooltip title={deleteTooltip}>
+                        <span>
+                          <IconButton
+                            color="error"
+                            disabled={deleteDisabled}
+                            onClick={() => setDeleteTarget(env)}
+                          >
+                            <DeleteIcon />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
                     </TableCell>
                   </TableRow>
                 );
@@ -311,6 +336,33 @@ export default function Envs() {
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSave} disabled={!form.name.trim()}>
             Save
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={!!deleteTarget}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Delete Env</DialogTitle>
+        <DialogContent>
+          <Typography>
+            Are you sure you want to delete env &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={confirmDelete}
+            disabled={deleting}
+          >
+            {deleting ? 'Deleting...' : 'Delete'}
           </Button>
         </DialogActions>
       </Dialog>

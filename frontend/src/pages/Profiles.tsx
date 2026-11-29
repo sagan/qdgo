@@ -21,6 +21,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
@@ -60,6 +61,8 @@ export default function Profiles() {
   const [envs, setEnvs] = useState<Env[]>([]);
   const [tlsProfiles, setTlsProfiles] = useState<TLSProfileInfo[]>([]);
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<ProfileForm>(emptyProfile);
+  const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
 
   const load = async () => {
@@ -109,12 +112,18 @@ export default function Profiles() {
     }
   };
 
-  const handleDelete = async (id: number) => {
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
     try {
-      await api.deleteProfile(id);
+      await api.deleteProfile(deleteTarget.id);
+      setDeleteTarget(null);
       await load();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -152,7 +161,16 @@ export default function Profiles() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {profiles.map((p) => (
+            {profiles.map((p) => {
+              const taskCount = p.task_count ?? 0;
+              const deleteDisabled = profiles.length <= 1 || taskCount > 0;
+              const deleteTooltip =
+                profiles.length <= 1
+                  ? "Cannot delete the last remaining profile"
+                  : taskCount > 0
+                    ? `Cannot delete: ${taskCount} task(s) using this profile`
+                    : "Delete profile";
+              return (
               <TableRow key={p.id}>
                 <TableCell>
                   <Typography fontWeight={600}>{p.name}</Typography>
@@ -166,6 +184,9 @@ export default function Profiles() {
                       Note: {p.note}
                     </Typography>
                   )}
+                  <Typography variant="caption" display="block" color="text.secondary">
+                    Tasks: {taskCount}
+                  </Typography>
                 </TableCell>
                 <TableCell>
                   <Chip size="small" label={p.tls_profile} color="primary" variant="outlined" />
@@ -204,12 +225,21 @@ export default function Profiles() {
                   >
                     <EditIcon />
                   </IconButton>
-                  <IconButton color="error" disabled={profiles.length <= 1} onClick={() => handleDelete(p.id)}>
-                    <DeleteIcon />
-                  </IconButton>
+                  <Tooltip title={deleteTooltip}>
+                    <span>
+                      <IconButton
+                        color="error"
+                        disabled={deleteDisabled}
+                        onClick={() => setDeleteTarget(p)}
+                      >
+                        <DeleteIcon />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
                 </TableCell>
               </TableRow>
-            ))}
+              );
+            })}
           </TableBody>
         </Table>
       </Card>
@@ -318,6 +348,33 @@ export default function Profiles() {
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSave} disabled={!form.name.trim()}>
             Save
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={!!deleteTarget}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Delete Profile</DialogTitle>
+        <DialogContent>
+          <Typography>
+            Are you sure you want to delete profile &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={confirmDelete}
+            disabled={deleting}
+          >
+            {deleting ? "Deleting..." : "Delete"}
           </Button>
         </DialogActions>
       </Dialog>

@@ -17,6 +17,7 @@ export interface Profile {
   env_id: number | null;
   proxy_url: string;
   custom_headers: Record<string, string>;
+  task_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -28,6 +29,7 @@ export interface CookieSource {
   server_url: string;
   e2e_key: string;
   slot: number;
+  profile_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -61,6 +63,7 @@ export interface Env {
   name: string;
   description: string;
   vars: Record<string, string>;
+  profile_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -73,6 +76,7 @@ export interface Assertion {
   body_regex: string;
   body_not_regex: string;
   header_regex: string;
+  task_count?: number;
   created_at: string;
   updated_at: string;
 }
