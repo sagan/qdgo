@@ -57,6 +57,34 @@ import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskCachedC
 import { makeDirtyDialogProps, useDirtyFormDialog } from '../utils/dirtyDialog';
 import { pageCache, useNavigationCache } from '../utils/pageCache';
 
+function toPlainCookieArray(
+  cookiesByDomain: NonNullable<TaskCachedCookie['payload']>['cookies'] | undefined
+): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const list of Object.values(cookiesByDomain || {})) {
+    if (!Array.isArray(list)) continue;
+    for (const c of list) {
+      const item: Record<string, unknown> = {
+        domain: c.domain,
+      };
+      if (!c.session && c.expirationDate != null) {
+        item.expirationDate = c.expirationDate;
+      }
+      item.hostOnly = Boolean(c.hostOnly);
+      item.httpOnly = Boolean(c.httpOnly);
+      item.name = c.name;
+      item.path = c.path || '/';
+      item.sameSite = c.sameSite ? c.sameSite : null;
+      item.secure = Boolean(c.secure);
+      item.session = Boolean(c.session);
+      item.storeId = c.storeId ?? null;
+      item.value = c.value;
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 interface TaskForm {
   id?: number;
   task_type: 'url' | 'js';
@@ -250,6 +278,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     error: string;
     data: TaskCachedCookie | null;
   } | null>(null);
+  const [cachedCookieFormat, setCachedCookieFormat] = useState<'raw' | 'plain'>('raw');
   const [savedFilters, setSavedFilters] = useState<SavedFilter[]>(() => initialCached?.savedFilters ?? []);
   const [saveFilterOpen, setSaveFilterOpen] = useState(false);
   const [saveFilterName, setSaveFilterName] = useState('');
@@ -1864,40 +1893,57 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
               0
             );
-            const formattedJson = d.payload
-              ? JSON.stringify(d.payload, null, 2)
-              : d.raw_json || '';
+            const formattedJson = !d.payload
+              ? d.raw_json || ''
+              : cachedCookieFormat === 'plain'
+                ? JSON.stringify(toPlainCookieArray(cookiesByDomain), null, 4)
+                : JSON.stringify(d.payload, null, 2);
             return (
               <Stack spacing={1.5} sx={{ mt: 1 }}>
-                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
-                  <Chip
-                    size="small"
-                    label={d.cache_cookie ? 'Cache Cookie: Enabled' : 'Cache Cookie: Disabled'}
-                    color={d.cache_cookie ? 'primary' : 'default'}
-                    variant="outlined"
-                  />
-                  {d.has_cached_cookie ? (
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center" justifyContent="space-between">
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
                     <Chip
                       size="small"
-                      label={d.stale ? 'Stale' : 'Fresh'}
-                      color={d.stale ? 'warning' : 'success'}
-                    />
-                  ) : (
-                    <Chip size="small" label="No Cached Data" variant="outlined" />
-                  )}
-                  {d.cached_cookie_source_id > 0 && (
-                    <Chip
-                      size="small"
-                      label={`Cookie Source #${d.cached_cookie_source_id}`}
+                      label={d.cache_cookie ? 'Cache Cookie: Enabled' : 'Cache Cookie: Disabled'}
+                      color={d.cache_cookie ? 'primary' : 'default'}
                       variant="outlined"
                     />
-                  )}
-                  {d.has_cached_cookie && (
-                    <Chip
+                    {d.has_cached_cookie ? (
+                      <Chip
+                        size="small"
+                        label={d.stale ? 'Stale' : 'Fresh'}
+                        color={d.stale ? 'warning' : 'success'}
+                      />
+                    ) : (
+                      <Chip size="small" label="No Cached Data" variant="outlined" />
+                    )}
+                    {d.cached_cookie_source_id > 0 && (
+                      <Chip
+                        size="small"
+                        label={`Cookie Source #${d.cached_cookie_source_id}`}
+                        variant="outlined"
+                      />
+                    )}
+                    {d.has_cached_cookie && (
+                      <Chip
+                        size="small"
+                        label={`${cookieCount} cookie(s) / ${domainCount} domain(s)`}
+                        variant="outlined"
+                      />
+                    )}
+                  </Stack>
+                  {d.has_cached_cookie && d.payload && (
+                    <ToggleButtonGroup
                       size="small"
-                      label={`${cookieCount} cookie(s) / ${domainCount} domain(s)`}
-                      variant="outlined"
-                    />
+                      exclusive
+                      value={cachedCookieFormat}
+                      onChange={(_, val) => {
+                        if (val) setCachedCookieFormat(val);
+                      }}
+                    >
+                      <ToggleButton value="raw">Raw</ToggleButton>
+                      <ToggleButton value="plain">Plain JSON</ToggleButton>
+                    </ToggleButtonGroup>
                   )}
                 </Stack>
                 {d.stale && d.has_cached_cookie && (
@@ -1943,7 +1989,11 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 onClick={() => {
                   const d = cachedCookieDialog.data;
                   if (!d) return;
-                  const text = d.payload ? JSON.stringify(d.payload, null, 2) : d.raw_json;
+                  const text = !d.payload
+                    ? d.raw_json
+                    : cachedCookieFormat === 'plain'
+                      ? JSON.stringify(toPlainCookieArray(d.payload.cookies), null, 4)
+                      : JSON.stringify(d.payload, null, 2);
                   navigator.clipboard?.writeText(text);
                 }}
               >

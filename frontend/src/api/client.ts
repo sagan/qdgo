@@ -163,9 +163,11 @@ export interface TaskCachedCookie {
       path: string;
       secure?: boolean;
       httpOnly?: boolean;
+      sameSite?: string | null;
       hostOnly?: boolean;
       session?: boolean;
       expirationDate?: number;
+      storeId?: string | null;
     }>>;
     [key: string]: unknown;
   } | null;
