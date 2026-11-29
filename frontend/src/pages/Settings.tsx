@@ -29,6 +29,7 @@ export default function SettingsPage() {
     telegram_bot_token: "",
     telegram_chat_id: "",
     telegram_notify_mode: "on_failure",
+    browser_cdp_url: "",
   });
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [generatedAdmin, setGeneratedAdmin] = useState("");
@@ -189,6 +190,32 @@ export default function SettingsPage() {
               </Button>
               <Button variant="outlined" startIcon={<SendIcon />} onClick={handleTest}>
                 Send Test Message
+              </Button>
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2}>
+            <Typography variant="h6" fontWeight={600}>
+              Real Browser Mode (CDP)
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Optional: connect to your own headless Chrome/Chromium instance via Chrome DevTools Protocol (CDP) for tasks with Real Browser enabled.
+            </Typography>
+            <TextField
+              label="Browser CDP URL"
+              placeholder="http://127.0.0.1:9222"
+              helperText="HTTP or WebSocket CDP endpoint (e.g. http://127.0.0.1:9222)"
+              value={cfg.browser_cdp_url}
+              onChange={(e) => setCfg({ ...cfg, browser_cdp_url: e.target.value })}
+              fullWidth
+            />
+            <Box display="flex" gap={2}>
+              <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
+                Save Settings
               </Button>
             </Box>
           </Stack>

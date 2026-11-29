@@ -254,89 +254,114 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 	cookieHeader := cookieRes.Header
 	cookiesUsed := cookieRes.Count
 
-	// 2. Build tls-client
-	preset := lookupTLSPreset(resolvedProfile.TLSProfile)
-	timeout := resolvedTask.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 30
-	}
-	options := []tls_client.HttpClientOption{
-		tls_client.WithTimeoutSeconds(timeout),
-		tls_client.WithClientProfile(preset.Profile),
-	}
-	if !resolvedTask.FollowRedirects {
-		options = append(options, tls_client.WithNotFollowRedirects())
-	}
-	if strings.TrimSpace(resolvedProfile.ProxyURL) != "" {
-		options = append(options, tls_client.WithProxyUrl(strings.TrimSpace(resolvedProfile.ProxyURL)))
-	}
+	var (
+		statusCode  int
+		headersText string
+		respText    string
+		snippet     string
+		debugLog    string
+	)
 
-	client, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), options...)
-	if err != nil {
-		return finalize("failed", 0, cookiesUsed, fmt.Sprintf("tls client init error: %v", err), "", "")
-	}
+	if resolvedTask.RealBrowser {
+		cfg, cfgErr := r.store.GetSettings()
+		if cfgErr != nil {
+			return finalize("failed", 0, cookiesUsed, fmt.Sprintf("load settings: %v", cfgErr), "", "")
+		}
+		cdpURL := strings.TrimSpace(cfg.BrowserCDPURL)
+		if cdpURL == "" {
+			return finalize("failed", 0, cookiesUsed, "real browser mode requires browser_cdp_url to be configured in Settings", "", "")
+		}
+		statusCode, headersText, respText, debugLog, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, debugEnabled)
+		snippet = truncateSnippet(respText, 1000)
+		if err != nil {
+			return finalize("failed", statusCode, cookiesUsed, err.Error(), snippet, debugLog)
+		}
+	} else {
+		// 2. Build tls-client
+		preset := lookupTLSPreset(resolvedProfile.TLSProfile)
+		timeout := resolvedTask.TimeoutSeconds
+		if timeout <= 0 {
+			timeout = 30
+		}
+		options := []tls_client.HttpClientOption{
+			tls_client.WithTimeoutSeconds(timeout),
+			tls_client.WithClientProfile(preset.Profile),
+		}
+		if !resolvedTask.FollowRedirects {
+			options = append(options, tls_client.WithNotFollowRedirects())
+		}
+		if strings.TrimSpace(resolvedProfile.ProxyURL) != "" {
+			options = append(options, tls_client.WithProxyUrl(strings.TrimSpace(resolvedProfile.ProxyURL)))
+		}
 
-	// 3. Construct request with Windows 11 x86_64 en-US Chrome headers
-	method := strings.ToUpper(strings.TrimSpace(resolvedTask.Method))
-	if method == "" {
-		method = http.MethodGet
-	}
-	var bodyReader io.Reader
-	if resolvedTask.Body != "" && method != http.MethodGet && method != http.MethodHead {
-		bodyReader = strings.NewReader(resolvedTask.Body)
-	}
-	req, err := http.NewRequest(method, resolvedTask.URL, bodyReader)
-	if err != nil {
-		return finalize("failed", 0, cookiesUsed, fmt.Sprintf("build request error: %v", err), "", "")
-	}
+		client, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), options...)
+		if err != nil {
+			return finalize("failed", 0, cookiesUsed, fmt.Sprintf("tls client init error: %v", err), "", "")
+		}
 
-	applyBrowserHeaders(req, preset, resolvedProfile, resolvedTask, cookieHeader)
+		// 3. Construct request with Windows 11 x86_64 en-US Chrome headers
+		method := strings.ToUpper(strings.TrimSpace(resolvedTask.Method))
+		if method == "" {
+			method = http.MethodGet
+		}
+		var bodyReader io.Reader
+		if resolvedTask.Body != "" && method != http.MethodGet && method != http.MethodHead {
+			bodyReader = strings.NewReader(resolvedTask.Body)
+		}
+		req, err := http.NewRequest(method, resolvedTask.URL, bodyReader)
+		if err != nil {
+			return finalize("failed", 0, cookiesUsed, fmt.Sprintf("build request error: %v", err), "", "")
+		}
 
-	var reqHeaderSnap http.Header
-	if debugEnabled {
-		reqHeaderSnap = req.Header.Clone()
-	}
+		applyBrowserHeaders(req, preset, resolvedProfile, resolvedTask, cookieHeader)
 
-	// 4. Execute request
-	resp, err := client.Do(req)
-	if err != nil {
-		var dbg string
+		var reqHeaderSnap http.Header
+		if debugEnabled {
+			reqHeaderSnap = req.Header.Clone()
+		}
+
+		// 4. Execute request
+		resp, err := client.Do(req)
+		if err != nil {
+			var dbg string
+			if debugEnabled {
+				reqCopy := *req
+				reqCopy.Header = reqHeaderSnap
+				dbg = formatDebugHTTPExchange(preset.Info.ID, &reqCopy, 0, fmt.Sprintf("error: %v", err), nil, nil, false)
+			}
+			return finalize("failed", 0, cookiesUsed, fmt.Sprintf("http request error: %v", err), "", dbg)
+		}
+		defer resp.Body.Close()
+
+		readLimit := int64(512 * 1024)
+		if debugEnabled {
+			readLimit = maxDebugBodyBytes + 1
+		}
+		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, readLimit))
+		if err != nil {
+			var dbg string
+			if debugEnabled {
+				reqCopy := *req
+				reqCopy.Header = reqHeaderSnap
+				dbg = formatDebugHTTPExchange(preset.Info.ID, &reqCopy, resp.StatusCode, resp.Status, resp.Header, nil, false)
+			}
+			return finalize("failed", resp.StatusCode, cookiesUsed, fmt.Sprintf("read response error: %v", err), "", dbg)
+		}
+		bodyTruncated := false
+		if debugEnabled && len(respBytes) > maxDebugBodyBytes {
+			bodyTruncated = true
+			respBytes = truncateUTF8Bytes(respBytes, maxDebugBodyBytes)
+		}
+		statusCode = resp.StatusCode
+		headersText = formatHeaders(resp.Header)
+		respText = string(respBytes)
+		snippet = truncateSnippet(respText, 1000)
+
 		if debugEnabled {
 			reqCopy := *req
 			reqCopy.Header = reqHeaderSnap
-			dbg = formatDebugHTTPExchange(preset.Info.ID, &reqCopy, 0, fmt.Sprintf("error: %v", err), nil, nil, false)
+			debugLog = formatDebugHTTPExchange(preset.Info.ID, &reqCopy, resp.StatusCode, resp.Status, resp.Header, respBytes, bodyTruncated)
 		}
-		return finalize("failed", 0, cookiesUsed, fmt.Sprintf("http request error: %v", err), "", dbg)
-	}
-	defer resp.Body.Close()
-
-	readLimit := int64(512 * 1024)
-	if debugEnabled {
-		readLimit = maxDebugBodyBytes + 1
-	}
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, readLimit))
-	if err != nil {
-		var dbg string
-		if debugEnabled {
-			reqCopy := *req
-			reqCopy.Header = reqHeaderSnap
-			dbg = formatDebugHTTPExchange(preset.Info.ID, &reqCopy, resp.StatusCode, resp.Status, resp.Header, nil, false)
-		}
-		return finalize("failed", resp.StatusCode, cookiesUsed, fmt.Sprintf("read response error: %v", err), "", dbg)
-	}
-	bodyTruncated := false
-	if debugEnabled && len(respBytes) > maxDebugBodyBytes {
-		bodyTruncated = true
-		respBytes = truncateUTF8Bytes(respBytes, maxDebugBodyBytes)
-	}
-	respText := string(respBytes)
-	snippet := truncateSnippet(respText, 1000)
-
-	var debugLog string
-	if debugEnabled {
-		reqCopy := *req
-		reqCopy.Header = reqHeaderSnap
-		debugLog = formatDebugHTTPExchange(preset.Info.ID, &reqCopy, resp.StatusCode, resp.Status, resp.Header, respBytes, bodyTruncated)
 	}
 
 	// 5. Evaluate result
@@ -344,21 +369,21 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 	if task.AssertionID != nil && *task.AssertionID > 0 {
 		a, err := r.store.GetAssertion(*task.AssertionID)
 		if err != nil {
-			return finalize("failed", resp.StatusCode, cookiesUsed, fmt.Sprintf("load assertion %d: %v", *task.AssertionID, err), snippet, debugLog)
+			return finalize("failed", statusCode, cookiesUsed, fmt.Sprintf("load assertion %d: %v", *task.AssertionID, err), snippet, debugLog)
 		}
 		assertion = &a
 	}
-	ok, reason := evaluateResponseWithAssertion(resp.StatusCode, formatHeaders(resp.Header), respText, task, assertion)
+	ok, reason := evaluateResponseWithAssertion(statusCode, headersText, respText, task, assertion)
 	if !ok {
 		if task.CacheCookie && cookieRes.IsCloudCookie {
 			_ = r.store.ClearTaskCookieCache(task.ID)
 		}
-		return finalize("failed", resp.StatusCode, cookiesUsed, reason, snippet, debugLog)
+		return finalize("failed", statusCode, cookiesUsed, reason, snippet, debugLog)
 	}
 	if task.CacheCookie && cookieRes.IsCloudCookie && !cookieRes.FromCache && cookieRes.Payload != nil {
 		r.saveTaskCookieCache(task.ID, cookieRes.CookieSourceID, cookieRes.Payload)
 	}
-	return finalize("success", resp.StatusCode, cookiesUsed, reason, snippet, debugLog)
+	return finalize("success", statusCode, cookiesUsed, reason, snippet, debugLog)
 }
 
 func (r *Runner) NotifyTaskResult(ctx context.Context, task store.Task, logEntry store.TaskLog) {
@@ -380,6 +405,7 @@ func (r *Runner) NotifyTaskResult(ctx context.Context, task store.Task, logEntry
 type resolvedCookies struct {
 	Header         string
 	Count          int
+	Matched        []cloudcookie.SerializedCookie
 	IsCloudCookie  bool
 	CookieSourceID int64
 	FromCache      bool
@@ -483,8 +509,9 @@ func (r *Runner) resolveCookies(ctx context.Context, task store.Task, rawURL str
 			return resolvedCookies{}, err
 		}
 		return resolvedCookies{
-			Header: cloudcookie.FormatCookieHeader(matched),
-			Count:  len(matched),
+			Header:  cloudcookie.FormatCookieHeader(matched),
+			Count:   len(matched),
+			Matched: matched,
 		}, nil
 	case "cloudcookie":
 		payload, fromCache, err := r.loadCloudCookiePayloadWithCache(ctx, task, cs)
@@ -498,6 +525,7 @@ func (r *Runner) resolveCookies(ctx context.Context, task store.Task, rawURL str
 		return resolvedCookies{
 			Header:         cloudcookie.FormatCookieHeader(matched),
 			Count:          len(matched),
+			Matched:        matched,
 			IsCloudCookie:  true,
 			CookieSourceID: cs.ID,
 			FromCache:      fromCache,

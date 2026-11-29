@@ -1,0 +1,522 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	fhttp "github.com/bogdanfinn/fhttp"
+	"github.com/bogdanfinn/websocket"
+
+	"github.com/sagan/qdgo/internal/store"
+)
+
+func TestResolveCDPWebSocketURL(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/json/version" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/abc-123",
+		})
+	}))
+	defer srv.Close()
+
+	wsURL, err := resolveCDPWebSocketURL(context.Background(), srv.URL)
+	if err != nil {
+		t.Fatalf("resolveCDPWebSocketURL error: %v", err)
+	}
+	expectedHost := strings.TrimPrefix(srv.URL, "http://")
+	if !strings.HasPrefix(wsURL, "ws://"+expectedHost+"/devtools/browser/abc-123") {
+		t.Fatalf("unexpected wsURL: %q (expected host %q)", wsURL, expectedHost)
+	}
+
+	direct, err := resolveCDPWebSocketURL(context.Background(), "ws://127.0.0.1:9222/devtools/browser/xyz")
+	if err != nil {
+		t.Fatalf("direct ws error: %v", err)
+	}
+	if direct != "ws://127.0.0.1:9222/devtools/browser/xyz" {
+		t.Fatalf("unexpected direct wsURL: %q", direct)
+	}
+}
+
+func TestRealBrowserHTMLAndJSONExecution(t *testing.T) {
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *fhttp.Request) bool { return true },
+	}
+
+	type capturedState struct {
+		proxyServer   string
+		cookies       []map[string]any
+		extraHeaders  map[string]string
+		userAgent     string
+		acceptLang    string
+		disposed      bool
+		currentMode   string // "html" or "json"
+	}
+	state := &capturedState{currentMode: "html"}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	srvURL := "http://" + ln.Addr().String()
+
+	handler := fhttp.HandlerFunc(func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		if r.URL.Path == "/json/version" {
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"webSocketDebuggerUrl": "ws://" + r.Host + "/devtools/browser/test",
+			})
+			return
+		}
+		if r.URL.Path != "/devtools/browser/test" {
+			fhttp.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID        int64           `json:"id"`
+				Method    string          `json:"method"`
+				Params    json.RawMessage `json:"params"`
+				SessionID string          `json:"sessionId"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+
+			sendResult := func(res any) {
+				b, _ := json.Marshal(res)
+				_ = conn.WriteJSON(map[string]any{
+					"id":        req.ID,
+					"sessionId": req.SessionID,
+					"result":    json.RawMessage(b),
+				})
+			}
+			sendEvent := func(method string, params any) {
+				b, _ := json.Marshal(params)
+				_ = conn.WriteJSON(map[string]any{
+					"method":    method,
+					"sessionId": req.SessionID,
+					"params":    json.RawMessage(b),
+				})
+			}
+
+			switch req.Method {
+			case "Target.createBrowserContext":
+				var p struct {
+					ProxyServer string `json:"proxyServer"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				state.proxyServer = p.ProxyServer
+				sendResult(map[string]string{"browserContextId": "ctx-1"})
+			case "Target.disposeBrowserContext":
+				state.disposed = true
+				sendResult(map[string]any{})
+			case "Target.createTarget":
+				sendResult(map[string]string{"targetId": "target-1"})
+			case "Target.attachToTarget":
+				sendResult(map[string]string{"sessionId": "session-1"})
+			case "Network.enable", "Page.enable":
+				sendResult(map[string]any{})
+			case "Network.setExtraHTTPHeaders":
+				var p struct {
+					Headers map[string]string `json:"headers"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				state.extraHeaders = p.Headers
+				sendResult(map[string]any{})
+			case "Emulation.setUserAgentOverride":
+				var p struct {
+					UserAgent      string `json:"userAgent"`
+					AcceptLanguage string `json:"acceptLanguage"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				state.userAgent = p.UserAgent
+				state.acceptLang = p.AcceptLanguage
+				sendResult(map[string]any{})
+			case "Network.setCookies":
+				var p struct {
+					Cookies []map[string]any `json:"cookies"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				state.cookies = p.Cookies
+				sendResult(map[string]any{})
+			case "Page.navigate":
+				sendResult(map[string]string{"frameId": "frame-1", "loaderId": "loader-1"})
+				mimeType := "text/html"
+				if state.currentMode == "json" {
+					mimeType = "application/json"
+				}
+				sendEvent("Network.responseReceived", map[string]any{
+					"requestId": "req-doc-1",
+					"frameId":   "frame-1",
+					"type":      "Document",
+					"response": map[string]any{
+						"status":   200,
+						"mimeType": mimeType,
+						"headers": map[string]string{
+							"Content-Type": mimeType,
+							"X-Test":       "ok",
+						},
+					},
+				})
+				sendEvent("Page.loadEventFired", map[string]any{"timestamp": 1.0})
+			case "Runtime.evaluate":
+				sendResult(map[string]any{
+					"result": map[string]any{
+						"type":  "string",
+						"value": `<head><title>App</title></head><body><div id="dynamic">Signed in!</div></body>`,
+					},
+				})
+			case "Network.getResponseBody":
+				sendResult(map[string]any{
+					"body":          `{"ok":true,"mode":"json"}`,
+					"base64Encoded": false,
+				})
+			default:
+				sendResult(map[string]any{})
+			}
+		}
+	})
+	go func() {
+		_ = fhttp.Serve(ln, handler)
+	}()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cs := store.CookieSource{Name: "test-cs", Type: "cookie_store"}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatalf("create cookie source: %v", err)
+	}
+	if err := st.UpsertCookieStoreEntry(&store.CookieStoreEntry{
+		CookieSourceID: cs.ID,
+		Domain:         ".example.com",
+		Path:           "/",
+		Name:           "session",
+		Value:          "secret-token",
+	}); err != nil {
+		t.Fatalf("upsert cookie: %v", err)
+	}
+
+	prof := store.Profile{
+		Name:                  "browser-prof",
+		UserAgent:             "CustomUA/1.0",
+		AcceptLanguage:        "zh-CN,zh;q=0.9",
+		DefaultCookieSourceID: &cs.ID,
+		ProxyURL:              "http://127.0.0.1:8888",
+		CustomHeaders:         map[string]string{"X-Profile": "1"},
+	}
+	if err := st.CreateProfile(&prof); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+
+	assertion := store.Assertion{
+		Name:         "dynamic-dom",
+		StatusCodes:  "200",
+		BodyRegex:    `Signed in!`,
+		BodyNotRegex: `Login required`,
+		HeaderRegex:  `X-Test: ok`,
+	}
+	if err := st.CreateAssertion(&assertion); err != nil {
+		t.Fatalf("create assertion: %v", err)
+	}
+
+	task := store.Task{
+		Name:        "browser-task",
+		TaskType:    "url",
+		ProfileID:   prof.ID,
+		AssertionID: &assertion.ID,
+		URL:         "https://example.com/checkin",
+		RealBrowser: true,
+		DebugMode:   true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	r := NewRunner(st, nil)
+
+	// 1. Without browser_cdp_url configured, task should fail with clear message.
+	logMissing, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask unexpected error: %v", err)
+	}
+	if logMissing.Status != "failed" || !strings.Contains(logMissing.Message, "browser_cdp_url") {
+		t.Fatalf("expected missing browser_cdp_url failure, got status=%s msg=%q", logMissing.Status, logMissing.Message)
+	}
+
+	// 2. Configure browser_cdp_url and run HTML document task.
+	if err := st.SaveSettings(store.Settings{
+		TelegramNotifyMode: "on_failure",
+		BrowserCDPURL:      srvURL,
+	}); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+
+	logHTML, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask HTML unexpected error: %v", err)
+	}
+	if logHTML.Status != "success" {
+		t.Fatalf("expected HTML task success, got status=%s msg=%q", logHTML.Status, logHTML.Message)
+	}
+	if logHTML.CookiesUsed != 1 {
+		t.Fatalf("expected 1 cookie used, got %d", logHTML.CookiesUsed)
+	}
+	if state.proxyServer != "http://127.0.0.1:8888" {
+		t.Fatalf("expected proxyServer http://127.0.0.1:8888, got %q", state.proxyServer)
+	}
+	if state.userAgent != "CustomUA/1.0" || state.acceptLang != "zh-CN,zh;q=0.9" {
+		t.Fatalf("unexpected UA/AcceptLang: %q / %q", state.userAgent, state.acceptLang)
+	}
+	if len(state.cookies) != 1 || state.cookies[0]["name"] != "session" || state.cookies[0]["value"] != "secret-token" {
+		t.Fatalf("unexpected injected cookies: %+v", state.cookies)
+	}
+	if state.extraHeaders["X-Profile"] != "1" {
+		t.Fatalf("unexpected extraHeaders: %+v", state.extraHeaders)
+	}
+	if !state.disposed {
+		t.Fatalf("expected browserContext to be disposed")
+	}
+	if !strings.Contains(logHTML.DebugLog, "[DOM innerHTML]") {
+		t.Fatalf("expected debug log to indicate DOM innerHTML, got: %s", logHTML.DebugLog)
+	}
+
+	// 3. Test non-HTML (JSON) document path.
+	state.currentMode = "json"
+	jsonAssertion := store.Assertion{
+		Name:        "json-body",
+		StatusCodes: "200",
+		BodyRegex:   `"mode":"json"`,
+	}
+	if err := st.CreateAssertion(&jsonAssertion); err != nil {
+		t.Fatalf("create json assertion: %v", err)
+	}
+	task.AssertionID = &jsonAssertion.ID
+	if err := st.UpdateTask(&task); err != nil {
+		t.Fatalf("update task: %v", err)
+	}
+
+	logJSON, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask JSON unexpected error: %v", err)
+	}
+	if logJSON.Status != "success" {
+		t.Fatalf("expected JSON task success, got status=%s msg=%q", logJSON.Status, logJSON.Message)
+	}
+
+	// 4. Verify js task cannot enable real_browser.
+	jsTask := store.Task{
+		Name:        "js-real-browser",
+		TaskType:    "js",
+		ProfileID:   prof.ID,
+		Script:      "console.log('hi')",
+		RealBrowser: true,
+	}
+	if err := st.CreateTask(&jsTask); err == nil {
+		t.Fatalf("expected error creating js task with real_browser=true")
+	}
+}
+
+func TestRealBrowserSPANetworkIdleAndMaxWait(t *testing.T) {
+	origQuiet := networkIdleQuietDuration
+	origMax := networkIdleMaxWait
+	networkIdleQuietDuration = 40 * time.Millisecond
+	networkIdleMaxWait = 180 * time.Millisecond
+	defer func() {
+		networkIdleQuietDuration = origQuiet
+		networkIdleMaxWait = origMax
+	}()
+
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *fhttp.Request) bool { return true },
+	}
+
+	var fetchDone atomic.Bool
+	var mode atomic.Value
+	mode.Store("spa") // "spa" or "hanging"
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	srvURL := "http://" + ln.Addr().String()
+
+	handler := fhttp.HandlerFunc(func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		if r.URL.Path == "/json/version" {
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"webSocketDebuggerUrl": "ws://" + r.Host + "/devtools/browser/spa",
+			})
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID        int64           `json:"id"`
+				Method    string          `json:"method"`
+				Params    json.RawMessage `json:"params"`
+				SessionID string          `json:"sessionId"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			sendResult := func(res any) {
+				b, _ := json.Marshal(res)
+				_ = conn.WriteJSON(map[string]any{
+					"id":        req.ID,
+					"sessionId": req.SessionID,
+					"result":    json.RawMessage(b),
+				})
+			}
+			sendEvent := func(method string, params any) {
+				b, _ := json.Marshal(params)
+				_ = conn.WriteJSON(map[string]any{
+					"method":    method,
+					"sessionId": req.SessionID,
+					"params":    json.RawMessage(b),
+				})
+			}
+
+			switch req.Method {
+			case "Target.createBrowserContext":
+				sendResult(map[string]string{"browserContextId": "ctx-spa"})
+			case "Target.createTarget":
+				sendResult(map[string]string{"targetId": "target-spa"})
+			case "Target.attachToTarget":
+				sendResult(map[string]string{"sessionId": "session-spa"})
+			case "Page.navigate":
+				sendResult(map[string]string{"frameId": "frame-spa"})
+				fetchDone.Store(false)
+				sendEvent("Network.responseReceived", map[string]any{
+					"requestId": "doc-spa",
+					"frameId":   "frame-spa",
+					"type":      "Document",
+					"response": map[string]any{
+						"status":   200,
+						"mimeType": "text/html",
+						"headers":  map[string]string{"Content-Type": "text/html"},
+					},
+				})
+				sendEvent("Page.loadEventFired", map[string]any{"timestamp": 1.0})
+
+				// Simulate an SPA fetch() started right after loadEventFired.
+				curMode := mode.Load().(string)
+				go func() {
+					time.Sleep(15 * time.Millisecond)
+					sendEvent("Network.requestWillBeSent", map[string]any{
+						"requestId": "fetch-1",
+						"type":      "Fetch",
+					})
+					if curMode == "spa" {
+						time.Sleep(60 * time.Millisecond)
+						fetchDone.Store(true)
+						sendEvent("Network.loadingFinished", map[string]any{
+							"requestId": "fetch-1",
+						})
+					}
+					// In "hanging" mode, fetch-1 never finishes, so networkIdleMaxWait must cap it.
+				}()
+			case "Runtime.evaluate":
+				html := `<body>Loading...</body>`
+				if fetchDone.Load() || mode.Load().(string) == "hanging" {
+					html = `<body><div>SPA JSON Loaded</div></body>`
+				}
+				sendResult(map[string]any{
+					"result": map[string]any{"type": "string", "value": html},
+				})
+			default:
+				sendResult(map[string]any{})
+			}
+		}
+	})
+	go func() {
+		_ = fhttp.Serve(ln, handler)
+	}()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	_ = st.SaveSettings(store.Settings{
+		TelegramNotifyMode: "on_failure",
+		BrowserCDPURL:      srvURL,
+	})
+	prof := store.Profile{Name: "spa-prof"}
+	_ = st.CreateProfile(&prof)
+	assertion := store.Assertion{
+		Name:        "spa-content",
+		StatusCodes: "200",
+		BodyRegex:   `SPA JSON Loaded`,
+	}
+	_ = st.CreateAssertion(&assertion)
+	task := store.Task{
+		Name:           "spa-task",
+		TaskType:       "url",
+		ProfileID:      prof.ID,
+		AssertionID:    &assertion.ID,
+		URL:            "https://spa.example.com",
+		TimeoutSeconds: 5,
+		RealBrowser:    true,
+	}
+	_ = st.CreateTask(&task)
+
+	r := NewRunner(st, nil)
+
+	// 1. SPA fetch finishes after loadEventFired -> network idle waits and captures rendered DOM.
+	logSPA, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask SPA error: %v", err)
+	}
+	if logSPA.Status != "success" {
+		t.Fatalf("expected SPA task success, got %s (%s)", logSPA.Status, logSPA.Message)
+	}
+
+	// 2. Hanging fetch -> hits hardcoded networkIdleMaxWait (180ms in test) and finishes without hanging.
+	mode.Store("hanging")
+	start := time.Now()
+	logHang, err := r.RunTask(context.Background(), task.ID, "manual")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("RunTask hanging error: %v", err)
+	}
+	if logHang.Status != "success" {
+		t.Fatalf("expected hanging task to finish via max wait, got %s (%s)", logHang.Status, logHang.Message)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected max wait cap to bound execution, took %v", elapsed)
+	}
+}

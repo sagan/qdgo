@@ -74,6 +74,7 @@ interface TaskForm {
   enabled: boolean;
   debug_mode: boolean;
   cache_cookie: boolean;
+  real_browser: boolean;
 }
 
 const emptyForm = (defaultProfileId: number | '' = ''): TaskForm => ({
@@ -96,6 +97,7 @@ const emptyForm = (defaultProfileId: number | '' = ''): TaskForm => ({
   enabled: true,
   debug_mode: false,
   cache_cookie: true,
+  real_browser: false,
 });
 
 type StatusFilter = 'all' | 'success' | 'failed' | 'pending';
@@ -321,6 +323,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       enabled: t.enabled,
       debug_mode: Boolean(t.debug_mode),
       cache_cookie: t.cache_cookie ?? true,
+      real_browser: Boolean(t.real_browser),
     });
   };
 
@@ -355,6 +358,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         enabled: form.enabled,
         debug_mode: form.debug_mode,
         cache_cookie: form.cache_cookie,
+        real_browser: form.task_type === 'url' ? form.real_browser : false,
       };
       if (form.id) {
         await api.updateTask(form.id, payload);
@@ -1048,6 +1052,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           noWrap
                         >
                           {t.task_type === 'js' ? 'JS' : t.method}
+                          {t.real_browser ? ' · CDP' : ''}
                           {t.debug_mode ? ' · DBG' : ''}
                         </Typography>
                       </TableCell>
@@ -1503,6 +1508,15 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       />
                     }
                     label="Follow Redirects"
+                  />}
+                  {form.task_type === 'url' && <FormControlLabel
+                    control={
+                      <Switch
+                        checked={form.real_browser}
+                        onChange={(e) => setForm({ ...form, real_browser: e.target.checked })}
+                      />
+                    }
+                    label="Real Browser (use CDP headless browser; waits for load & matches DOM innerHTML)"
                   />}
                   <FormControlLabel
                     control={

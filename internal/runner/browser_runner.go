@@ -1,0 +1,833 @@
+package runner
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/bogdanfinn/websocket"
+
+	"github.com/sagan/qdgo/internal/store"
+)
+
+var (
+	networkIdleQuietDuration = 500 * time.Millisecond
+	networkIdleMaxWait       = 15 * time.Second
+)
+
+type cdpRequest struct {
+	ID        int64  `json:"id"`
+	Method    string `json:"method"`
+	Params    any    `json:"params,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+type cdpError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type cdpMessage struct {
+	ID        int64           `json:"id,omitempty"`
+	Method    string          `json:"method,omitempty"`
+	Params    json.RawMessage `json:"params,omitempty"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Error     *cdpError       `json:"error,omitempty"`
+	SessionID string          `json:"sessionId,omitempty"`
+}
+
+type cdpEvent struct {
+	Method    string
+	Params    json.RawMessage
+	SessionID string
+}
+
+type cdpClient struct {
+	conn    *websocket.Conn
+	nextID  atomic.Int64
+	writeMu sync.Mutex
+
+	pendMu  sync.Mutex
+	pending map[int64]chan cdpMessage
+
+	events   chan cdpEvent
+	done     chan struct{}
+	closeErr error
+	once     sync.Once
+}
+
+func dialCDP(ctx context.Context, wsURL string) (*cdpClient, error) {
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("connect CDP websocket %s: %w", wsURL, err)
+	}
+	c := &cdpClient{
+		conn:    conn,
+		pending: make(map[int64]chan cdpMessage),
+		events:  make(chan cdpEvent, 256),
+		done:    make(chan struct{}),
+	}
+	go c.readLoop()
+	return c, nil
+}
+
+func (c *cdpClient) readLoop() {
+	defer c.Close()
+	for {
+		_, data, err := c.conn.ReadMessage()
+		if err != nil {
+			c.closeErr = err
+			return
+		}
+		var msg cdpMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		if msg.ID > 0 {
+			c.pendMu.Lock()
+			ch, ok := c.pending[msg.ID]
+			if ok {
+				delete(c.pending, msg.ID)
+			}
+			c.pendMu.Unlock()
+			if ok {
+				ch <- msg
+			}
+			continue
+		}
+		if msg.Method != "" {
+			select {
+			case c.events <- cdpEvent{Method: msg.Method, Params: msg.Params, SessionID: msg.SessionID}:
+			case <-c.done:
+				return
+			}
+		}
+	}
+}
+
+func (c *cdpClient) Close() {
+	c.once.Do(func() {
+		close(c.done)
+		_ = c.conn.Close()
+		c.pendMu.Lock()
+		for id, ch := range c.pending {
+			close(ch)
+			delete(c.pending, id)
+		}
+		c.pendMu.Unlock()
+	})
+}
+
+func (c *cdpClient) call(ctx context.Context, sessionID, method string, params any, result any) error {
+	id := c.nextID.Add(1)
+	ch := make(chan cdpMessage, 1)
+
+	c.pendMu.Lock()
+	select {
+	case <-c.done:
+		c.pendMu.Unlock()
+		return errors.New("CDP connection closed")
+	default:
+		c.pending[id] = ch
+	}
+	c.pendMu.Unlock()
+
+	req := cdpRequest{
+		ID:        id,
+		Method:    method,
+		Params:    params,
+		SessionID: sessionID,
+	}
+
+	c.writeMu.Lock()
+	err := c.conn.WriteJSON(req)
+	c.writeMu.Unlock()
+	if err != nil {
+		c.pendMu.Lock()
+		delete(c.pending, id)
+		c.pendMu.Unlock()
+		return fmt.Errorf("CDP write %s: %w", method, err)
+	}
+
+	select {
+	case msg, ok := <-ch:
+		if !ok {
+			return fmt.Errorf("CDP %s: connection closed", method)
+		}
+		if msg.Error != nil {
+			return fmt.Errorf("CDP %s: %s (%d)", method, msg.Error.Message, msg.Error.Code)
+		}
+		if result != nil && len(msg.Result) > 0 {
+			if err := json.Unmarshal(msg.Result, result); err != nil {
+				return fmt.Errorf("CDP %s decode result: %w", method, err)
+			}
+		}
+		return nil
+	case <-ctx.Done():
+		c.pendMu.Lock()
+		delete(c.pending, id)
+		c.pendMu.Unlock()
+		return fmt.Errorf("CDP %s: %w", method, ctx.Err())
+	case <-c.done:
+		return fmt.Errorf("CDP %s: connection closed", method)
+	}
+}
+
+func resolveCDPWebSocketURL(ctx context.Context, rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", errors.New("browser CDP URL is empty")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid browser CDP URL %q: %w", trimmed, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "ws" || scheme == "wss" {
+		return trimmed, nil
+	}
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("unsupported browser CDP URL scheme %q", u.Scheme)
+	}
+
+	versionURL := *u
+	versionURL.Path = strings.TrimRight(u.Path, "/") + "/json/version"
+	versionURL.RawQuery = ""
+	versionURL.Fragment = ""
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, versionURL.String(), nil)
+	if err != nil {
+		return "", fmt.Errorf("build CDP version request: %w", err)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("query CDP /json/version at %s: %w", versionURL.String(), err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("CDP /json/version returned HTTP %d", resp.StatusCode)
+	}
+
+	var info struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return "", fmt.Errorf("decode CDP /json/version: %w", err)
+	}
+	if strings.TrimSpace(info.WebSocketDebuggerURL) == "" {
+		return "", errors.New("CDP /json/version did not return webSocketDebuggerUrl")
+	}
+
+	wsParsed, err := url.Parse(info.WebSocketDebuggerURL)
+	if err != nil {
+		return "", fmt.Errorf("invalid webSocketDebuggerUrl %q: %w", info.WebSocketDebuggerURL, err)
+	}
+	// Preserve configured host/scheme in case Chrome reports localhost/127.0.0.1 behind a container or proxy.
+	if u.Host != "" && wsParsed.Host != u.Host {
+		wsParsed.Host = u.Host
+		if scheme == "https" {
+			wsParsed.Scheme = "wss"
+		} else {
+			wsParsed.Scheme = "ws"
+		}
+	}
+	return wsParsed.String(), nil
+}
+
+func parseProxyForCDP(rawProxy string) (proxyServer, username, password string, err error) {
+	trimmed := strings.TrimSpace(rawProxy)
+	if trimmed == "" {
+		return "", "", "", nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", "", "", fmt.Errorf("invalid proxy_url %q: %w", trimmed, err)
+	}
+	if u.User != nil {
+		username = u.User.Username()
+		password, _ = u.User.Password()
+		u.User = nil
+	}
+	return u.String(), username, password, nil
+}
+
+func isHTMLDocument(mimeType string, headers map[string]string) bool {
+	ct := strings.ToLower(strings.TrimSpace(mimeType))
+	if ct == "" {
+		for k, v := range headers {
+			if strings.EqualFold(k, "content-type") {
+				ct = strings.ToLower(strings.TrimSpace(strings.Split(v, ";")[0]))
+				break
+			}
+		}
+	}
+	return strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml")
+}
+
+func formatCDPHeaders(headers map[string]string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(headers))
+	for k := range headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteString(": ")
+		b.WriteString(headers[k])
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func toStringHeaders(raw map[string]any) map[string]string {
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		out[k] = fmt.Sprint(v)
+	}
+	return out
+}
+
+func (r *Runner) runRealBrowserTask(
+	ctx context.Context,
+	cdpURL string,
+	task store.Task,
+	profile store.Profile,
+	cookieRes resolvedCookies,
+	debugEnabled bool,
+) (statusCode int, headersText string, respText string, debugLog string, err error) {
+	timeout := task.TimeoutSeconds
+	if timeout <= 0 {
+		timeout = 30
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+
+	wsURL, err := resolveCDPWebSocketURL(runCtx, cdpURL)
+	if err != nil {
+		return 0, "", "", "", err
+	}
+
+	cdp, err := dialCDP(runCtx, wsURL)
+	if err != nil {
+		return 0, "", "", "", err
+	}
+	defer cdp.Close()
+
+	proxyServer, proxyUser, proxyPass, err := parseProxyForCDP(profile.ProxyURL)
+	if err != nil {
+		return 0, "", "", "", err
+	}
+
+	ctxParams := map[string]any{
+		"disposeOnDetach": true,
+	}
+	if proxyServer != "" {
+		ctxParams["proxyServer"] = proxyServer
+	}
+	var ctxRes struct {
+		BrowserContextID string `json:"browserContextId"`
+	}
+	if err := cdp.call(runCtx, "", "Target.createBrowserContext", ctxParams, &ctxRes); err != nil {
+		return 0, "", "", "", err
+	}
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_ = cdp.call(cleanupCtx, "", "Target.disposeBrowserContext", map[string]any{
+			"browserContextId": ctxRes.BrowserContextID,
+		}, nil)
+	}()
+
+	var targetRes struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := cdp.call(runCtx, "", "Target.createTarget", map[string]any{
+		"url":              "about:blank",
+		"browserContextId": ctxRes.BrowserContextID,
+	}, &targetRes); err != nil {
+		return 0, "", "", "", err
+	}
+
+	var attachRes struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := cdp.call(runCtx, "", "Target.attachToTarget", map[string]any{
+		"targetId": targetRes.TargetID,
+		"flatten":  true,
+	}, &attachRes); err != nil {
+		return 0, "", "", "", err
+	}
+	sid := attachRes.SessionID
+
+	if err := cdp.call(runCtx, sid, "Network.enable", map[string]any{}, nil); err != nil {
+		return 0, "", "", "", err
+	}
+	if err := cdp.call(runCtx, sid, "Page.enable", map[string]any{}, nil); err != nil {
+		return 0, "", "", "", err
+	}
+
+	// Merge custom headers (profile first, task overrides).
+	extraHeaders := make(map[string]string)
+	var overrideUA string
+	for k, v := range profile.CustomHeaders {
+		kt := strings.TrimSpace(k)
+		if kt == "" {
+			continue
+		}
+		if strings.EqualFold(kt, "user-agent") {
+			overrideUA = v
+			continue
+		}
+		if strings.EqualFold(kt, "cookie") || strings.EqualFold(kt, "host") {
+			continue
+		}
+		extraHeaders[kt] = v
+	}
+	for k, v := range task.Headers {
+		kt := strings.TrimSpace(k)
+		if kt == "" {
+			continue
+		}
+		if strings.EqualFold(kt, "user-agent") {
+			overrideUA = v
+			continue
+		}
+		if strings.EqualFold(kt, "cookie") || strings.EqualFold(kt, "host") {
+			continue
+		}
+		extraHeaders[kt] = v
+	}
+	if len(extraHeaders) > 0 {
+		if err := cdp.call(runCtx, sid, "Network.setExtraHTTPHeaders", map[string]any{
+			"headers": extraHeaders,
+		}, nil); err != nil {
+			return 0, "", "", "", err
+		}
+	}
+
+	ua := strings.TrimSpace(profile.UserAgent)
+	if overrideUA != "" {
+		ua = strings.TrimSpace(overrideUA)
+	}
+	acceptLang := strings.TrimSpace(profile.AcceptLanguage)
+	if ua != "" || acceptLang != "" {
+		if ua == "" {
+			var verRes struct {
+				UserAgent string `json:"userAgent"`
+			}
+			if err := cdp.call(runCtx, "", "Browser.getVersion", nil, &verRes); err == nil && verRes.UserAgent != "" {
+				ua = verRes.UserAgent
+			} else {
+				ua = lookupTLSPreset(profile.TLSProfile).Info.DefaultUA
+			}
+		}
+		uaParams := map[string]any{
+			"userAgent": ua,
+		}
+		if acceptLang != "" {
+			uaParams["acceptLanguage"] = acceptLang
+		}
+		if err := cdp.call(runCtx, sid, "Emulation.setUserAgentOverride", uaParams, nil); err != nil {
+			return 0, "", "", "", err
+		}
+	}
+
+	// Inject cookies from profile's cookie source.
+	if len(cookieRes.Matched) > 0 {
+		cdpCookies := make([]map[string]any, 0, len(cookieRes.Matched))
+		for _, c := range cookieRes.Matched {
+			item := map[string]any{
+				"name":     c.Name,
+				"value":    c.Value,
+				"path":     c.Path,
+				"secure":   c.Secure,
+				"httpOnly": c.HTTPOnly,
+			}
+			if item["path"] == "" {
+				item["path"] = "/"
+			}
+			if c.HostOnly || strings.TrimSpace(c.Domain) == "" {
+				item["url"] = task.URL
+			} else {
+				item["domain"] = c.Domain
+			}
+			if !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
+				item["expires"] = *c.ExpirationDate
+			}
+			cdpCookies = append(cdpCookies, item)
+		}
+		if err := cdp.call(runCtx, sid, "Network.setCookies", map[string]any{
+			"cookies": cdpCookies,
+		}, nil); err != nil {
+			return 0, "", "", "", err
+		}
+	}
+
+	method := strings.ToUpper(strings.TrimSpace(task.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	proxyHasAuth := proxyUser != "" || proxyPass != ""
+	needFetch := method != http.MethodGet || !task.FollowRedirects || proxyHasAuth
+	if needFetch {
+		var patterns []map[string]any
+		if method != http.MethodGet {
+			patterns = append(patterns, map[string]any{
+				"resourceType": "Document",
+				"requestStage": "Request",
+			})
+		}
+		if !task.FollowRedirects {
+			patterns = append(patterns, map[string]any{
+				"resourceType": "Document",
+				"requestStage": "Response",
+			})
+		}
+		if len(patterns) == 0 && proxyHasAuth {
+			patterns = append(patterns, map[string]any{"requestStage": "Request"})
+		}
+		if err := cdp.call(runCtx, sid, "Fetch.enable", map[string]any{
+			"patterns":           patterns,
+			"handleAuthRequests": proxyHasAuth,
+		}, nil); err != nil {
+			return 0, "", "", "", err
+		}
+	}
+
+	var navRes struct {
+		FrameID   string `json:"frameId"`
+		LoaderID  string `json:"loaderId"`
+		ErrorText string `json:"errorText"`
+	}
+	if err := cdp.call(runCtx, sid, "Page.navigate", map[string]any{
+		"url": task.URL,
+	}, &navRes); err != nil {
+		return 0, "", "", "", err
+	}
+	if navRes.ErrorText != "" {
+		return 0, "", "", "", fmt.Errorf("browser navigation error: %s", navRes.ErrorText)
+	}
+
+	var (
+		docRequestID     string
+		mimeType         string
+		respHeaders      map[string]string
+		methodOverridden bool
+		redirectStopped  bool
+		loadFired        bool
+		inFlight         = make(map[string]struct{})
+	)
+
+	for !loadFired && !redirectStopped {
+		select {
+		case <-runCtx.Done():
+			return statusCode, formatCDPHeaders(respHeaders), "", "", fmt.Errorf("browser page load timeout: %w", runCtx.Err())
+		case <-cdp.done:
+			return statusCode, formatCDPHeaders(respHeaders), "", "", errors.New("CDP connection closed during page load")
+		case ev := <-cdp.events:
+			if ev.SessionID != sid {
+				continue
+			}
+			switch ev.Method {
+			case "Fetch.authRequired":
+				var p struct {
+					RequestID string `json:"requestId"`
+				}
+				if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+					_ = cdp.call(runCtx, sid, "Fetch.continueWithAuth", map[string]any{
+						"requestId": p.RequestID,
+						"authChallengeResponse": map[string]any{
+							"response": "ProvideCredentials",
+							"username": proxyUser,
+							"password": proxyPass,
+						},
+					}, nil)
+				}
+			case "Fetch.requestPaused":
+				var p struct {
+					RequestID          string `json:"requestId"`
+					ResponseStatusCode int    `json:"responseStatusCode"`
+					ResponseHeaders    []struct {
+						Name  string `json:"name"`
+						Value string `json:"value"`
+					} `json:"responseHeaders"`
+				}
+				if json.Unmarshal(ev.Params, &p) != nil || p.RequestID == "" {
+					continue
+				}
+				if p.ResponseStatusCode > 0 {
+					if !task.FollowRedirects && p.ResponseStatusCode >= 300 && p.ResponseStatusCode < 400 {
+						statusCode = p.ResponseStatusCode
+						respHeaders = make(map[string]string, len(p.ResponseHeaders))
+						for _, h := range p.ResponseHeaders {
+							respHeaders[h.Name] = h.Value
+						}
+						redirectStopped = true
+						_ = cdp.call(runCtx, sid, "Fetch.failRequest", map[string]any{
+							"requestId":   p.RequestID,
+							"errorReason": "Aborted",
+						}, nil)
+					} else {
+						_ = cdp.call(runCtx, sid, "Fetch.continueResponse", map[string]any{
+							"requestId": p.RequestID,
+						}, nil)
+					}
+					continue
+				}
+				contParams := map[string]any{
+					"requestId": p.RequestID,
+				}
+				if !methodOverridden && method != http.MethodGet {
+					methodOverridden = true
+					contParams["method"] = method
+					if task.Body != "" && method != http.MethodHead {
+						contParams["postData"] = base64.StdEncoding.EncodeToString([]byte(task.Body))
+					}
+				}
+				_ = cdp.call(runCtx, sid, "Fetch.continueRequest", contParams, nil)
+
+			case "Network.requestWillBeSent":
+				var p struct {
+					RequestID string `json:"requestId"`
+					Type      string `json:"type"`
+				}
+				if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+					if p.Type != "WebSocket" && p.Type != "EventSource" {
+						inFlight[p.RequestID] = struct{}{}
+					}
+				}
+
+			case "Network.responseReceived":
+				var p struct {
+					RequestID string `json:"requestId"`
+					FrameID   string `json:"frameId"`
+					Type      string `json:"type"`
+					Response  struct {
+						Status   int            `json:"status"`
+						MimeType string         `json:"mimeType"`
+						Headers  map[string]any `json:"headers"`
+					} `json:"response"`
+				}
+				if json.Unmarshal(ev.Params, &p) == nil {
+					if p.Type == "Document" && (navRes.FrameID == "" || p.FrameID == navRes.FrameID) {
+						docRequestID = p.RequestID
+						statusCode = p.Response.Status
+						mimeType = p.Response.MimeType
+						respHeaders = toStringHeaders(p.Response.Headers)
+					}
+				}
+
+			case "Network.loadingFinished":
+				var p struct {
+					RequestID string `json:"requestId"`
+				}
+				if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+					delete(inFlight, p.RequestID)
+				}
+
+			case "Network.loadingFailed":
+				var p struct {
+					RequestID string `json:"requestId"`
+					Type      string `json:"type"`
+					ErrorText string `json:"errorText"`
+				}
+				if json.Unmarshal(ev.Params, &p) == nil {
+					delete(inFlight, p.RequestID)
+					if p.Type == "Document" && (p.RequestID == docRequestID || docRequestID == "") {
+						if !redirectStopped {
+							return statusCode, formatCDPHeaders(respHeaders), "", "", fmt.Errorf("browser request failed: %s", p.ErrorText)
+						}
+					}
+				}
+
+			case "Page.loadEventFired":
+				loadFired = true
+			}
+		}
+	}
+
+	headersText = formatCDPHeaders(respHeaders)
+	isHTML := isHTMLDocument(mimeType, respHeaders)
+
+	// For HTML documents (e.g. SPAs fetching JSON after load), wait briefly for network idle
+	// with a hardcoded maximum wait so background polling cannot block indefinitely.
+	if !redirectStopped && isHTML {
+		maxIdleTimer := time.NewTimer(networkIdleMaxWait)
+		defer maxIdleTimer.Stop()
+
+		quietTimer := time.NewTimer(networkIdleQuietDuration)
+		defer quietTimer.Stop()
+		if len(inFlight) > 0 {
+			if !quietTimer.Stop() {
+				select {
+				case <-quietTimer.C:
+				default:
+				}
+			}
+		}
+
+		stopQuiet := func() {
+			if !quietTimer.Stop() {
+				select {
+				case <-quietTimer.C:
+				default:
+				}
+			}
+		}
+		resetQuiet := func() {
+			stopQuiet()
+			quietTimer.Reset(networkIdleQuietDuration)
+		}
+
+		idleDone := false
+		for !idleDone {
+			select {
+			case <-quietTimer.C:
+				idleDone = true
+			case <-maxIdleTimer.C:
+				idleDone = true
+			case <-runCtx.Done():
+				return statusCode, headersText, "", "", fmt.Errorf("browser page load timeout: %w", runCtx.Err())
+			case <-cdp.done:
+				idleDone = true
+			case ev := <-cdp.events:
+				if ev.SessionID != sid {
+					continue
+				}
+				switch ev.Method {
+				case "Network.requestWillBeSent":
+					var p struct {
+						RequestID string `json:"requestId"`
+						Type      string `json:"type"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						if p.Type != "WebSocket" && p.Type != "EventSource" {
+							inFlight[p.RequestID] = struct{}{}
+							stopQuiet()
+						}
+					}
+				case "Network.loadingFinished", "Network.loadingFailed":
+					var p struct {
+						RequestID string `json:"requestId"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						delete(inFlight, p.RequestID)
+						if len(inFlight) == 0 {
+							resetQuiet()
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if !redirectStopped {
+		if isHTML {
+			var evalRes struct {
+				Result struct {
+					Value string `json:"value"`
+				} `json:"result"`
+				ExceptionDetails any `json:"exceptionDetails"`
+			}
+			if err := cdp.call(runCtx, sid, "Runtime.evaluate", map[string]any{
+				"expression":    `document.documentElement ? document.documentElement.innerHTML : (document.body ? document.body.innerHTML : "")`,
+				"returnByValue": true,
+			}, &evalRes); err != nil {
+				return statusCode, headersText, "", "", fmt.Errorf("read DOM innerHTML: %w", err)
+			}
+			respText = evalRes.Result.Value
+		} else if docRequestID != "" {
+			var bodyRes struct {
+				Body          string `json:"body"`
+				Base64Encoded bool   `json:"base64Encoded"`
+			}
+			if err := cdp.call(runCtx, sid, "Network.getResponseBody", map[string]any{
+				"requestId": docRequestID,
+			}, &bodyRes); err == nil {
+				if bodyRes.Base64Encoded {
+					if decoded, decErr := base64.StdEncoding.DecodeString(bodyRes.Body); decErr == nil {
+						respText = string(decoded)
+					}
+				} else {
+					respText = bodyRes.Body
+				}
+			}
+		}
+	}
+
+	if debugEnabled {
+		debugLog = formatRealBrowserDebugLog(cdpURL, method, task.URL, cookieRes.Count, proxyServer, ua, extraHeaders, statusCode, mimeType, isHTML, headersText, respText)
+	}
+
+	return statusCode, headersText, respText, debugLog, nil
+}
+
+func formatRealBrowserDebugLog(
+	cdpURL string,
+	method string,
+	targetURL string,
+	cookiesUsed int,
+	proxyServer string,
+	ua string,
+	extraHeaders map[string]string,
+	statusCode int,
+	mimeType string,
+	isHTML bool,
+	headersText string,
+	body string,
+) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "=== REAL BROWSER (CDP: %s) ===\n", cdpURL)
+	fmt.Fprintf(&b, "%s %s\n", method, targetURL)
+	fmt.Fprintf(&b, "Cookies Injected: %d\n", cookiesUsed)
+	if proxyServer != "" {
+		fmt.Fprintf(&b, "Proxy: %s\n", proxyServer)
+	}
+	if ua != "" {
+		fmt.Fprintf(&b, "User-Agent: %s\n", ua)
+	}
+	if len(extraHeaders) > 0 {
+		b.WriteString(formatCDPHeaders(extraHeaders))
+	}
+
+	fmt.Fprintf(&b, "\n=== RESPONSE ===\n")
+	fmt.Fprintf(&b, "HTTP %d", statusCode)
+	if mimeType != "" {
+		fmt.Fprintf(&b, " (%s)", mimeType)
+	}
+	if isHTML {
+		b.WriteString(" [DOM innerHTML]")
+	}
+	b.WriteByte('\n')
+	if headersText != "" {
+		b.WriteString(headersText)
+	}
+	b.WriteByte('\n')
+
+	bodyBytes := []byte(body)
+	truncated := false
+	if len(bodyBytes) > maxDebugBodyBytes {
+		truncated = true
+		bodyBytes = truncateUTF8Bytes(bodyBytes, maxDebugBodyBytes)
+	}
+	b.Write(bodyBytes)
+	if truncated {
+		fmt.Fprintf(&b, "\n...[body truncated at %d bytes]", maxDebugBodyBytes)
+	}
+	return b.String()
+}

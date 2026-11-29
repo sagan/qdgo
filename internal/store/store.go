@@ -113,6 +113,7 @@ type Task struct {
 	Enabled            bool              `json:"enabled"`
 	DebugMode          bool              `json:"debug_mode"`
 	CacheCookie        bool              `json:"cache_cookie"`
+	RealBrowser        bool              `json:"real_browser"`
 	LastRunAt          *time.Time        `json:"last_run_at"`
 	NextRunAt          *time.Time        `json:"next_run_at,omitempty"`
 	LastStatus         string            `json:"last_status"`
@@ -143,6 +144,7 @@ type Settings struct {
 	TelegramBotToken   string `json:"telegram_bot_token"`
 	TelegramChatID     string `json:"telegram_chat_id"`
 	TelegramNotifyMode string `json:"telegram_notify_mode"` // "on_failure" | "always" | "never"
+	BrowserCDPURL      string `json:"browser_cdp_url"`
 }
 
 type SavedFilter struct {
@@ -741,7 +743,7 @@ func (s *Store) ListTasks() ([]Task, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, last_run_at, last_status, last_http_status,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
 		FROM tasks ORDER BY id ASC
 	`)
@@ -765,7 +767,7 @@ func (s *Store) GetTask(id int64) (Task, error) {
 	row := s.db.QueryRow(`
 		SELECT id, name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, last_run_at, last_status, last_http_status,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
 		FROM tasks WHERE id = ?
 	`, id)
@@ -785,6 +787,9 @@ func validateTask(t *Task) error {
 	}
 	if t.TaskType == "js" && strings.TrimSpace(t.Script) == "" {
 		return errors.New("script is required")
+	}
+	if t.RealBrowser && t.TaskType != "url" {
+		return errors.New("real_browser is only supported for url tasks")
 	}
 	return nil
 }
@@ -807,11 +812,11 @@ func (s *Store) CreateTask(t *Task) error {
 	res, err := s.db.Exec(`
 		INSERT INTO tasks (name, note, tags_json, task_type, profile_id, assertion_id, url, method, headers_json, body, script,
 		                   cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		                   failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                   failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method, marshalHeaders(t.Headers), t.Body, t.Script,
 		t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects), t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword,
-		t.FailureKeyword, t.NotifyPolicy, boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), now, now)
+		t.FailureKeyword, t.NotifyPolicy, boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser), now, now)
 	if err != nil {
 		return err
 	}
@@ -839,7 +844,7 @@ func (s *Store) UpdateTask(t *Task) error {
 		SET name = ?, note = ?, tags_json = ?, task_type = ?, profile_id = ?, assertion_id = ?, url = ?, method = ?,
 		    headers_json = ?, body = ?, script = ?, cron_expr = ?, timeout_seconds = ?, follow_redirects = ?,
 		    max_retries = ?, success_status_codes = ?, success_keyword = ?, failure_keyword = ?, notify_policy = ?,
-		    enabled = ?, debug_mode = ?, cache_cookie = ?,
+		    enabled = ?, debug_mode = ?, cache_cookie = ?, real_browser = ?,
 		    cached_cookie_source_id = CASE WHEN ? = 0 THEN 0 ELSE cached_cookie_source_id END,
 		    cached_cookies_json = CASE WHEN ? = 0 THEN '' ELSE cached_cookies_json END,
 		    updated_at = ?
@@ -847,7 +852,7 @@ func (s *Store) UpdateTask(t *Task) error {
 	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.ProfileID, t.AssertionID, t.URL, t.Method,
 		marshalHeaders(t.Headers), t.Body, t.Script, t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects),
 		t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword, t.FailureKeyword, t.NotifyPolicy,
-		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie),
+		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser),
 		boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), time.Now().UTC(), t.ID)
 	if err != nil {
 		return err
@@ -1157,6 +1162,8 @@ func (s *Store) GetSettings() (Settings, error) {
 			if v != "" {
 				cfg.TelegramNotifyMode = v
 			}
+		case "browser_cdp_url":
+			cfg.BrowserCDPURL = v
 		}
 	}
 	return cfg, rows.Err()
@@ -1170,6 +1177,7 @@ func (s *Store) SaveSettings(cfg Settings) error {
 		"telegram_bot_token":   strings.TrimSpace(cfg.TelegramBotToken),
 		"telegram_chat_id":     strings.TrimSpace(cfg.TelegramChatID),
 		"telegram_notify_mode": cfg.TelegramNotifyMode,
+		"browser_cdp_url":      strings.TrimSpace(cfg.BrowserCDPURL),
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1247,11 +1255,12 @@ func scanTask(row scanner) (Task, error) {
 	var enabled int
 	var debugMode int
 	var cacheCookie int
+	var realBrowser int
 	var lastRunAt sql.NullTime
 	err := row.Scan(
 		&t.ID, &t.Name, &t.Note, &tagsJSON, &t.TaskType, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script,
 		&t.CronExpr, &t.TimeoutSeconds, &followRedirects, &t.MaxRetries, &t.SuccessStatusCodes, &t.SuccessKeyword,
-		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &lastRunAt, &t.LastStatus, &t.LastHTTPStatus,
+		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &realBrowser, &lastRunAt, &t.LastStatus, &t.LastHTTPStatus,
 		&t.LastMessage, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -1270,6 +1279,7 @@ func scanTask(row scanner) (Task, error) {
 	t.Enabled = enabled != 0
 	t.DebugMode = debugMode != 0
 	t.CacheCookie = cacheCookie != 0
+	t.RealBrowser = realBrowser != 0
 	if lastRunAt.Valid {
 		v := lastRunAt.Time
 		t.LastRunAt = &v

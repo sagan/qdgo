@@ -455,6 +455,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("notify_policy", mcp.Description("inherit | always | on_failure | never")),
 		mcp.WithBoolean("enabled", mcp.Description("Whether task is enabled, default true")),
 		mcp.WithBoolean("cache_cookie", mcp.Description("Cache CloudCookie cookies per task on success, default true")),
+		mcp.WithBoolean("real_browser", mcp.Description("Execute url task via configured headless browser CDP, default false")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		t := store.Task{
 			TaskType:        req.GetString("task_type", "url"),
@@ -473,6 +474,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			NotifyPolicy:    req.GetString("notify_policy", "inherit"),
 			Enabled:         req.GetBool("enabled", true),
 			CacheCookie:     req.GetBool("cache_cookie", true),
+			RealBrowser:     req.GetBool("real_browser", false),
 		}
 		if aID := req.GetInt("assertion_id", 0); aID > 0 {
 			v := int64(aID)
@@ -503,6 +505,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("cron_expr", mcp.Description("Cron expression")),
 		mcp.WithString("notify_policy", mcp.Description("Notify policy")),
 		mcp.WithBoolean("enabled", mcp.Description("Enabled")),
+		mcp.WithBoolean("real_browser", mcp.Description("Execute url task via configured headless browser CDP")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := int64(req.GetInt("id", 0))
 		t, err := deps.Store.GetTask(id)
@@ -554,6 +557,9 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if _, ok := args["enabled"]; ok {
 			t.Enabled = req.GetBool("enabled", t.Enabled)
+		}
+		if _, ok := args["real_browser"]; ok {
+			t.RealBrowser = req.GetBool("real_browser", t.RealBrowser)
 		}
 		if err := deps.Store.UpdateTask(&t); err != nil {
 			return errResult(err), nil
@@ -617,10 +623,11 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool("update_settings",
-		mcp.WithDescription("Update global Telegram notification settings"),
+		mcp.WithDescription("Update global settings (Telegram notifications and Real Browser CDP URL)"),
 		mcp.WithString("telegram_bot_token", mcp.Description("Telegram Bot Token")),
 		mcp.WithString("telegram_chat_id", mcp.Description("Telegram Chat ID")),
 		mcp.WithString("telegram_notify_mode", mcp.Description("on_failure | always | never")),
+		mcp.WithString("browser_cdp_url", mcp.Description("Chrome DevTools Protocol (CDP) URL for Real Browser mode, e.g. http://127.0.0.1:9222")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		cfg, err := deps.Store.GetSettings()
 		if err != nil {
@@ -635,6 +642,9 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if _, ok := args["telegram_notify_mode"]; ok {
 			cfg.TelegramNotifyMode = req.GetString("telegram_notify_mode", cfg.TelegramNotifyMode)
+		}
+		if _, ok := args["browser_cdp_url"]; ok {
+			cfg.BrowserCDPURL = req.GetString("browser_cdp_url", cfg.BrowserCDPURL)
 		}
 		if err := deps.Store.SaveSettings(cfg); err != nil {
 			return errResult(err), nil

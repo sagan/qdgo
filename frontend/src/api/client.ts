@@ -101,6 +101,7 @@ export interface Task {
   enabled: boolean;
   debug_mode: boolean;
   cache_cookie: boolean;
+  real_browser: boolean;
   last_run_at: string | null;
   next_run_at?: string | null;
   last_status: string;
@@ -131,6 +132,7 @@ export interface Settings {
   telegram_bot_token: string;
   telegram_chat_id: string;
   telegram_notify_mode: "on_failure" | "always" | "never";
+  browser_cdp_url: string;
 }
 
 export interface AuthStatus {
