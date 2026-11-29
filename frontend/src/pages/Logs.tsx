@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -24,6 +24,7 @@ import {
 import RefreshIcon from "@mui/icons-material/Refresh";
 import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import { api, Task, TaskLog } from "../api/client";
+import { pageCache, useNavigationCache } from "../utils/pageCache";
 
 function readTaskIdFromURL(): number {
   const raw = new URLSearchParams(window.location.search).get("task_id");
@@ -31,10 +32,23 @@ function readTaskIdFromURL(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
+interface LogsCacheData {
+  logs: TaskLog[];
+  tasks: Task[];
+  taskIdFilter: number;
+}
+
 export default function Logs() {
-  const [logs, setLogs] = useState<TaskLog[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [taskIdFilter, setTaskIdFilter] = useState<number>(() => readTaskIdFromURL());
+  const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
+  const [initialCached] = useState<LogsCacheData | undefined>(() =>
+    isPopState ? pageCache.getData<LogsCacheData>(pageCache.getCurrentUrl()) : undefined,
+  );
+  const [logs, setLogs] = useState<TaskLog[]>(() => initialCached?.logs ?? []);
+  const [tasks, setTasks] = useState<Task[]>(() => initialCached?.tasks ?? []);
+  const [taskIdFilter, setTaskIdFilter] = useState<number>(
+    () => initialCached?.taskIdFilter ?? readTaskIdFromURL(),
+  );
+  const hasLoadedRef = useRef(Boolean(initialCached));
   const [selected, setSelected] = useState<TaskLog | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -48,6 +62,7 @@ export default function Logs() {
         const [logItems, taskItems] = await Promise.all([api.listLogs(filterTaskId, 100), api.listTasks()]);
         setLogs(logItems);
         setTasks(taskItems);
+        hasLoadedRef.current = true;
         setError("");
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : String(e));
@@ -62,6 +77,7 @@ export default function Logs() {
     if (window.location.pathname + window.location.search !== url) {
       window.history.replaceState({}, "", url);
     }
+    load(nextId);
   };
 
   const handleClearAll = async () => {
@@ -94,8 +110,32 @@ export default function Logs() {
   };
 
   useEffect(() => {
-    load(taskIdFilter);
-  }, [load, taskIdFilter]);
+    const url = pageCache.getCurrentUrl();
+    if (isPopState) {
+      const cached = pageCache.getData<LogsCacheData>(url);
+      if (cached) {
+        setLogs(cached.logs);
+        setTasks(cached.tasks);
+        setTaskIdFilter(cached.taskIdFilter);
+        hasLoadedRef.current = true;
+        pageCache.restoreScroll(url, finishScrollRestore);
+        return;
+      }
+    }
+    finishScrollRestore();
+    const nextFilter = readTaskIdFromURL();
+    setTaskIdFilter(nextFilter);
+    load(nextFilter);
+  }, [navSeq]);
+
+  useEffect(() => {
+    if (!hasLoadedRef.current) return;
+    pageCache.setData<LogsCacheData>(pageCache.getCurrentUrl(), {
+      logs,
+      tasks,
+      taskIdFilter,
+    });
+  }, [logs, tasks, taskIdFilter]);
 
   return (
     <Stack spacing={2.5}>

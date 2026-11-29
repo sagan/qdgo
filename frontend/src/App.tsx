@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AppBar,
@@ -38,6 +38,7 @@ import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 
 import { version as VERSION } from "../package.json"
 import { api, AuthStatus } from './api/client';
+import { NavigationCacheContext, pageCache } from './utils/pageCache';
 import Tasks from './pages/Tasks';
 import Profiles from './pages/Profiles';
 import CookieSources from './pages/CookieSources';
@@ -70,6 +71,11 @@ function pathToNavKey(pathname: string): NavKey {
 
 export default function App() {
   const [nav, setNav] = useState<NavKey>(() => pathToNavKey(window.location.pathname));
+  const [navMeta, setNavMeta] = useState<{ isPopState: boolean; navSeq: number }>({
+    isPopState: false,
+    navSeq: 0,
+  });
+  const isTransitioningRef = useRef(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
@@ -78,26 +84,62 @@ export default function App() {
   const [loggingIn, setLoggingIn] = useState(false);
   const isMobile = useMediaQuery('(max-width:900px)');
 
+  const finishScrollRestore = useCallback(() => {
+    isTransitioningRef.current = false;
+  }, []);
+
   const navigate = useCallback((key: NavKey, query = '') => {
     const basePath = NAV_ITEMS.find((i) => i.key === key)?.path || '/tasks';
     const target = query ? `${basePath}?${query}` : basePath;
     if (window.location.pathname + window.location.search !== target) {
+      pageCache.saveScroll(pageCache.getCurrentUrl(), window.scrollX, window.scrollY);
+      isTransitioningRef.current = true;
       window.history.pushState({}, '', target);
+      window.scrollTo(0, 0);
+      window.requestAnimationFrame(() => {
+        isTransitioningRef.current = false;
+      });
     }
     setNav(key);
+    setNavMeta((prev) => ({ isPopState: false, navSeq: prev.navSeq + 1 }));
     setMobileOpen(false);
   }, []);
 
   useEffect(() => {
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
     if (window.location.pathname === '/' || window.location.pathname === '') {
       window.history.replaceState({}, '', '/tasks');
     }
-    const onPopState = () => {
-      setNav(pathToNavKey(window.location.pathname));
+    const onScroll = () => {
+      if (isTransitioningRef.current) return;
+      pageCache.saveScroll(pageCache.getCurrentUrl(), window.scrollX, window.scrollY);
     };
+    const onPopState = () => {
+      isTransitioningRef.current = true;
+      setNav(pathToNavKey(window.location.pathname));
+      setNavMeta((prev) => ({ isPopState: true, navSeq: prev.navSeq + 1 }));
+      window.setTimeout(() => {
+        isTransitioningRef.current = false;
+      }, 200);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('popstate', onPopState);
+    };
   }, []);
+
+  const navCacheValue = useMemo(
+    () => ({
+      isPopState: navMeta.isPopState,
+      navSeq: navMeta.navSeq,
+      finishScrollRestore,
+    }),
+    [navMeta.isPopState, navMeta.navSeq, finishScrollRestore],
+  );
 
   const theme = useMemo(
     () =>
@@ -138,6 +180,7 @@ export default function App() {
 
   const handleLogout = async () => {
     await api.logout();
+    pageCache.clear();
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : null));
   };
 
@@ -273,14 +316,16 @@ export default function App() {
           )}
 
           <Box component="main" sx={{ flexGrow: 1, minWidth: 0, p: 2.5, mt: 6 }}>
-            {nav === 'tasks' && <Tasks onViewLogs={(taskId) => navigate('logs', `task_id=${taskId}`)} />}
-            {nav === 'templates' && <Templates />}
-            {nav === 'profiles' && <Profiles />}
-            {nav === 'cookies' && <CookieSources />}
-            {nav === 'envs' && <Envs />}
-            {nav === 'assertions' && <Assertions />}
-            {nav === 'logs' && <Logs />}
-            {nav === 'settings' && <SettingsPage />}
+            <NavigationCacheContext.Provider value={navCacheValue}>
+              {nav === 'tasks' && <Tasks onViewLogs={(taskId) => navigate('logs', `task_id=${taskId}`)} />}
+              {nav === 'templates' && <Templates />}
+              {nav === 'profiles' && <Profiles />}
+              {nav === 'cookies' && <CookieSources />}
+              {nav === 'envs' && <Envs />}
+              {nav === 'assertions' && <Assertions />}
+              {nav === 'logs' && <Logs />}
+              {nav === 'settings' && <SettingsPage />}
+            </NavigationCacheContext.Provider>
           </Box>
         </Box>
       )}

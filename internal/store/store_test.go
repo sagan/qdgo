@@ -109,6 +109,27 @@ func TestStoreCRUD(t *testing.T) {
 	if err := st.UpdateTaskRunResult(task.ID, "success", 200, "HTTP 200 OK", now); err != nil {
 		t.Fatalf("UpdateTaskRunResult: %v", err)
 	}
+	t1, err := st.GetTask(task.ID)
+	if err != nil {
+		t.Fatalf("GetTask after success: %v", err)
+	}
+	if t1.LastSuccessAt == nil || !t1.LastSuccessAt.Equal(now) {
+		t.Fatalf("expected LastSuccessAt=%v, got %v", now, t1.LastSuccessAt)
+	}
+	failTime := now.Add(time.Minute)
+	if err := st.UpdateTaskRunResult(task.ID, "failed", 500, "HTTP 500", failTime); err != nil {
+		t.Fatalf("UpdateTaskRunResult failed: %v", err)
+	}
+	t1, err = st.GetTask(task.ID)
+	if err != nil {
+		t.Fatalf("GetTask after failure: %v", err)
+	}
+	if t1.LastStatus != "failed" {
+		t.Fatalf("expected LastStatus=failed, got %q", t1.LastStatus)
+	}
+	if t1.LastSuccessAt == nil || !t1.LastSuccessAt.Equal(now) {
+		t.Fatalf("expected LastSuccessAt preserved=%v, got %v", now, t1.LastSuccessAt)
+	}
 
 	logs, err := st.ListTaskLogs(task.ID, 10)
 	if err != nil || len(logs) != 1 {

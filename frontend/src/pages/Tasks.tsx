@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accordion,
   AccordionDetails,
@@ -34,6 +34,7 @@ import {
   TextField,
   ToggleButton,
   ToggleButtonGroup,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
@@ -52,6 +53,7 @@ import StarBorderIcon from '@mui/icons-material/StarBorder';
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
 import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskLog, Template } from '../api/client';
 import { makeDirtyDialogProps, useDirtyFormDialog } from '../utils/dirtyDialog';
+import { pageCache, useNavigationCache } from '../utils/pageCache';
 
 interface TaskForm {
   id?: number;
@@ -145,7 +147,12 @@ function parseQueryState(search: string) {
   const rawSort = params.get('sort') as SortKey | null;
   const sortBy: SortKey = rawSort && VALID_SORT_KEYS.includes(rawSort) ? rawSort : 'id';
   const rawOrder = params.get('order');
-  const sortDir: SortDir = rawOrder === 'desc' ? 'desc' : 'asc';
+  const sortDir: SortDir =
+    rawOrder === 'asc' || rawOrder === 'desc'
+      ? rawOrder
+      : sortBy === 'id'
+        ? 'desc'
+        : 'asc';
   return { q, profile, status, tags, sortBy, sortDir };
 }
 
@@ -170,7 +177,7 @@ function buildQueryString(state: {
   if (state.tags.length > 0) {
     params.set('tags', state.tags.join(','));
   }
-  if (state.sortBy !== 'id' || state.sortDir !== 'asc') {
+  if (state.sortBy !== 'id' || state.sortDir !== 'desc') {
     params.set('sort', state.sortBy);
     params.set('order', state.sortDir);
   }
@@ -181,12 +188,31 @@ function readInitialQueryState() {
   return parseQueryState(window.location.search);
 }
 
+interface TasksCacheData {
+  tasks: Task[];
+  profiles: Profile[];
+  assertions: Assertion[];
+  templates: Template[];
+  savedFilters: SavedFilter[];
+  searchQuery: string;
+  profileFilter: string;
+  statusFilter: StatusFilter;
+  selectedTags: string[];
+  sortBy: SortKey;
+  sortDir: SortDir;
+}
+
 export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) => void }) {
+  const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
+  const [initialCached] = useState<TasksCacheData | undefined>(() =>
+    isPopState ? pageCache.getData<TasksCacheData>(pageCache.getCurrentUrl()) : undefined,
+  );
   const [initialQuery] = useState(readInitialQueryState);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [assertions, setAssertions] = useState<Assertion[]>([]);
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const [tasks, setTasks] = useState<Task[]>(() => initialCached?.tasks ?? []);
+  const [profiles, setProfiles] = useState<Profile[]>(() => initialCached?.profiles ?? []);
+  const [assertions, setAssertions] = useState<Assertion[]>(() => initialCached?.assertions ?? []);
+  const [templates, setTemplates] = useState<Template[]>(() => initialCached?.templates ?? []);
+  const hasLoadedRef = useRef(Boolean(initialCached));
   const {
     open,
     setOpen,
@@ -197,12 +223,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     isDirty: isFormFieldsDirty,
   } = useDirtyFormDialog<TaskForm>(emptyForm());
   const [tagInput, setTagInput] = useState('');
-  const [searchQuery, setSearchQuery] = useState(initialQuery.q);
-  const [profileFilter, setProfileFilter] = useState(initialQuery.profile);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialQuery.status);
-  const [selectedTags, setSelectedTags] = useState<string[]>(initialQuery.tags);
-  const [sortBy, setSortBy] = useState<SortKey>(initialQuery.sortBy);
-  const [sortDir, setSortDir] = useState<SortDir>(initialQuery.sortDir);
+  const [searchQuery, setSearchQuery] = useState(() => initialCached?.searchQuery ?? initialQuery.q);
+  const [profileFilter, setProfileFilter] = useState(() => initialCached?.profileFilter ?? initialQuery.profile);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => initialCached?.statusFilter ?? initialQuery.status);
+  const [selectedTags, setSelectedTags] = useState<string[]>(() => initialCached?.selectedTags ?? initialQuery.tags);
+  const [sortBy, setSortBy] = useState<SortKey>(() => initialCached?.sortBy ?? initialQuery.sortBy);
+  const [sortDir, setSortDir] = useState<SortDir>(() => initialCached?.sortDir ?? initialQuery.sortDir);
   const [error, setError] = useState('');
   const [toast, setToast] = useState<{
     severity: 'success' | 'error';
@@ -216,7 +242,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [debugLogDialog, setDebugLogDialog] = useState<TaskLog | null>(null);
-  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>([]);
+  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>(() => initialCached?.savedFilters ?? []);
   const [saveFilterOpen, setSaveFilterOpen] = useState(false);
   const [saveFilterName, setSaveFilterName] = useState('');
   const [savingFilter, setSavingFilter] = useState(false);
@@ -243,6 +269,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       setAssertions(a);
       setSavedFilters(sf);
       setTemplates(tpl);
+      hasLoadedRef.current = true;
       setError('');
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -250,8 +277,29 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   };
 
   useEffect(() => {
+    const url = pageCache.getCurrentUrl();
+    if (isPopState) {
+      const cached = pageCache.getData<TasksCacheData>(url);
+      if (cached) {
+        setTasks(cached.tasks);
+        setProfiles(cached.profiles);
+        setAssertions(cached.assertions);
+        setTemplates(cached.templates);
+        setSavedFilters(cached.savedFilters);
+        setSearchQuery(cached.searchQuery);
+        setProfileFilter(cached.profileFilter);
+        setStatusFilter(cached.statusFilter);
+        setSelectedTags(cached.selectedTags);
+        setSortBy(cached.sortBy);
+        setSortDir(cached.sortDir);
+        hasLoadedRef.current = true;
+        pageCache.restoreScroll(url, finishScrollRestore);
+        return;
+      }
+    }
+    finishScrollRestore();
     load();
-  }, []);
+  }, [navSeq]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -282,7 +330,35 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     if (window.location.pathname + window.location.search !== target) {
       window.history.replaceState({}, '', target);
     }
-  }, [currentQueryString]);
+    if (hasLoadedRef.current) {
+      pageCache.setData<TasksCacheData>(pageCache.getCurrentUrl(), {
+        tasks,
+        profiles,
+        assertions,
+        templates,
+        savedFilters,
+        searchQuery,
+        profileFilter,
+        statusFilter,
+        selectedTags,
+        sortBy,
+        sortDir,
+      });
+    }
+  }, [
+    currentQueryString,
+    tasks,
+    profiles,
+    assertions,
+    templates,
+    savedFilters,
+    searchQuery,
+    profileFilter,
+    statusFilter,
+    selectedTags,
+    sortBy,
+    sortDir,
+  ]);
 
   useEffect(() => {
     if (batchStatus.pending === 0 && batchStatus.running === 0) {
@@ -638,7 +714,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
       setSortBy(key);
-      setSortDir('asc');
+      setSortDir(key === 'id' ? 'desc' : 'asc');
     }
   };
 
@@ -1033,6 +1109,10 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                   const lastStatusSummary = t.last_status
                     ? `${t.last_status} (${t.last_http_status || '-'})${lastRunTime ? ` · ${lastRunTime}` : ''}`
                     : 'pending · never run';
+                  const isLastFailed = Boolean(t.last_status && t.last_status !== 'success');
+                  const lastSuccessText = t.last_success_at
+                    ? new Date(t.last_success_at).toLocaleString()
+                    : 'Never';
                   const fav = isFavTask(t);
 
                   return (
@@ -1201,23 +1281,45 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       </TableCell>
 
                       <TableCell sx={{ py: 1, verticalAlign: 'middle' }}>
-                        <Typography
-                          variant="body2"
-                          sx={{
-                            fontSize: '0.8125rem',
-                            lineHeight: '20px',
-                            color: !t.last_status
-                              ? 'text.secondary'
-                              : t.last_status === 'success'
-                                ? 'success.main'
-                                : 'error.main',
-                            fontWeight: t.last_status ? 500 : 400,
-                          }}
-                          noWrap
-                          title={lastStatusSummary}
-                        >
-                          ● {lastStatusSummary}
-                        </Typography>
+                        {isLastFailed ? (
+                          <Tooltip
+                            arrow
+                            placement="top"
+                            title={
+                              <Box>
+                                <Box>{lastStatusSummary}</Box>
+                                <Box>Last success: {lastSuccessText}</Box>
+                              </Box>
+                            }
+                          >
+                            <Typography
+                              variant="body2"
+                              sx={{
+                                fontSize: '0.8125rem',
+                                lineHeight: '20px',
+                                color: 'error.main',
+                                fontWeight: 500,
+                              }}
+                              noWrap
+                            >
+                              ● {lastStatusSummary}
+                            </Typography>
+                          </Tooltip>
+                        ) : (
+                          <Typography
+                            variant="body2"
+                            sx={{
+                              fontSize: '0.8125rem',
+                              lineHeight: '20px',
+                              color: !t.last_status ? 'text.secondary' : 'success.main',
+                              fontWeight: t.last_status ? 500 : 400,
+                            }}
+                            noWrap
+                            title={lastStatusSummary}
+                          >
+                            ● {lastStatusSummary}
+                          </Typography>
+                        )}
                         <Typography
                           variant="caption"
                           color="text.secondary"

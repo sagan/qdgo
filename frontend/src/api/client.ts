@@ -120,6 +120,7 @@ export interface Task {
   cache_cookie: boolean;
   real_browser: boolean;
   last_run_at: string | null;
+  last_success_at: string | null;
   next_run_at?: string | null;
   last_status: string;
   last_http_status: number;

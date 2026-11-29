@@ -139,6 +139,7 @@ type Task struct {
 	CacheCookie        bool              `json:"cache_cookie"`
 	RealBrowser        bool              `json:"real_browser"`
 	LastRunAt          *time.Time        `json:"last_run_at"`
+	LastSuccessAt      *time.Time        `json:"last_success_at"`
 	NextRunAt          *time.Time        `json:"next_run_at,omitempty"`
 	LastStatus         string            `json:"last_status"`
 	LastHTTPStatus     int               `json:"last_http_status"`
@@ -933,7 +934,7 @@ func (s *Store) ListTasks() ([]Task, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_status, last_http_status,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_success_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
 		FROM tasks ORDER BY id ASC
 	`)
@@ -957,7 +958,7 @@ func (s *Store) GetTask(id int64) (Task, error) {
 	row := s.db.QueryRow(`
 		SELECT id, name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_status, last_http_status,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_success_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
 		FROM tasks WHERE id = ?
 	`, id)
@@ -1215,11 +1216,20 @@ func (s *Store) DeleteTask(id int64) error {
 }
 
 func (s *Store) UpdateTaskRunResult(taskID int64, status string, httpStatus int, message string, runAt time.Time) error {
+	now := time.Now().UTC()
+	if status == "success" {
+		_, err := s.db.Exec(`
+			UPDATE tasks
+			SET last_run_at = ?, last_success_at = ?, last_status = ?, last_http_status = ?, last_message = ?, updated_at = ?
+			WHERE id = ?
+		`, runAt.UTC(), runAt.UTC(), status, httpStatus, message, now, taskID)
+		return err
+	}
 	_, err := s.db.Exec(`
 		UPDATE tasks
 		SET last_run_at = ?, last_status = ?, last_http_status = ?, last_message = ?, updated_at = ?
 		WHERE id = ?
-	`, runAt.UTC(), status, httpStatus, message, time.Now().UTC(), taskID)
+	`, runAt.UTC(), status, httpStatus, message, now, taskID)
 	return err
 }
 
@@ -1470,10 +1480,11 @@ func scanTask(row scanner) (Task, error) {
 	var cacheCookie int
 	var realBrowser int
 	var lastRunAt sql.NullTime
+	var lastSuccessAt sql.NullTime
 	err := row.Scan(
 		&t.ID, &t.Name, &t.Note, &tagsJSON, &t.TaskType, &templateID, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script, &t.Env,
 		&t.CronExpr, &t.TimeoutSeconds, &followRedirects, &t.MaxRetries, &t.SuccessStatusCodes, &t.SuccessKeyword,
-		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &realBrowser, &lastRunAt, &t.LastStatus, &t.LastHTTPStatus,
+		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &realBrowser, &lastRunAt, &lastSuccessAt, &t.LastStatus, &t.LastHTTPStatus,
 		&t.LastMessage, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -1500,6 +1511,10 @@ func scanTask(row scanner) (Task, error) {
 	if lastRunAt.Valid {
 		v := lastRunAt.Time
 		t.LastRunAt = &v
+	}
+	if lastSuccessAt.Valid {
+		v := lastSuccessAt.Time
+		t.LastSuccessAt = &v
 	}
 	return t, nil
 }
