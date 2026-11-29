@@ -49,7 +49,7 @@ func NewServer(
 		Notifier:  notifier,
 		Version:   version,
 	})
-	mcpHandler := server.NewStreamableHTTPServer(mcpSrv)
+	mcpHandler := server.NewStreamableHTTPServer(mcpSrv, server.WithStateLess(true))
 
 	return &Server{
 		store:     st,
