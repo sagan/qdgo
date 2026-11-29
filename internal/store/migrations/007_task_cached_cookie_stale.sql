@@ -1,0 +1,1 @@
+ALTER TABLE tasks ADD COLUMN cached_cookie_stale INTEGER NOT NULL DEFAULT 0;

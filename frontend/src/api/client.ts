@@ -118,6 +118,8 @@ export interface Task {
   enabled: boolean;
   debug_mode: boolean;
   cache_cookie: boolean;
+  has_cached_cookie?: boolean;
+  cached_cookie_stale?: boolean;
   real_browser: boolean;
   last_run_at: string | null;
   last_success_at: string | null;
@@ -144,6 +146,30 @@ export interface TaskLog {
   has_debug_log?: boolean;
   triggered_by: string;
   created_at: string;
+}
+
+export interface TaskCachedCookie {
+  task_id: number;
+  task_name: string;
+  cache_cookie: boolean;
+  has_cached_cookie: boolean;
+  cached_cookie_source_id: number;
+  stale: boolean;
+  payload: {
+    cookies?: Record<string, Array<{
+      name: string;
+      value: string;
+      domain: string;
+      path: string;
+      secure?: boolean;
+      httpOnly?: boolean;
+      hostOnly?: boolean;
+      session?: boolean;
+      expirationDate?: number;
+    }>>;
+    [key: string]: unknown;
+  } | null;
+  raw_json: string;
 }
 
 export interface Settings {
@@ -250,6 +276,7 @@ export const api = {
   updateTask: (id: number, t: Partial<Task>) =>
     request<Task>(`/api/v1/tasks/${id}`, { method: "PUT", body: JSON.stringify(t) }),
   deleteTask: (id: number) => request<{ deleted: boolean }>(`/api/v1/tasks/${id}`, { method: "DELETE" }),
+  getTaskCachedCookie: (id: number) => request<TaskCachedCookie>(`/api/v1/tasks/${id}/cached-cookie`),
   runTask: (id: number, debug = false) =>
     request<TaskLog>(`/api/v1/tasks/${id}/run${debug ? "?debug=true" : ""}`, { method: "POST" }),
   runTasksBatch: (taskIds: number[]) =>

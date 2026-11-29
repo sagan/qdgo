@@ -382,4 +382,45 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 when deleting unused template, got %d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// Test GET /api/v1/tasks/{id}/cached-cookie
+	task4 := &store.Task{
+		Name:        "t-cookie-view",
+		TaskType:    "url",
+		ProfileID:   prof2.ID,
+		URL:         "https://example.com",
+		CronExpr:    "0 8 * * *",
+		CacheCookie: true,
+		Enabled:     true,
+	}
+	if err := st.CreateTask(task4); err != nil {
+		t.Fatalf("CreateTask task4: %v", err)
+	}
+	if err := st.SetTaskCookieCache(task4.ID, 42, `{"cookies":{"example.com":[{"name":"sid","value":"abc","domain":"example.com","path":"/"}]}}`); err != nil {
+		t.Fatalf("SetTaskCookieCache: %v", err)
+	}
+	if err := st.MarkTaskCookieCacheStale(task4.ID); err != nil {
+		t.Fatalf("MarkTaskCookieCacheStale: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/tasks/%d/cached-cookie", task4.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/tasks/{id}/cached-cookie status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var cookieResp struct {
+		TaskID               int64          `json:"task_id"`
+		CacheCookie          bool           `json:"cache_cookie"`
+		HasCachedCookie      bool           `json:"has_cached_cookie"`
+		CachedCookieSourceID int64          `json:"cached_cookie_source_id"`
+		Stale                bool           `json:"stale"`
+		Payload              map[string]any `json:"payload"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cookieResp); err != nil {
+		t.Fatalf("unmarshal cached-cookie: %v", err)
+	}
+	if cookieResp.TaskID != task4.ID || !cookieResp.CacheCookie || !cookieResp.HasCachedCookie || cookieResp.CachedCookieSourceID != 42 || !cookieResp.Stale || cookieResp.Payload == nil {
+		t.Fatalf("unexpected cached-cookie response: %+v", cookieResp)
+	}
 }

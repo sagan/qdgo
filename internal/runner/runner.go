@@ -407,7 +407,7 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 	ok, reason := evaluateResponseWithAssertion(statusCode, headersText, respText, task, assertion)
 	if !ok {
 		if task.CacheCookie && cookieRes.IsCloudCookie {
-			_ = r.store.ClearTaskCookieCache(task.ID)
+			_ = r.store.MarkTaskCookieCacheStale(task.ID)
 		}
 		return finalize("failed", statusCode, cookiesUsed, reason, snippet, debugLog)
 	}
@@ -445,8 +445,8 @@ type resolvedCookies struct {
 
 func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store.Task, cs store.CookieSource) (*cloudcookie.SlotDataPayload, bool, error) {
 	if task.CacheCookie && task.ID > 0 {
-		cachedCSID, cachedJSON, err := r.store.GetTaskCookieCache(task.ID)
-		if err == nil && cachedCSID == cs.ID && cachedJSON != "" {
+		cachedCSID, cachedJSON, stale, err := r.store.GetTaskCookieCache(task.ID)
+		if err == nil && !stale && cachedCSID == cs.ID && cachedJSON != "" {
 			var payload cloudcookie.SlotDataPayload
 			if json.Unmarshal([]byte(cachedJSON), &payload) == nil {
 				return &payload, true, nil

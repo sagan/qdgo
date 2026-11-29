@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
 	apiMux.HandleFunc("PUT /api/v1/tasks/{id}", s.handleUpdateTask)
 	apiMux.HandleFunc("DELETE /api/v1/tasks/{id}", s.handleDeleteTask)
+	apiMux.HandleFunc("GET /api/v1/tasks/{id}/cached-cookie", s.handleGetTaskCachedCookie)
 	apiMux.HandleFunc("POST /api/v1/tasks/{id}/run", s.handleRunTask)
 	apiMux.HandleFunc("POST /api/v1/tasks/run-batch", s.handleRunTasksBatch)
 	apiMux.HandleFunc("GET /api/v1/tasks/run-batch", s.handleBatchRunStatus)
@@ -966,6 +967,48 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		_ = s.scheduler.Reload()
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleGetTaskCachedCookie(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	task, err := s.store.GetTask(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	csID, cookiesJSON, stale, err := s.store.GetTaskCookieCache(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var payload any
+	if cookiesJSON != "" {
+		if err := json.Unmarshal([]byte(cookiesJSON), &payload); err != nil {
+			payload = nil
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task_id":                 task.ID,
+		"task_name":               task.Name,
+		"cache_cookie":            task.CacheCookie,
+		"has_cached_cookie":       cookiesJSON != "",
+		"cached_cookie_source_id": csID,
+		"stale":                   stale,
+		"payload":                 payload,
+		"raw_json":                cookiesJSON,
+	})
 }
 
 func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {

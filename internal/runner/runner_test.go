@@ -423,13 +423,13 @@ func TestRunnerTaskCookieCache(t *testing.T) {
 	if err != nil || netLog.Status != "failed" {
 		t.Fatalf("expected network failure, got %+v err=%v", netLog, err)
 	}
-	csID, cachedJSON, err := st.GetTaskCookieCache(task1.ID)
-	if err != nil || csID != cs.ID || cachedJSON == "" {
-		t.Fatalf("expected cache preserved on network error, got csID=%d json=%q err=%v", csID, cachedJSON, err)
+	csID, cachedJSON, stale, err := st.GetTaskCookieCache(task1.ID)
+	if err != nil || csID != cs.ID || cachedJSON == "" || stale {
+		t.Fatalf("expected fresh cache preserved on network error, got csID=%d json=%q stale=%v err=%v", csID, cachedJSON, stale, err)
 	}
 	_ = srvURL
 
-	// 4. HTTP layer error (e.g. 401) must clear task1's cache
+	// 4. HTTP layer error (e.g. 401) must mark task1's cache stale while preserving last successful cache
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte("unauthorized"))
@@ -443,9 +443,19 @@ func TestRunnerTaskCookieCache(t *testing.T) {
 	if err != nil || httpLog.Status != "failed" || httpLog.HTTPStatus != 401 {
 		t.Fatalf("expected 401 HTTP failure, got %+v err=%v", httpLog, err)
 	}
-	csID, cachedJSON, err = st.GetTaskCookieCache(task1.ID)
-	if err != nil || csID != 0 || cachedJSON != "" {
-		t.Fatalf("expected cache cleared on HTTP 401 error, got csID=%d json=%q err=%v", csID, cachedJSON, err)
+	csID, cachedJSON, stale, err = st.GetTaskCookieCache(task1.ID)
+	if err != nil || csID != cs.ID || cachedJSON == "" || !stale {
+		t.Fatalf("expected cache marked stale and preserved on HTTP 401 error, got csID=%d json=%q stale=%v err=%v", csID, cachedJSON, stale, err)
+	}
+
+	// 5. Next run with stale cache must NOT use stale cache (fetches from CloudCookie server) and must preserve last successful cache if it still fails
+	staleLog, err := r.RunTask(context.Background(), task1.ID, "manual")
+	if err != nil || staleLog.Status != "failed" || !strings.Contains(staleLog.Message, "cookie error") {
+		t.Fatalf("expected stale cache to be bypassed and trigger fresh cookie fetch, got %+v err=%v", staleLog, err)
+	}
+	csID, cachedJSON, stale, err = st.GetTaskCookieCache(task1.ID)
+	if err != nil || csID != cs.ID || cachedJSON == "" || !stale {
+		t.Fatalf("expected last successful cache preserved as stale after failed refresh, got csID=%d json=%q stale=%v err=%v", csID, cachedJSON, stale, err)
 	}
 }
 

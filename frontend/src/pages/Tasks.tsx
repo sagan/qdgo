@@ -9,6 +9,7 @@ import {
   Button,
   Card,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -51,7 +52,8 @@ import BookmarkAddIcon from '@mui/icons-material/BookmarkAdd';
 import StarIcon from '@mui/icons-material/Star';
 import StarBorderIcon from '@mui/icons-material/StarBorder';
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
-import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskLog, Template } from '../api/client';
+import CookieIcon from '@mui/icons-material/Cookie';
+import { api, Assertion, BatchRunStatus, Profile, SavedFilter, Task, TaskCachedCookie, TaskLog, Template } from '../api/client';
 import { makeDirtyDialogProps, useDirtyFormDialog } from '../utils/dirtyDialog';
 import { pageCache, useNavigationCache } from '../utils/pageCache';
 
@@ -242,6 +244,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [debugLogDialog, setDebugLogDialog] = useState<TaskLog | null>(null);
+  const [cachedCookieDialog, setCachedCookieDialog] = useState<{
+    task: Task;
+    loading: boolean;
+    error: string;
+    data: TaskCachedCookie | null;
+  } | null>(null);
   const [savedFilters, setSavedFilters] = useState<SavedFilter[]>(() => initialCached?.savedFilters ?? []);
   const [saveFilterOpen, setSaveFilterOpen] = useState(false);
   const [saveFilterName, setSaveFilterName] = useState('');
@@ -638,6 +646,21 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   };
 
   const isFavTask = (t: Task) => (t.tags || []).includes('fav');
+
+  const handleOpenCachedCookie = async (t: Task) => {
+    setCachedCookieDialog({ task: t, loading: true, error: '', data: null });
+    try {
+      const data = await api.getTaskCachedCookie(t.id);
+      setCachedCookieDialog({ task: t, loading: false, error: '', data });
+    } catch (err) {
+      setCachedCookieDialog({
+        task: t,
+        loading: false,
+        error: err instanceof Error ? err.message : String(err),
+        data: null,
+      });
+    }
+  };
 
   const handleToggleFav = async (t: Task) => {
     setFavTogglingId(t.id);
@@ -1246,7 +1269,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           noWrap
                           title={assertionLabel}
                         >
-                          {assertionLabel}
+                          {t.task_type !== "js" ? assertionLabel : "-"}
                         </Typography>
                         <Typography
                           variant="caption"
@@ -1255,7 +1278,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           sx={{ lineHeight: '20px' }}
                           noWrap
                         >
-                          {t.assertion_id ? 'Custom' : 'Default'}
+                          {t.task_type === "js" || t.assertion_id ? 'Custom' : 'Default'}
                         </Typography>
                       </TableCell>
 
@@ -1383,6 +1406,26 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                             }}
                           >
                             <HistoryIcon fontSize="small" />
+                          </IconButton>
+                          <IconButton
+                            size="small"
+                            color={
+                              t.has_cached_cookie
+                                ? t.cached_cookie_stale
+                                  ? 'warning'
+                                  : 'info'
+                                : 'default'
+                            }
+                            title={
+                              t.has_cached_cookie
+                                ? t.cached_cookie_stale
+                                  ? 'View cached cookies (stale)'
+                                  : 'View cached cookies'
+                                : 'View cached cookies (empty)'
+                            }
+                            onClick={() => handleOpenCachedCookie(t)}
+                          >
+                            <CookieIcon fontSize="small" />
                           </IconButton>
                           <IconButton size="small" title="Edit" onClick={() => openEdit(t)}>
                             <EditIcon fontSize="small" />
@@ -1764,6 +1807,117 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             </Button>
           )}
           <Button onClick={() => setDebugLogDialog(null)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={!!cachedCookieDialog}
+        onClose={() => setCachedCookieDialog(null)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle>
+          Cached Cookies — {cachedCookieDialog?.task.name}
+        </DialogTitle>
+        <DialogContent>
+          {cachedCookieDialog?.loading && (
+            <Box display="flex" justifyContent="center" py={4}>
+              <CircularProgress size={28} />
+            </Box>
+          )}
+          {cachedCookieDialog?.error && (
+            <Alert severity="error" sx={{ mt: 1 }}>
+              {cachedCookieDialog.error}
+            </Alert>
+          )}
+          {cachedCookieDialog?.data && (() => {
+            const d = cachedCookieDialog.data;
+            const cookiesByDomain = d.payload?.cookies || {};
+            const domainCount = Object.keys(cookiesByDomain).length;
+            const cookieCount = Object.values(cookiesByDomain).reduce(
+              (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+              0
+            );
+            const formattedJson = d.payload
+              ? JSON.stringify(d.payload, null, 2)
+              : d.raw_json || '';
+            return (
+              <Stack spacing={1.5} sx={{ mt: 1 }}>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+                  <Chip
+                    size="small"
+                    label={d.cache_cookie ? 'Cache Cookie: Enabled' : 'Cache Cookie: Disabled'}
+                    color={d.cache_cookie ? 'primary' : 'default'}
+                    variant="outlined"
+                  />
+                  {d.has_cached_cookie ? (
+                    <Chip
+                      size="small"
+                      label={d.stale ? 'Stale' : 'Fresh'}
+                      color={d.stale ? 'warning' : 'success'}
+                    />
+                  ) : (
+                    <Chip size="small" label="No Cached Data" variant="outlined" />
+                  )}
+                  {d.cached_cookie_source_id > 0 && (
+                    <Chip
+                      size="small"
+                      label={`Cookie Source #${d.cached_cookie_source_id}`}
+                      variant="outlined"
+                    />
+                  )}
+                  {d.has_cached_cookie && (
+                    <Chip
+                      size="small"
+                      label={`${cookieCount} cookie(s) / ${domainCount} domain(s)`}
+                      variant="outlined"
+                    />
+                  )}
+                </Stack>
+                {d.stale && d.has_cached_cookie && (
+                  <Alert severity="warning">
+                    This cached cookie is marked as stale because the previous run failed. The next run will fetch fresh cookies from the cookie source, and will only update this cache if the run succeeds.
+                  </Alert>
+                )}
+                {d.has_cached_cookie ? (
+                  <Box
+                    component="pre"
+                    sx={{
+                      p: 1.5,
+                      bgcolor: 'action.hover',
+                      borderRadius: 1,
+                      overflow: 'auto',
+                      maxHeight: 460,
+                      fontSize: 12,
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-all',
+                    }}
+                  >
+                    {formattedJson}
+                  </Box>
+                ) : (
+                  <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
+                    No cached cookies stored for this task.
+                  </Typography>
+                )}
+              </Stack>
+            );
+          })()}
+        </DialogContent>
+        <DialogActions>
+          {cachedCookieDialog?.data?.has_cached_cookie && (
+            <Button
+              onClick={() => {
+                const d = cachedCookieDialog.data;
+                if (!d) return;
+                const text = d.payload ? JSON.stringify(d.payload, null, 2) : d.raw_json;
+                navigator.clipboard?.writeText(text);
+              }}
+            >
+              Copy JSON
+            </Button>
+          )}
+          <Button onClick={() => setCachedCookieDialog(null)}>Close</Button>
         </DialogActions>
       </Dialog>
 

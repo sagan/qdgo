@@ -137,6 +137,8 @@ type Task struct {
 	Enabled            bool              `json:"enabled"`
 	DebugMode          bool              `json:"debug_mode"`
 	CacheCookie        bool              `json:"cache_cookie"`
+	HasCachedCookie    bool              `json:"has_cached_cookie"`
+	CachedCookieStale  bool              `json:"cached_cookie_stale"`
 	RealBrowser        bool              `json:"real_browser"`
 	LastRunAt          *time.Time        `json:"last_run_at"`
 	LastSuccessAt      *time.Time        `json:"last_success_at"`
@@ -934,7 +936,7 @@ func (s *Store) ListTasks() ([]Task, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_success_at, last_status, last_http_status,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, cached_cookies_json != '' AS has_cached_cookie, cached_cookie_stale, real_browser, last_run_at, last_success_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
 		FROM tasks ORDER BY id ASC
 	`)
@@ -958,7 +960,7 @@ func (s *Store) GetTask(id int64) (Task, error) {
 	row := s.db.QueryRow(`
 		SELECT id, name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, last_run_at, last_success_at, last_status, last_http_status,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, cached_cookies_json != '' AS has_cached_cookie, cached_cookie_stale, real_browser, last_run_at, last_success_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
 		FROM tasks WHERE id = ?
 	`, id)
@@ -1060,13 +1062,14 @@ func (s *Store) UpdateTask(t *Task) error {
 		    enabled = ?, debug_mode = ?, cache_cookie = ?, real_browser = ?,
 		    cached_cookie_source_id = CASE WHEN ? = 0 THEN 0 ELSE cached_cookie_source_id END,
 		    cached_cookies_json = CASE WHEN ? = 0 THEN '' ELSE cached_cookies_json END,
+		    cached_cookie_stale = CASE WHEN ? = 0 THEN 0 ELSE cached_cookie_stale END,
 		    updated_at = ?
 		WHERE id = ?
 	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.TemplateID, t.ProfileID, t.AssertionID, t.URL, t.Method,
 		marshalHeaders(t.Headers), t.Body, t.Script, t.Env, t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects),
 		t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword, t.FailureKeyword, t.NotifyPolicy,
 		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser),
-		boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), time.Now().UTC(), t.ID)
+		boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), time.Now().UTC(), t.ID)
 	if err != nil {
 		return err
 	}
@@ -1233,29 +1236,39 @@ func (s *Store) UpdateTaskRunResult(taskID int64, status string, httpStatus int,
 	return err
 }
 
-func (s *Store) GetTaskCookieCache(taskID int64) (int64, string, error) {
+func (s *Store) GetTaskCookieCache(taskID int64) (int64, string, bool, error) {
 	var csID int64
 	var cookiesJSON string
-	err := s.db.QueryRow(`SELECT cached_cookie_source_id, cached_cookies_json FROM tasks WHERE id = ?`, taskID).Scan(&csID, &cookiesJSON)
+	var stale int
+	err := s.db.QueryRow(`SELECT cached_cookie_source_id, cached_cookies_json, cached_cookie_stale FROM tasks WHERE id = ?`, taskID).Scan(&csID, &cookiesJSON, &stale)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", ErrNotFound
+		return 0, "", false, ErrNotFound
 	}
-	return csID, cookiesJSON, err
+	return csID, cookiesJSON, stale != 0, err
 }
 
 func (s *Store) SetTaskCookieCache(taskID int64, cookieSourceID int64, cookiesJSON string) error {
 	_, err := s.db.Exec(`
 		UPDATE tasks
-		SET cached_cookie_source_id = ?, cached_cookies_json = ?, updated_at = ?
+		SET cached_cookie_source_id = ?, cached_cookies_json = ?, cached_cookie_stale = 0, updated_at = ?
 		WHERE id = ?
 	`, cookieSourceID, cookiesJSON, time.Now().UTC(), taskID)
+	return err
+}
+
+func (s *Store) MarkTaskCookieCacheStale(taskID int64) error {
+	_, err := s.db.Exec(`
+		UPDATE tasks
+		SET cached_cookie_stale = 1, updated_at = ?
+		WHERE id = ? AND cached_cookies_json != ''
+	`, time.Now().UTC(), taskID)
 	return err
 }
 
 func (s *Store) ClearTaskCookieCache(taskID int64) error {
 	_, err := s.db.Exec(`
 		UPDATE tasks
-		SET cached_cookie_source_id = 0, cached_cookies_json = '', updated_at = ?
+		SET cached_cookie_source_id = 0, cached_cookies_json = '', cached_cookie_stale = 0, updated_at = ?
 		WHERE id = ?
 	`, time.Now().UTC(), taskID)
 	return err
@@ -1478,13 +1491,15 @@ func scanTask(row scanner) (Task, error) {
 	var enabled int
 	var debugMode int
 	var cacheCookie int
+	var hasCachedCookie int
+	var cachedCookieStale int
 	var realBrowser int
 	var lastRunAt sql.NullTime
 	var lastSuccessAt sql.NullTime
 	err := row.Scan(
 		&t.ID, &t.Name, &t.Note, &tagsJSON, &t.TaskType, &templateID, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script, &t.Env,
 		&t.CronExpr, &t.TimeoutSeconds, &followRedirects, &t.MaxRetries, &t.SuccessStatusCodes, &t.SuccessKeyword,
-		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &realBrowser, &lastRunAt, &lastSuccessAt, &t.LastStatus, &t.LastHTTPStatus,
+		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &hasCachedCookie, &cachedCookieStale, &realBrowser, &lastRunAt, &lastSuccessAt, &t.LastStatus, &t.LastHTTPStatus,
 		&t.LastMessage, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -1507,6 +1522,8 @@ func scanTask(row scanner) (Task, error) {
 	t.Enabled = enabled != 0
 	t.DebugMode = debugMode != 0
 	t.CacheCookie = cacheCookie != 0
+	t.HasCachedCookie = hasCachedCookie != 0
+	t.CachedCookieStale = cachedCookieStale != 0
 	t.RealBrowser = realBrowser != 0
 	if lastRunAt.Valid {
 		v := lastRunAt.Time

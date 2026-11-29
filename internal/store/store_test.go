@@ -244,16 +244,30 @@ func TestStoreCRUD(t *testing.T) {
 	if err := st.SetTaskCookieCache(task.ID, cs.ID, `{"cookies":{}}`); err != nil {
 		t.Fatalf("SetTaskCookieCache: %v", err)
 	}
-	gotCSID, gotJSON, err := st.GetTaskCookieCache(task.ID)
-	if err != nil || gotCSID != cs.ID || gotJSON != `{"cookies":{}}` {
-		t.Fatalf("GetTaskCookieCache: csID=%d json=%q err=%v", gotCSID, gotJSON, err)
+	gotCSID, gotJSON, gotStale, err := st.GetTaskCookieCache(task.ID)
+	if err != nil || gotCSID != cs.ID || gotJSON != `{"cookies":{}}` || gotStale {
+		t.Fatalf("GetTaskCookieCache: csID=%d json=%q stale=%v err=%v", gotCSID, gotJSON, gotStale, err)
+	}
+	if err := st.MarkTaskCookieCacheStale(task.ID); err != nil {
+		t.Fatalf("MarkTaskCookieCacheStale: %v", err)
+	}
+	gotCSID, gotJSON, gotStale, err = st.GetTaskCookieCache(task.ID)
+	if err != nil || gotCSID != cs.ID || gotJSON != `{"cookies":{}}` || !gotStale {
+		t.Fatalf("expected stale=true with preserved cache, got csID=%d json=%q stale=%v err=%v", gotCSID, gotJSON, gotStale, err)
+	}
+	if err := st.SetTaskCookieCache(task.ID, cs.ID, `{"cookies":{"a":[]}}`); err != nil {
+		t.Fatalf("SetTaskCookieCache refresh: %v", err)
+	}
+	gotCSID, gotJSON, gotStale, err = st.GetTaskCookieCache(task.ID)
+	if err != nil || gotCSID != cs.ID || gotJSON != `{"cookies":{"a":[]}}` || gotStale {
+		t.Fatalf("expected stale=false after refresh, got csID=%d json=%q stale=%v err=%v", gotCSID, gotJSON, gotStale, err)
 	}
 	if err := st.ClearTaskCookieCache(task.ID); err != nil {
 		t.Fatalf("ClearTaskCookieCache: %v", err)
 	}
-	gotCSID, gotJSON, err = st.GetTaskCookieCache(task.ID)
-	if err != nil || gotCSID != 0 || gotJSON != "" {
-		t.Fatalf("expected empty cookie cache after clear, got csID=%d json=%q err=%v", gotCSID, gotJSON, err)
+	gotCSID, gotJSON, gotStale, err = st.GetTaskCookieCache(task.ID)
+	if err != nil || gotCSID != 0 || gotJSON != "" || gotStale {
+		t.Fatalf("expected empty cookie cache after clear, got csID=%d json=%q stale=%v err=%v", gotCSID, gotJSON, gotStale, err)
 	}
 }
 

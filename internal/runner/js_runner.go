@@ -676,7 +676,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 
 			if p.State() == goja.PromiseStateRejected {
 				if task.CacheCookie && cm.isCloudCookie && lastStatus > 0 && runCtx.Err() == nil {
-					_ = r.store.ClearTaskCookieCache(task.ID)
+					_ = r.store.MarkTaskCookieCacheStale(task.ID)
 				}
 				return jsRunResult{
 					Success:     false,
@@ -697,7 +697,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 			r.saveTaskCookieCache(task.ID, cm.cookieSourceID, cm.payload)
 		}
 	} else if task.CacheCookie && cm.isCloudCookie && lastStatus > 0 && runCtx.Err() == nil {
-		_ = r.store.ClearTaskCookieCache(task.ID)
+		_ = r.store.MarkTaskCookieCacheStale(task.ID)
 	}
 	snippet := truncateSnippet(consoleBuf.String(), 1000)
 	if snippet == "" && lastStatus > 0 {
