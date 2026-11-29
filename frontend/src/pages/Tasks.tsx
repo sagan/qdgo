@@ -692,21 +692,24 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   };
 
   const handleClearCachedCookie = async (taskId: number) => {
+    if (!confirm(`Delete cookie cache of task #${taskId}?`)) {
+      return
+    }
     try {
       await api.clearTaskCachedCookie(taskId);
       setCachedCookieDialog((prev) =>
         prev && prev.task.id === taskId && prev.data
           ? {
-              ...prev,
-              data: {
-                ...prev.data,
-                has_cached_cookie: false,
-                cached_cookie_source_id: 0,
-                stale: false,
-                payload: null,
-                raw_json: '',
-              },
-            }
+            ...prev,
+            data: {
+              ...prev.data,
+              has_cached_cookie: false,
+              cached_cookie_source_id: 0,
+              stale: false,
+              payload: null,
+              raw_json: '',
+            },
+          }
           : prev
       );
       await load();
