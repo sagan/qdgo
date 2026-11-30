@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   AppBar,
@@ -24,53 +24,53 @@ import {
   alpha,
   createTheme,
   useMediaQuery,
-} from '@mui/material';
-import TaskAltIcon from '@mui/icons-material/TaskAlt';
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
-import CookieIcon from '@mui/icons-material/Cookie';
-import DataObjectIcon from '@mui/icons-material/DataObject';
-import RuleIcon from '@mui/icons-material/Rule';
-import LayersIcon from '@mui/icons-material/Layers';
-import HistoryIcon from '@mui/icons-material/History';
-import SettingsIcon from '@mui/icons-material/Settings';
-import MenuIcon from '@mui/icons-material/Menu';
-import CloseIcon from '@mui/icons-material/Close';
-import Brightness4Icon from '@mui/icons-material/Brightness4';
-import Brightness7Icon from '@mui/icons-material/Brightness7';
-import LogoutIcon from '@mui/icons-material/Logout';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+} from "@mui/material";
+import TaskAltIcon from "@mui/icons-material/TaskAlt";
+import PersonOutlineIcon from "@mui/icons-material/PersonOutline";
+import CookieIcon from "@mui/icons-material/Cookie";
+import DataObjectIcon from "@mui/icons-material/DataObject";
+import RuleIcon from "@mui/icons-material/Rule";
+import LayersIcon from "@mui/icons-material/Layers";
+import HistoryIcon from "@mui/icons-material/History";
+import SettingsIcon from "@mui/icons-material/Settings";
+import MenuIcon from "@mui/icons-material/Menu";
+import CloseIcon from "@mui/icons-material/Close";
+import Brightness4Icon from "@mui/icons-material/Brightness4";
+import Brightness7Icon from "@mui/icons-material/Brightness7";
+import LogoutIcon from "@mui/icons-material/Logout";
+import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 
-import { version as VERSION } from "../package.json"
-import { api, AuthStatus } from './api/client';
-import { NavigationCacheContext, pageCache } from './utils/pageCache';
-import Tasks from './pages/Tasks';
-import Profiles from './pages/Profiles';
-import CookieSources from './pages/CookieSources';
-import Envs from './pages/Envs';
-import Assertions from './pages/Assertions';
-import Templates from './pages/Templates';
-import Logs from './pages/Logs';
-import SettingsPage from './pages/Settings';
+import { version as VERSION } from "../package.json";
+import { api, AuthStatus } from "./api/client";
+import { NavigationCacheContext, pageCache } from "./utils/pageCache";
+import Tasks from "./pages/Tasks";
+import Profiles from "./pages/Profiles";
+import CookieSources from "./pages/CookieSources";
+import Envs from "./pages/Envs";
+import Assertions from "./pages/Assertions";
+import Templates from "./pages/Templates";
+import Logs from "./pages/Logs";
+import SettingsPage from "./pages/Settings";
 
 const drawerWidth = 250;
 
-type NavKey = 'tasks' | 'templates' | 'profiles' | 'cookies' | 'envs' | 'assertions' | 'logs' | 'settings';
+type NavKey = "tasks" | "templates" | "profiles" | "cookies" | "envs" | "assertions" | "logs" | "settings";
 
 const NAV_ITEMS: { key: NavKey; path: string; label: string; icon: React.ReactNode }[] = [
-  { key: 'tasks', path: '/tasks', label: 'Tasks', icon: <TaskAltIcon fontSize="small" /> },
-  { key: 'templates', path: '/templates', label: 'Templates', icon: <LayersIcon fontSize="small" /> },
-  { key: 'profiles', path: '/profiles', label: 'Profiles', icon: <PersonOutlineIcon fontSize="small" /> },
-  { key: 'cookies', path: '/cookies', label: 'Cookies', icon: <CookieIcon fontSize="small" /> },
-  { key: 'envs', path: '/envs', label: 'Envs', icon: <DataObjectIcon fontSize="small" /> },
-  { key: 'assertions', path: '/assertions', label: 'Assertions', icon: <RuleIcon fontSize="small" /> },
-  { key: 'logs', path: '/logs', label: 'Logs', icon: <HistoryIcon fontSize="small" /> },
-  { key: 'settings', path: '/settings', label: 'Settings', icon: <SettingsIcon fontSize="small" /> },
+  { key: "tasks", path: "/tasks", label: "Tasks", icon: <TaskAltIcon fontSize="small" /> },
+  { key: "templates", path: "/templates", label: "Templates", icon: <LayersIcon fontSize="small" /> },
+  { key: "profiles", path: "/profiles", label: "Profiles", icon: <PersonOutlineIcon fontSize="small" /> },
+  { key: "cookies", path: "/cookies", label: "Cookies", icon: <CookieIcon fontSize="small" /> },
+  { key: "envs", path: "/envs", label: "Envs", icon: <DataObjectIcon fontSize="small" /> },
+  { key: "assertions", path: "/assertions", label: "Assertions", icon: <RuleIcon fontSize="small" /> },
+  { key: "logs", path: "/logs", label: "Logs", icon: <HistoryIcon fontSize="small" /> },
+  { key: "settings", path: "/settings", label: "Settings", icon: <SettingsIcon fontSize="small" /> },
 ];
 
 function pathToNavKey(pathname: string): NavKey {
-  const clean = pathname.replace(/\/+$/, '') || '/';
+  const clean = pathname.replace(/\/+$/, "") || "/";
   const found = NAV_ITEMS.find((item) => item.path === clean);
-  return found ? found.key : 'tasks';
+  return found ? found.key : "tasks";
 }
 
 export default function App() {
@@ -84,10 +84,10 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [tokenInput, setTokenInput] = useState('');
-  const [loginError, setLoginError] = useState('');
+  const [tokenInput, setTokenInput] = useState("");
+  const [loginError, setLoginError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
-  const isMobile = useMediaQuery('(max-width:900px)');
+  const isMobile = useMediaQuery("(max-width:900px)");
 
   const setMainScrollRef = useCallback((el: HTMLDivElement | null) => {
     mainScrollRef.current = el;
@@ -104,14 +104,14 @@ export default function App() {
     isTransitioningRef.current = false;
   }, []);
 
-  const navigate = useCallback((key: NavKey, query = '') => {
-    const basePath = NAV_ITEMS.find((i) => i.key === key)?.path || '/tasks';
+  const navigate = useCallback((key: NavKey, query = "") => {
+    const basePath = NAV_ITEMS.find((i) => i.key === key)?.path || "/tasks";
     const target = query ? `${basePath}?${query}` : basePath;
     if (window.location.pathname + window.location.search !== target) {
       const pos = pageCache.getScrollPosition();
       pageCache.saveScroll(pageCache.getCurrentUrl(), pos.x, pos.y);
       isTransitioningRef.current = true;
-      window.history.pushState({}, '', target);
+      window.history.pushState({}, "", target);
       if (mainScrollRef.current) {
         mainScrollRef.current.scrollTo(0, 0);
       } else {
@@ -127,11 +127,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if ('scrollRestoration' in window.history) {
-      window.history.scrollRestoration = 'manual';
+    if ("scrollRestoration" in window.history) {
+      window.history.scrollRestoration = "manual";
     }
-    if (window.location.pathname === '/' || window.location.pathname === '') {
-      window.history.replaceState({}, '', '/tasks');
+    if (window.location.pathname === "/" || window.location.pathname === "") {
+      window.history.replaceState({}, "", "/tasks");
     }
     const onPopState = () => {
       isTransitioningRef.current = true;
@@ -141,9 +141,9 @@ export default function App() {
         isTransitioningRef.current = false;
       }, 200);
     };
-    window.addEventListener('popstate', onPopState);
+    window.addEventListener("popstate", onPopState);
     return () => {
-      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener("popstate", onPopState);
     };
   }, []);
 
@@ -160,9 +160,9 @@ export default function App() {
     () =>
       createTheme({
         palette: {
-          mode: darkMode ? 'dark' : 'light',
-          primary: { main: '#2563eb' },
-          secondary: { main: '#0891b2' },
+          mode: darkMode ? "dark" : "light",
+          primary: { main: "#2563eb" },
+          secondary: { main: "#0891b2" },
         },
         shape: { borderRadius: 8 },
       }),
@@ -173,19 +173,17 @@ export default function App() {
     api
       .authStatus()
       .then(setAuth)
-      .catch(() =>
-        setAuth({ authenticated: false, admin_configured: false, mcp_configured: false }),
-      );
+      .catch(() => setAuth({ authenticated: false, admin_configured: false, mcp_configured: false }));
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoggingIn(true);
-    setLoginError('');
+    setLoginError("");
     try {
       const status = await api.login(tokenInput.trim());
       setAuth(status);
-      setTokenInput('');
+      setTokenInput("");
     } catch (err: unknown) {
       setLoginError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -200,8 +198,8 @@ export default function App() {
   };
 
   const drawerContent = (
-    <Box sx={{ p: 1.5, display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 0.5, pb: 1 }}>
+    <Box sx={{ p: 1.5, display: "flex", flexDirection: "column", height: "100%" }}>
+      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", px: 0.5, pb: 1 }}>
         <Typography variant="h6" fontWeight={700} noWrap>
           qdgo v{VERSION}
         </Typography>
@@ -228,21 +226,21 @@ export default function App() {
               sx={{
                 borderRadius: 1,
                 mb: 0.5,
-                color: isActive ? 'primary.main' : 'text.primary',
-                '&.Mui-selected': {
-                  bgcolor: (t) => alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.16 : 0.1),
-                  '&:hover': {
-                    bgcolor: (t) => alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.24 : 0.16),
+                color: isActive ? "primary.main" : "text.primary",
+                "&.Mui-selected": {
+                  bgcolor: (t) => alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.16 : 0.1),
+                  "&:hover": {
+                    bgcolor: (t) => alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.24 : 0.16),
                   },
                 },
               }}
             >
-              <ListItemIcon sx={{ minWidth: 36, color: isActive ? 'primary.main' : 'text.secondary' }}>
+              <ListItemIcon sx={{ minWidth: 36, color: isActive ? "primary.main" : "text.secondary" }}>
                 {item.icon}
               </ListItemIcon>
               <ListItemText
                 primary={item.label}
-                primaryTypographyProps={{ fontSize: '0.9rem', fontWeight: isActive ? 700 : 500 }}
+                primaryTypographyProps={{ fontSize: "0.9rem", fontWeight: isActive ? 700 : 500 }}
               />
             </ListItemButton>
           );
@@ -256,10 +254,10 @@ export default function App() {
       <CssBaseline />
       <GlobalStyles
         styles={{
-          'html, body': {
-            overflow: 'hidden',
-            height: '100%',
-            overscrollBehavior: 'none',
+          "html, body": {
+            overflow: "hidden",
+            height: "100%",
+            overscrollBehavior: "none",
           },
         }}
       />
@@ -276,7 +274,7 @@ export default function App() {
           bgcolor="background.default"
           p={2}
         >
-          <Card sx={{ maxWidth: 420, width: '100%' }}>
+          <Card sx={{ maxWidth: 420, width: "100%" }}>
             <CardContent sx={{ p: 4 }}>
               <form onSubmit={handleLogin}>
                 <Stack spacing={2.5}>
@@ -288,8 +286,8 @@ export default function App() {
                   </Box>
                   {!auth.admin_configured && (
                     <Alert severity="info">
-                      No persistent admin token is set yet. Enter the ephemeral token printed to{' '}
-                      <code>stderr</code> on startup, then set a permanent token in Settings.
+                      No persistent admin token is set yet. Enter the ephemeral token printed to <code>stderr</code> on
+                      startup, then set a permanent token in Settings.
                     </Alert>
                   )}
                   {loginError && <Alert severity="error">{loginError}</Alert>}
@@ -301,13 +299,8 @@ export default function App() {
                     fullWidth
                     autoFocus
                   />
-                  <Button
-                    type="submit"
-                    variant="contained"
-                    size="large"
-                    disabled={loggingIn || !tokenInput.trim()}
-                  >
-                    {loggingIn ? 'Signing in...' : 'Sign In'}
+                  <Button type="submit" variant="contained" size="large" disabled={loggingIn || !tokenInput.trim()}>
+                    {loggingIn ? "Signing in..." : "Sign In"}
                   </Button>
                 </Stack>
               </form>
@@ -315,21 +308,21 @@ export default function App() {
           </Card>
         </Box>
       ) : (
-        <Box sx={{ display: 'flex', flexDirection: 'column', height: '100dvh', overflow: 'hidden' }}>
+        <Box sx={{ display: "flex", flexDirection: "column", height: "100dvh", overflow: "hidden" }}>
           <AppBar
             position="static"
             elevation={0}
             sx={{
-              bgcolor: 'background.paper',
-              color: 'text.primary',
+              bgcolor: "background.paper",
+              color: "text.primary",
               borderBottom: 1,
-              borderColor: 'divider',
+              borderColor: "divider",
               zIndex: (t) => t.zIndex.appBar,
-              overflowX: 'auto',
+              overflowX: "auto",
             }}
           >
-            <Toolbar variant="dense" sx={{ minHeight: { xs: 52, sm: 56 }, justifyContent: 'space-between', gap: 1 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+            <Toolbar variant="dense" sx={{ minHeight: { xs: 52, sm: 56 }, justifyContent: "space-between", gap: 1 }}>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
                 {isMobile && (
                   <IconButton
                     color="inherit"
@@ -344,14 +337,14 @@ export default function App() {
                   variant="subtitle1"
                   fontWeight={700}
                   noWrap
-                  onClick={() => navigate('tasks')}
-                  sx={{ cursor: 'pointer', userSelect: 'none' }}
+                  onClick={() => navigate("tasks")}
+                  sx={{ cursor: "pointer", userSelect: "none" }}
                 >
                   qdgo v{VERSION}
                 </Typography>
 
                 {!isMobile && (
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, ml: 1.5 }}>
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, ml: 1.5 }}>
                     {NAV_ITEMS.map((item) => {
                       const isActive = nav === item.key;
                       return (
@@ -369,23 +362,23 @@ export default function App() {
                           sx={{
                             px: 1.1,
                             py: 0.65,
-                            minWidth: 'auto',
+                            minWidth: "auto",
                             borderRadius: 1,
-                            fontSize: '0.82rem',
+                            fontSize: "0.82rem",
                             fontWeight: isActive ? 700 : 500,
-                            textTransform: 'none',
-                            whiteSpace: 'nowrap',
-                            color: isActive ? 'primary.main' : 'text.secondary',
+                            textTransform: "none",
+                            whiteSpace: "nowrap",
+                            color: isActive ? "primary.main" : "text.secondary",
                             bgcolor: (t) =>
                               isActive
-                                ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.16 : 0.1)
-                                : 'transparent',
-                            '&:hover': {
+                                ? alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.16 : 0.1)
+                                : "transparent",
+                            "&:hover": {
                               bgcolor: (t) =>
                                 isActive
-                                  ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.24 : 0.16)
+                                  ? alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.24 : 0.16)
                                   : t.palette.action.hover,
-                              color: isActive ? 'primary.main' : 'text.primary',
+                              color: isActive ? "primary.main" : "text.primary",
                             },
                           }}
                         >
@@ -397,7 +390,7 @@ export default function App() {
                 )}
               </Box>
 
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexShrink: 0 }}>
                 <IconButton color="inherit" onClick={() => setDarkMode(!darkMode)} title="Toggle theme">
                   {darkMode ? <Brightness7Icon /> : <Brightness4Icon />}
                 </IconButton>
@@ -414,7 +407,7 @@ export default function App() {
               variant="temporary"
               open={mobileOpen}
               onClose={() => setMobileOpen(false)}
-              sx={{ '& .MuiDrawer-paper': { width: drawerWidth, boxSizing: 'border-box' } }}
+              sx={{ "& .MuiDrawer-paper": { width: drawerWidth, boxSizing: "border-box" } }}
             >
               {drawerContent}
             </Drawer>
@@ -428,20 +421,20 @@ export default function App() {
               flex: 1,
               minHeight: 0,
               minWidth: 0,
-              overflowY: 'auto',
-              overscrollBehaviorY: 'contain',
+              overflowY: "auto",
+              overscrollBehaviorY: "contain",
               p: { xs: 1.5, sm: 2.5 },
             }}
           >
             <NavigationCacheContext.Provider value={navCacheValue}>
-              {nav === 'tasks' && <Tasks onViewLogs={(taskId) => navigate('logs', `task_id=${taskId}`)} />}
-              {nav === 'templates' && <Templates />}
-              {nav === 'profiles' && <Profiles />}
-              {nav === 'cookies' && <CookieSources />}
-              {nav === 'envs' && <Envs />}
-              {nav === 'assertions' && <Assertions />}
-              {nav === 'logs' && <Logs />}
-              {nav === 'settings' && <SettingsPage />}
+              {nav === "tasks" && <Tasks onViewLogs={(taskId) => navigate("logs", `task_id=${taskId}`)} />}
+              {nav === "templates" && <Templates />}
+              {nav === "profiles" && <Profiles />}
+              {nav === "cookies" && <CookieSources />}
+              {nav === "envs" && <Envs />}
+              {nav === "assertions" && <Assertions />}
+              {nav === "logs" && <Logs />}
+              {nav === "settings" && <SettingsPage />}
             </NavigationCacheContext.Provider>
           </Box>
         </Box>

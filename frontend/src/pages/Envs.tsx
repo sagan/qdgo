@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -19,17 +19,17 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Tooltip,
   Typography,
-} from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import EditIcon from '@mui/icons-material/Edit';
-import DeleteIcon from '@mui/icons-material/Delete';
-import VisibilityIcon from '@mui/icons-material/Visibility';
-import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
-import { api, Env } from '../api/client';
-import { useDirtyFormDialog } from '../utils/dirtyDialog';
+} from "@mui/material";
+import AddIcon from "@mui/icons-material/Add";
+import EditIcon from "@mui/icons-material/Edit";
+import DeleteIcon from "@mui/icons-material/Delete";
+import VisibilityIcon from "@mui/icons-material/Visibility";
+import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
+import { api, Env } from "../api/client";
+import { useDirtyFormDialog } from "../utils/dirtyDialog";
+import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 interface VarRow {
   key: string;
@@ -44,9 +44,9 @@ interface EnvForm {
 }
 
 const emptyEnv: EnvForm = {
-  name: '',
-  description: '',
-  rows: [{ key: '', value: '' }],
+  name: "",
+  description: "",
+  rows: [{ key: "", value: "" }],
 };
 
 export default function Envs() {
@@ -55,12 +55,12 @@ export default function Envs() {
   const [showValues, setShowValues] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Env | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState("");
 
   const load = async () => {
     try {
       setEnvs(await api.listEnvs());
-      setError('');
+      setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -72,7 +72,7 @@ export default function Envs() {
 
   const openCreate = () => {
     setShowValues(true);
-    openWith({ name: '', description: '', rows: [{ key: '', value: '' }] });
+    openWith({ name: "", description: "", rows: [{ key: "", value: "" }] });
   };
 
   const openEdit = (env: Env) => {
@@ -82,14 +82,11 @@ export default function Envs() {
       id: env.id,
       name: env.name,
       description: env.description,
-      rows:
-        entries.length > 0
-          ? entries.map(([key, value]) => ({ key, value }))
-          : [{ key: '', value: '' }],
+      rows: entries.length > 0 ? entries.map(([key, value]) => ({ key, value })) : [{ key: "", value: "" }],
     });
   };
 
-  const handleRowChange = (index: number, field: 'key' | 'value', val: string) => {
+  const handleRowChange = (index: number, field: "key" | "value", val: string) => {
     setForm((prev) => {
       const next = [...prev.rows];
       next[index] = { ...next[index], [field]: val };
@@ -98,13 +95,13 @@ export default function Envs() {
   };
 
   const handleAddRow = () => {
-    setForm((prev) => ({ ...prev, rows: [...prev.rows, { key: '', value: '' }] }));
+    setForm((prev) => ({ ...prev, rows: [...prev.rows, { key: "", value: "" }] }));
   };
 
   const handleRemoveRow = (index: number) => {
     setForm((prev) => {
       const next = prev.rows.filter((_, i) => i !== index);
-      return { ...prev, rows: next.length > 0 ? next : [{ key: '', value: '' }] };
+      return { ...prev, rows: next.length > 0 ? next : [{ key: "", value: "" }] };
     });
   };
 
@@ -157,8 +154,8 @@ export default function Envs() {
             Envs
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Key-value variable stores (e.g. API tokens, non-cookie secrets) attached to Profiles and expanded in URL tasks via{' '}
-            <code>{'${VAR}'}</code> or <code>{'${VAR:-default}'}</code>.
+            Key-value variable stores (e.g. API tokens, non-cookie secrets) attached to Profiles and expanded in URL
+            tasks via <code>{"${VAR}"}</code> or <code>{"${VAR:-default}"}</code>.
           </Typography>
         </Box>
         <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate} sx={{ flexShrink: 0 }}>
@@ -172,99 +169,90 @@ export default function Envs() {
         <TableContainer>
           <Table size="small" sx={{ minWidth: 640 }}>
             <TableHead>
-              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+              <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
                 <TableCell>Name</TableCell>
                 <TableCell>Variables</TableCell>
                 <TableCell align="right">Actions</TableCell>
               </TableRow>
             </TableHead>
-          <TableBody>
-            {envs.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={3} align="center" sx={{ py: 4 }}>
-                  <Typography color="text.secondary">
-                    No Envs yet. Create an Env to store tokens or variables for your Profiles.
-                  </Typography>
-                </TableCell>
-              </TableRow>
-            ) : (
-              envs.map((env) => {
-                const keys = Object.keys(env.vars || {}).sort();
-                const profileCount = env.profile_count ?? 0;
-                const deleteDisabled = profileCount > 0;
-                const deleteTooltip = deleteDisabled
-                  ? `Cannot delete: ${profileCount} profile(s) using this env`
-                  : 'Delete Env';
-                return (
-                  <TableRow key={env.id}>
-                    <TableCell>
-                      <Typography fontWeight={600}>{env.name}</Typography>
-                      {env.description && (
-                        <Typography variant="caption" color="text.secondary">
-                          {env.description}
-                        </Typography>
-                      )}
-                      <Typography variant="caption" display="block" color="text.secondary">
-                        Profiles: {profileCount}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>
-                      <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                        <Chip
-                          size="small"
-                          label={`${keys.length} var${keys.length === 1 ? '' : 's'}`}
-                          color="primary"
-                          variant="outlined"
-                        />
-                        {keys.slice(0, 6).map((k) => (
-                          <Chip
-                            key={k}
-                            size="small"
-                            label={k}
-                            sx={{ fontFamily: 'monospace' }}
-                          />
-                        ))}
-                        {keys.length > 6 && (
-                          <Chip size="small" label={`+${keys.length - 6} more`} variant="outlined" />
+            <TableBody>
+              {envs.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={3} align="center" sx={{ py: 4 }}>
+                    <Typography color="text.secondary">
+                      No Envs yet. Create an Env to store tokens or variables for your Profiles.
+                    </Typography>
+                  </TableCell>
+                </TableRow>
+              ) : (
+                envs.map((env) => {
+                  const keys = Object.keys(env.vars || {}).sort();
+                  const profileCount = env.profile_count ?? 0;
+                  const deleteDisabled = profileCount > 0;
+                  const deleteTooltip = deleteDisabled
+                    ? `Cannot delete: ${profileCount} profile(s) using this env`
+                    : "Delete Env";
+                  return (
+                    <TableRow key={env.id}>
+                      <TableCell>
+                        <Typography fontWeight={600}>{env.name}</Typography>
+                        {env.description && (
+                          <Typography variant="caption" color="text.secondary">
+                            {env.description}
+                          </Typography>
                         )}
-                      </Stack>
-                    </TableCell>
-                    <TableCell align="right">
-                      <IconButton onClick={() => openEdit(env)} title="Edit Env & Variables">
-                        <EditIcon />
-                      </IconButton>
-                      <Tooltip title={deleteTooltip}>
-                        <span>
-                          <IconButton
-                            color="error"
-                            disabled={deleteDisabled}
-                            onClick={() => setDeleteTarget(env)}
-                          >
-                            <DeleteIcon />
-                          </IconButton>
-                        </span>
-                      </Tooltip>
-                    </TableCell>
-                  </TableRow>
-                );
-              })
-            )}
-          </TableBody>
+                        <Typography variant="caption" display="block" color="text.secondary">
+                          Profiles: {profileCount}
+                        </Typography>
+                      </TableCell>
+                      <TableCell>
+                        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                          <Chip
+                            size="small"
+                            label={`${keys.length} var${keys.length === 1 ? "" : "s"}`}
+                            color="primary"
+                            variant="outlined"
+                          />
+                          {keys.slice(0, 6).map((k) => (
+                            <Chip key={k} size="small" label={k} sx={{ fontFamily: "monospace" }} />
+                          ))}
+                          {keys.length > 6 && (
+                            <Chip size="small" label={`+${keys.length - 6} more`} variant="outlined" />
+                          )}
+                        </Stack>
+                      </TableCell>
+                      <TableCell align="right">
+                        <IconButton onClick={() => openEdit(env)} title="Edit Env & Variables">
+                          <EditIcon />
+                        </IconButton>
+                        <Tooltip title={deleteTooltip}>
+                          <span>
+                            <IconButton color="error" disabled={deleteDisabled} onClick={() => setDeleteTarget(env)}>
+                              <DeleteIcon />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
           </Table>
         </TableContainer>
       </Card>
 
       <Dialog {...dialogProps} maxWidth="md" fullWidth>
-        <DialogTitle>{form.id ? 'Edit Env' : 'Create Env'}</DialogTitle>
+        <DialogTitle>{form.id ? "Edit Env" : "Create Env"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
-            <TextField
+            <TextFieldWithCopy
               label="Env Name *"
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Description"
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
@@ -277,7 +265,7 @@ export default function Envs() {
                   Variables (Key / Value)
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  Use <code>{'${VAR}'}</code> or <code>{'${VAR:-default}'}</code> in URL, Headers, or Body of url tasks.
+                  Use <code>{"${VAR}"}</code> or <code>{"${VAR:-default}"}</code> in URL, Headers, or Body of url tasks.
                 </Typography>
               </Box>
               <Stack direction="row" spacing={1}>
@@ -286,7 +274,7 @@ export default function Envs() {
                   startIcon={showValues ? <VisibilityOffIcon /> : <VisibilityIcon />}
                   onClick={() => setShowValues((v) => !v)}
                 >
-                  {showValues ? 'Hide Values' : 'Show Values'}
+                  {showValues ? "Hide Values" : "Show Values"}
                 </Button>
                 <Button size="small" variant="outlined" startIcon={<AddIcon />} onClick={handleAddRow}>
                   Add Variable
@@ -296,21 +284,21 @@ export default function Envs() {
             <Stack spacing={1.25}>
               {form.rows.map((row, idx) => (
                 <Stack key={idx} direction="row" spacing={1} alignItems="center">
-                  <TextField
+                  <TextFieldWithCopy
                     size="small"
                     label="Key"
                     placeholder="API_TOKEN"
                     value={row.key}
-                    onChange={(e) => handleRowChange(idx, 'key', e.target.value)}
+                    onChange={(e) => handleRowChange(idx, "key", e.target.value)}
                     sx={{ flex: 1 }}
-                    inputProps={{ style: { fontFamily: 'monospace' } }}
+                    inputProps={{ style: { fontFamily: "monospace" } }}
                   />
-                  <TextField
+                  <TextFieldWithCopy
                     size="small"
                     label="Value"
-                    type={showValues ? 'text' : 'password'}
+                    type={showValues ? "text" : "password"}
                     value={row.value}
-                    onChange={(e) => handleRowChange(idx, 'value', e.target.value)}
+                    onChange={(e) => handleRowChange(idx, "value", e.target.value)}
                     sx={{ flex: 2 }}
                     InputProps={{
                       endAdornment: !showValues ? (
@@ -322,12 +310,7 @@ export default function Envs() {
                       ) : undefined,
                     }}
                   />
-                  <IconButton
-                    size="small"
-                    color="error"
-                    onClick={() => handleRemoveRow(idx)}
-                    title="Remove variable"
-                  >
+                  <IconButton size="small" color="error" onClick={() => handleRemoveRow(idx)} title="Remove variable">
                     <DeleteIcon fontSize="small" />
                   </IconButton>
                 </Stack>
@@ -343,29 +326,20 @@ export default function Envs() {
         </DialogActions>
       </Dialog>
 
-      <Dialog
-        open={!!deleteTarget}
-        onClose={() => !deleting && setDeleteTarget(null)}
-        maxWidth="xs"
-        fullWidth
-      >
+      <Dialog open={!!deleteTarget} onClose={() => !deleting && setDeleteTarget(null)} maxWidth="xs" fullWidth>
         <DialogTitle>Delete Env</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete env &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+            Are you sure you want to delete env &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action
+            cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
             Cancel
           </Button>
-          <Button
-            color="error"
-            variant="contained"
-            onClick={confirmDelete}
-            disabled={deleting}
-          >
-            {deleting ? 'Deleting...' : 'Delete'}
+          <Button color="error" variant="contained" onClick={confirmDelete} disabled={deleting}>
+            {deleting ? "Deleting..." : "Delete"}
           </Button>
         </DialogActions>
       </Dialog>

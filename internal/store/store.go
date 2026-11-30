@@ -56,6 +56,7 @@ type CookieSource struct {
 	Type         string    `json:"type"` // "cloudcookie" | "cookie_store" | "none"
 	ServerURL    string    `json:"server_url"`
 	E2EKey       string    `json:"e2e_key"`
+	ClientID     string    `json:"client_id,omitempty"`
 	Slot         uint32    `json:"slot"` // 0 = auto-discover
 	ProfileCount int       `json:"profile_count"`
 	CreatedAt    time.Time `json:"created_at"`

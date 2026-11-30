@@ -378,6 +378,15 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 
 // --- Cookies ---
 
+func populateCookieSourceClientID(cs *store.CookieSource) {
+	if cs == nil || cs.Type != "cloudcookie" || strings.TrimSpace(cs.E2EKey) == "" {
+		return
+	}
+	if clientID, err := cloudcookie.DeriveClientID(cs.E2EKey); err == nil {
+		cs.ClientID = clientID
+	}
+}
+
 func (s *Server) handleListCookieSources(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListCookieSources()
 	if err != nil {
@@ -386,6 +395,9 @@ func (s *Server) handleListCookieSources(w http.ResponseWriter, r *http.Request)
 	}
 	if items == nil {
 		items = []store.CookieSource{}
+	}
+	for i := range items {
+		populateCookieSourceClientID(&items[i])
 	}
 	writeJSON(w, http.StatusOK, items)
 }
@@ -400,6 +412,7 @@ func (s *Server) handleCreateCookieSource(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	populateCookieSourceClientID(&cs)
 	writeJSON(w, http.StatusCreated, cs)
 }
 
@@ -423,6 +436,7 @@ func (s *Server) handleUpdateCookieSource(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	populateCookieSourceClientID(&cs)
 	writeJSON(w, http.StatusOK, cs)
 }
 

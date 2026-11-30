@@ -72,6 +72,19 @@ func DeriveKeys(rootKey [32]byte) (Keys, error) {
 	return keys, nil
 }
 
+// DeriveClientID derives the CloudCookie client_id from a 64-character hex root key.
+func DeriveClientID(e2eKey string) (string, error) {
+	rootKey, err := ParseRootKey(e2eKey)
+	if err != nil {
+		return "", err
+	}
+	keys, err := DeriveKeys(rootKey)
+	if err != nil {
+		return "", err
+	}
+	return keys.ClientID, nil
+}
+
 // GenerateNonce generates a 16-byte CSPRNG nonce encoded as 32 lowercase hex chars.
 func GenerateNonce() (string, error) {
 	var b [16]byte

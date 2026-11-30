@@ -23,6 +23,7 @@ import SaveIcon from "@mui/icons-material/Save";
 import SendIcon from "@mui/icons-material/Send";
 import KeyIcon from "@mui/icons-material/Key";
 import { api, AuthStatus, Settings } from "../api/client";
+import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 export default function SettingsPage() {
   const [cfg, setCfg] = useState<Settings>({
@@ -83,9 +84,7 @@ export default function SettingsPage() {
     try {
       const res = await api.updateAuthSettings({
         current_admin_token: currentAdminToken.trim(),
-        ...(resetTarget === "admin"
-          ? { generate_admin_token: true }
-          : { generate_mcp_token: true }),
+        ...(resetTarget === "admin" ? { generate_admin_token: true } : { generate_mcp_token: true }),
       });
       setAuthStatus((prev) => ({
         authenticated: prev?.authenticated ?? true,
@@ -155,13 +154,13 @@ export default function SettingsPage() {
             <Typography variant="h6" fontWeight={600}>
               Telegram Bot Notifications
             </Typography>
-            <TextField
+            <TextFieldWithCopy
               label="Telegram Bot Token"
               value={cfg.telegram_bot_token}
               onChange={(e) => setCfg({ ...cfg, telegram_bot_token: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Telegram Chat ID"
               value={cfg.telegram_chat_id}
               onChange={(e) => setCfg({ ...cfg, telegram_chat_id: e.target.value })}
@@ -203,9 +202,10 @@ export default function SettingsPage() {
               Real Browser Mode (CDP)
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              Optional: connect to your own headless Chrome/Chromium instance via Chrome DevTools Protocol (CDP) for tasks with Real Browser enabled.
+              Optional: connect to your own headless Chrome/Chromium instance via Chrome DevTools Protocol (CDP) for
+              tasks with Real Browser enabled.
             </Typography>
-            <TextField
+            <TextFieldWithCopy
               label="Browser CDP URL"
               placeholder="http://127.0.0.1:9222"
               helperText="HTTP or WebSocket CDP endpoint (e.g. http://127.0.0.1:9222)"
@@ -323,21 +323,14 @@ export default function SettingsPage() {
             </Typography>
             <Typography variant="subtitle2">Streamable HTTP Endpoint:</Typography>
             <Box component="pre" sx={{ p: 1.5, bgcolor: "action.hover", borderRadius: 1, fontSize: 13 }}>
-              {mcpURL}
+              <TextFieldWithCopy fullWidth size="small" value={mcpURL} />
             </Box>
           </Stack>
         </CardContent>
       </Card>
 
-      <Dialog
-        open={resetTarget !== null}
-        onClose={() => !resetting && setResetTarget(null)}
-        maxWidth="xs"
-        fullWidth
-      >
-        <DialogTitle>
-          {resetTarget === "admin" ? "Reset Admin Token" : "Reset MCP Bearer Token"}
-        </DialogTitle>
+      <Dialog open={resetTarget !== null} onClose={() => !resetting && setResetTarget(null)} maxWidth="xs" fullWidth>
+        <DialogTitle>{resetTarget === "admin" ? "Reset Admin Token" : "Reset MCP Bearer Token"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <Typography variant="body2" color="text.secondary">

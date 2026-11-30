@@ -28,6 +28,7 @@ export interface CookieSource {
   type: "cloudcookie" | "cookie_store" | "none";
   server_url: string;
   e2e_key: string;
+  client_id?: string;
   slot: number;
   profile_count?: number;
   created_at: string;

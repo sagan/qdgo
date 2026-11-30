@@ -17,7 +17,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Tooltip,
   Typography,
 } from "@mui/material";
@@ -26,6 +25,7 @@ import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import { api, Assertion } from "../api/client";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
+import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 interface AssertionForm {
   id?: number;
@@ -119,84 +119,84 @@ export default function Assertions() {
                 <TableCell align="right">Actions</TableCell>
               </TableRow>
             </TableHead>
-          <TableBody>
-            {assertions.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
-                  <Typography color="text.secondary">
-                    No reusable assertions yet. Create one to share assertion rules across tasks.
-                  </Typography>
-                </TableCell>
-              </TableRow>
-            ) : (
-              assertions.map((a) => {
-                const taskCount = a.task_count ?? 0;
-                const deleteDisabled = taskCount > 0;
-                const deleteTooltip = deleteDisabled
-                  ? `Cannot delete: ${taskCount} task(s) using this assertion`
-                  : "Delete assertion";
-                return (
-                <TableRow key={a.id}>
-                  <TableCell>
-                    <Typography fontWeight={600}>{a.name}</Typography>
-                    {a.description && (
-                      <Typography variant="caption" color="text.secondary">
-                        {a.description}
-                      </Typography>
-                    )}
-                    <Typography variant="caption" display="block" color="text.secondary">
-                      Tasks: {taskCount}
+            <TableBody>
+              {assertions.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
+                    <Typography color="text.secondary">
+                      No reusable assertions yet. Create one to share assertion rules across tasks.
                     </Typography>
                   </TableCell>
-                  <TableCell>
-                    {a.status_codes ? (
-                      <Chip size="small" label={a.status_codes} color="primary" variant="outlined" />
-                    ) : (
-                      "-"
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <code>{a.body_regex || "-"}</code>
-                  </TableCell>
-                  <TableCell>
-                    <code>{a.body_not_regex || "-"}</code>
-                  </TableCell>
-                  <TableCell>
-                    <code>{a.header_regex || "-"}</code>
-                  </TableCell>
-                  <TableCell align="right">
-                    <IconButton
-                      onClick={() =>
-                        openWith({
-                          id: a.id,
-                          name: a.name,
-                          description: a.description,
-                          status_codes: a.status_codes,
-                          body_regex: a.body_regex,
-                          body_not_regex: a.body_not_regex,
-                          header_regex: a.header_regex,
-                        })
-                      }
-                    >
-                      <EditIcon />
-                    </IconButton>
-                    <Tooltip title={deleteTooltip}>
-                      <span>
-                        <IconButton
-                          color="error"
-                          disabled={deleteDisabled}
-                          onClick={() => setDeleteTarget(a)}
-                        >
-                          <DeleteIcon />
-                        </IconButton>
-                      </span>
-                    </Tooltip>
-                  </TableCell>
                 </TableRow>
-                );
-              })
-            )}
-          </TableBody>
+              ) : (
+                assertions.map((a) => {
+                  const taskCount = a.task_count ?? 0;
+                  const deleteDisabled = taskCount > 0;
+                  const deleteTooltip = deleteDisabled
+                    ? `Cannot delete: ${taskCount} task(s) using this assertion`
+                    : "Delete assertion";
+                  return (
+                    <TableRow key={a.id}>
+                      <TableCell>
+                        <Typography fontWeight={600}>{a.name}</Typography>
+                        {a.description && (
+                          <Typography variant="caption" color="text.secondary">
+                            {a.description}
+                          </Typography>
+                        )}
+                        <Typography variant="caption" display="block" color="text.secondary">
+                          Tasks: {taskCount}
+                        </Typography>
+                      </TableCell>
+                      <TableCell>
+                        {a.status_codes ? (
+                          <Chip size="small" label={a.status_codes} color="primary" variant="outlined" />
+                        ) : (
+                          "-"
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <code>{a.body_regex || "-"}</code>
+                      </TableCell>
+                      <TableCell>
+                        <code>{a.body_not_regex || "-"}</code>
+                      </TableCell>
+                      <TableCell>
+                        <code>{a.header_regex || "-"}</code>
+                      </TableCell>
+                      <TableCell align="right">
+                        <IconButton
+                          onClick={() =>
+                            openWith({
+                              id: a.id,
+                              name: a.name,
+                              description: a.description,
+                              status_codes: a.status_codes,
+                              body_regex: a.body_regex,
+                              body_not_regex: a.body_not_regex,
+                              header_regex: a.header_regex,
+                            })
+                          }
+                        >
+                          <EditIcon />
+                        </IconButton>
+                        <Tooltip title={deleteTooltip}>
+                          <span>
+                            <IconButton
+                              color="error"
+                              disabled={deleteDisabled}
+                              onClick={() => setDeleteTarget(a)}
+                            >
+                              <DeleteIcon />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
           </Table>
         </TableContainer>
       </Card>
@@ -205,7 +205,7 @@ export default function Assertions() {
         <DialogTitle>{form.id ? "Edit Assertion" : "Create Assertion"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
-            <TextField
+            <TextFieldWithCopy
               label="Assertion Name *"
               placeholder="e.g. JSON ok:true"
               value={form.name}
@@ -213,34 +213,34 @@ export default function Assertions() {
               fullWidth
               autoFocus
             />
-            <TextField
+            <TextFieldWithCopy
               label="Description"
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Expected HTTP Status Codes"
               placeholder="200-299 or 200,201,302 (empty = ignore)"
               value={form.status_codes}
               onChange={(e) => setForm({ ...form, status_codes: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Body Must Match (Go Regex)"
               placeholder={`e.g. "code"\\s*:\\s*0|签到成功`}
               value={form.body_regex}
               onChange={(e) => setForm({ ...form, body_regex: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Body Must NOT Match (Go Regex)"
               placeholder="e.g. login required|unauthorized|已过期"
               value={form.body_not_regex}
               onChange={(e) => setForm({ ...form, body_not_regex: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Response Header Match (Go Regex)"
               placeholder="e.g. Location: /dashboard"
               value={form.header_regex}

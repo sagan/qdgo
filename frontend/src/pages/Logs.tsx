@@ -46,9 +46,7 @@ export default function Logs() {
   );
   const [logs, setLogs] = useState<TaskLog[]>(() => initialCached?.logs ?? []);
   const [tasks, setTasks] = useState<Task[]>(() => initialCached?.tasks ?? []);
-  const [taskIdFilter, setTaskIdFilter] = useState<number>(
-    () => initialCached?.taskIdFilter ?? readTaskIdFromURL(),
-  );
+  const [taskIdFilter, setTaskIdFilter] = useState<number>(() => initialCached?.taskIdFilter ?? readTaskIdFromURL());
   const hasLoadedRef = useRef(Boolean(initialCached));
   const [selected, setSelected] = useState<TaskLog | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -145,7 +143,7 @@ export default function Logs() {
           Execution Logs
         </Typography>
         <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
-          <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 240 } }}>
+          <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 240 } }}>
             <InputLabel>Filter by Task</InputLabel>
             <Select
               label="Filter by Task"
@@ -184,7 +182,7 @@ export default function Logs() {
         <TableContainer>
           <Table size="small" sx={{ minWidth: 880 }}>
             <TableHead>
-              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+              <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
                 <TableCell>Time</TableCell>
                 <TableCell>Task</TableCell>
                 <TableCell>Profile</TableCell>
@@ -195,51 +193,51 @@ export default function Logs() {
                 <TableCell>Message</TableCell>
               </TableRow>
             </TableHead>
-          <TableBody>
-            {logs.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
-                  <Typography color="text.secondary">No execution logs recorded yet.</Typography>
-                </TableCell>
-              </TableRow>
-            ) : (
-              logs.map((l) => (
-                <TableRow key={l.id} hover sx={{ cursor: "pointer" }} onClick={() => openDetail(l)}>
-                  <TableCell>{new Date(l.created_at).toLocaleString()}</TableCell>
-                  <TableCell>
-                    <Typography variant="body2">
-                      <Typography
-                        component="span"
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ mr: 0.75, fontFamily: "monospace" }}
-                      >
-                        #{l.task_id}
-                      </Typography>
-                      {l.task_name}
-                    </Typography>
+            <TableBody>
+              {logs.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
+                    <Typography color="text.secondary">No execution logs recorded yet.</Typography>
                   </TableCell>
-                  <TableCell>{l.profile_name}</TableCell>
-                  <TableCell>
-                    <Chip size="small" label={l.triggered_by} variant="outlined" />
-                    {l.has_debug_log && (
-                      <Chip size="small" label="debug" color="warning" variant="outlined" sx={{ ml: 0.75 }} />
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      size="small"
-                      label={`${l.status} (${l.http_status || "-"})`}
-                      color={l.status === "success" ? "success" : "error"}
-                    />
-                  </TableCell>
-                  <TableCell>{l.cookies_used}</TableCell>
-                  <TableCell>{l.duration_ms}ms</TableCell>
-                  <TableCell>{l.message}</TableCell>
                 </TableRow>
-              ))
-            )}
-          </TableBody>
+              ) : (
+                logs.map((l) => (
+                  <TableRow key={l.id} hover sx={{ cursor: "pointer" }} onClick={() => openDetail(l)}>
+                    <TableCell>{new Date(l.created_at).toLocaleString()}</TableCell>
+                    <TableCell>
+                      <Typography variant="body2">
+                        <Typography
+                          component="span"
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ mr: 0.75, fontFamily: "monospace" }}
+                        >
+                          #{l.task_id}
+                        </Typography>
+                        {l.task_name}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>{l.profile_name}</TableCell>
+                    <TableCell>
+                      <Chip size="small" label={l.triggered_by} variant="outlined" />
+                      {l.has_debug_log && (
+                        <Chip size="small" label="debug" color="warning" variant="outlined" sx={{ ml: 0.75 }} />
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Chip
+                        size="small"
+                        label={`${l.status} (${l.http_status || "-"})`}
+                        color={l.status === "success" ? "success" : "error"}
+                      />
+                    </TableCell>
+                    <TableCell>{l.cookies_used}</TableCell>
+                    <TableCell>{l.duration_ms}ms</TableCell>
+                    <TableCell>{l.message}</TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
           </Table>
         </TableContainer>
       </Card>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -24,32 +24,32 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Tooltip,
   Typography,
-} from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import EditIcon from '@mui/icons-material/Edit';
-import DeleteIcon from '@mui/icons-material/Delete';
-import SyncIcon from '@mui/icons-material/Sync';
-import StorageIcon from '@mui/icons-material/Storage';
-import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry } from '../api/client';
-import { useDirtyFormDialog } from '../utils/dirtyDialog';
+} from "@mui/material";
+import AddIcon from "@mui/icons-material/Add";
+import EditIcon from "@mui/icons-material/Edit";
+import DeleteIcon from "@mui/icons-material/Delete";
+import SyncIcon from "@mui/icons-material/Sync";
+import StorageIcon from "@mui/icons-material/Storage";
+import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry } from "../api/client";
+import { useDirtyFormDialog } from "../utils/dirtyDialog";
+import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 interface CSForm {
   id?: number;
   name: string;
-  type: 'cloudcookie' | 'cookie_store' | 'none';
+  type: "cloudcookie" | "cookie_store" | "none";
   server_url: string;
   e2e_key: string;
   slot: number;
 }
 
 const emptyCS: CSForm = {
-  name: '',
-  type: 'cloudcookie',
-  server_url: 'https://cloudcookie.sagan.me',
-  e2e_key: '',
+  name: "",
+  type: "cloudcookie",
+  server_url: "https://cloudcookie.sagan.me",
+  e2e_key: "",
   slot: 0,
 };
 
@@ -58,7 +58,7 @@ export default function CookieSources() {
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<CSForm>(emptyCS);
   const [deleteTarget, setDeleteTarget] = useState<CookieSource | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState("");
   const [testResult, setTestResult] = useState<{
     name: string;
     client_id?: string;
@@ -68,18 +68,18 @@ export default function CookieSources() {
   // Cookie Store manager dialog state
   const [storeSource, setStoreSource] = useState<CookieSource | null>(null);
   const [entries, setEntries] = useState<CookieStoreEntry[]>([]);
-  const [newDomain, setNewDomain] = useState('');
-  const [newPath, setNewPath] = useState('/');
-  const [newName, setNewName] = useState('');
-  const [newValue, setNewValue] = useState('');
+  const [newDomain, setNewDomain] = useState("");
+  const [newPath, setNewPath] = useState("/");
+  const [newName, setNewName] = useState("");
+  const [newValue, setNewValue] = useState("");
   const [newSecure, setNewSecure] = useState(true);
-  const [importTarget, setImportTarget] = useState('');
-  const [importHeader, setImportHeader] = useState('');
+  const [importTarget, setImportTarget] = useState("");
+  const [importHeader, setImportHeader] = useState("");
 
   const load = async () => {
     try {
       setSources(await api.listCookieSources());
-      setError('');
+      setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -92,7 +92,7 @@ export default function CookieSources() {
   const loadEntries = async (sourceId: number) => {
     try {
       setEntries(await api.listCookieStoreEntries(sourceId));
-      setError('');
+      setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -125,7 +125,7 @@ export default function CookieSources() {
   };
 
   const handleTest = async (cs: CookieSource) => {
-    setError('');
+    setError("");
     setTestResult(null);
     try {
       const res = await api.testCookieSource(cs.id);
@@ -140,13 +140,13 @@ export default function CookieSources() {
     try {
       await api.upsertCookieStoreEntry(storeSource.id, {
         domain: newDomain.trim(),
-        path: newPath.trim() || '/',
+        path: newPath.trim() || "/",
         name: newName.trim(),
         value: newValue,
         secure: newSecure,
       });
-      setNewName('');
-      setNewValue('');
+      setNewName("");
+      setNewValue("");
       await loadEntries(storeSource.id);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -160,7 +160,7 @@ export default function CookieSources() {
         target: importTarget.trim(),
         cookie_header: importHeader.trim(),
       });
-      setImportHeader('');
+      setImportHeader("");
       await loadEntries(storeSource.id);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -178,12 +178,7 @@ export default function CookieSources() {
             Use CloudCookie for zero-knowledge browser sync, or a built-in domain-scoped Cookie Store.
           </Typography>
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<AddIcon />}
-          onClick={() => openWith(emptyCS)}
-          sx={{ flexShrink: 0 }}
-        >
+        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyCS)} sx={{ flexShrink: 0 }}>
           Add Cookie Source
         </Button>
       </Box>
@@ -196,7 +191,7 @@ export default function CookieSources() {
           </Typography>
           {testResult.slots && testResult.slots.length > 0 ? (
             <Typography variant="body2">
-              Active slots: {testResult.slots.map((s) => `#${s.slot} (${s.name})`).join(', ')}
+              Active slots: {testResult.slots.map((s) => `#${s.slot} (${s.name})`).join(", ")}
             </Typography>
           ) : (
             <Typography variant="body2">Connected, no active slots found yet.</Typography>
@@ -208,7 +203,7 @@ export default function CookieSources() {
         <TableContainer>
           <Table size="small" sx={{ minWidth: 720 }}>
             <TableHead>
-              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+              <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
                 <TableCell>Name</TableCell>
                 <TableCell>Type</TableCell>
                 <TableCell>Endpoint / Details</TableCell>
@@ -216,106 +211,116 @@ export default function CookieSources() {
                 <TableCell align="right">Actions</TableCell>
               </TableRow>
             </TableHead>
-          <TableBody>
-            {sources.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
-                  <Typography color="text.secondary">
-                    No cookie sources configured yet. Add a CloudCookie or Built-in Cookie Store.
-                  </Typography>
-                </TableCell>
-              </TableRow>
-            ) : (
-              sources.map((cs) => {
-                const profileCount = cs.profile_count ?? 0;
-                const deleteDisabled = profileCount > 0;
-                const deleteTooltip = deleteDisabled
-                  ? `Cannot delete: ${profileCount} profile(s) using this cookie source`
-                  : 'Delete cookie source';
-                return (
-                <TableRow key={cs.id}>
-                  <TableCell>
-                    <Typography fontWeight={600}>{cs.name}</Typography>
-                    <Typography variant="caption" display="block" color="text.secondary">
-                      Profiles: {profileCount}
+            <TableBody>
+              {sources.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
+                    <Typography color="text.secondary">
+                      No cookie sources configured yet. Add a CloudCookie or Built-in Cookie Store.
                     </Typography>
                   </TableCell>
-                  <TableCell>
-                    <Chip
-                      size="small"
-                      label={cs.type === 'cookie_store' ? 'Cookie Store' : cs.type}
-                      color="secondary"
-                      variant="outlined"
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {cs.type === 'cloudcookie'
-                      ? cs.server_url
-                      : cs.type === 'cookie_store'
-                        ? 'Domain-scoped SQLite Cookie Store'
-                        : 'No cookies'}
-                  </TableCell>
-                  <TableCell>
-                    {cs.type === 'cloudcookie' ? (cs.slot === 0 ? 'Auto' : `#${cs.slot}`) : '-'}
-                  </TableCell>
-                  <TableCell align="right">
-                    {cs.type === 'cloudcookie' && (
-                      <IconButton color="primary" title="Test & List Slots" onClick={() => handleTest(cs)}>
-                        <SyncIcon />
-                      </IconButton>
-                    )}
-                    {cs.type === 'cookie_store' && (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        startIcon={<StorageIcon />}
-                        onClick={() => openStoreManager(cs)}
-                        sx={{ mr: 1 }}
-                      >
-                        Manage Cookies
-                      </Button>
-                    )}
-                    <IconButton
-                      onClick={() =>
-                        openWith({
-                          id: cs.id,
-                          name: cs.name,
-                          type: cs.type,
-                          server_url: cs.server_url,
-                          e2e_key: cs.e2e_key,
-                          slot: cs.slot,
-                        })
-                      }
-                    >
-                      <EditIcon />
-                    </IconButton>
-                    <Tooltip title={deleteTooltip}>
-                      <span>
-                        <IconButton
-                          color="error"
-                          disabled={deleteDisabled}
-                          onClick={() => setDeleteTarget(cs)}
-                        >
-                          <DeleteIcon />
-                        </IconButton>
-                      </span>
-                    </Tooltip>
-                  </TableCell>
                 </TableRow>
-                );
-              })
-            )}
-          </TableBody>
+              ) : (
+                sources.map((cs) => {
+                  const profileCount = cs.profile_count ?? 0;
+                  const deleteDisabled = profileCount > 0;
+                  const deleteTooltip = deleteDisabled
+                    ? `Cannot delete: ${profileCount} profile(s) using this cookie source`
+                    : "Delete cookie source";
+                  return (
+                    <TableRow key={cs.id}>
+                      <TableCell>
+                        <Typography fontWeight={600}>{cs.name}</Typography>
+                        <Typography variant="caption" display="block" color="text.secondary">
+                          Profiles: {profileCount}
+                        </Typography>
+                      </TableCell>
+                      <TableCell>
+                        <Chip
+                          size="small"
+                          label={cs.type === "cookie_store" ? "Cookie Store" : cs.type}
+                          color="secondary"
+                          variant="outlined"
+                        />
+                      </TableCell>
+                      <TableCell>
+                        {cs.type === "cloudcookie" ? (
+                          <>
+                            <Typography variant="body2">{cs.server_url}</Typography>
+                            {cs.client_id && (
+                              <Typography
+                                variant="caption"
+                                display="block"
+                                color="text.secondary"
+                                sx={{ fontFamily: "monospace", wordBreak: "break-all" }}
+                              >
+                                client_id: {cs.client_id}
+                              </Typography>
+                            )}
+                          </>
+                        ) : cs.type === "cookie_store" ? (
+                          "Domain-scoped SQLite Cookie Store"
+                        ) : (
+                          "No cookies"
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {cs.type === "cloudcookie" ? (cs.slot === 0 ? "Auto" : `#${cs.slot}`) : "-"}
+                      </TableCell>
+                      <TableCell align="right">
+                        {cs.type === "cloudcookie" && (
+                          <IconButton color="primary" title="Test & List Slots" onClick={() => handleTest(cs)}>
+                            <SyncIcon />
+                          </IconButton>
+                        )}
+                        {cs.type === "cookie_store" && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<StorageIcon />}
+                            onClick={() => openStoreManager(cs)}
+                            sx={{ mr: 1 }}
+                          >
+                            Manage Cookies
+                          </Button>
+                        )}
+                        <IconButton
+                          onClick={() =>
+                            openWith({
+                              id: cs.id,
+                              name: cs.name,
+                              type: cs.type,
+                              server_url: cs.server_url,
+                              e2e_key: cs.e2e_key,
+                              slot: cs.slot,
+                            })
+                          }
+                        >
+                          <EditIcon />
+                        </IconButton>
+                        <Tooltip title={deleteTooltip}>
+                          <span>
+                            <IconButton color="error" disabled={deleteDisabled} onClick={() => setDeleteTarget(cs)}>
+                              <DeleteIcon />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
           </Table>
         </TableContainer>
       </Card>
 
       {/* Add / Edit Cookie Source */}
       <Dialog {...dialogProps} maxWidth="sm" fullWidth>
-        <DialogTitle>{form.id ? 'Edit Cookie Source' : 'Add Cookie Source'}</DialogTitle>
+        <DialogTitle>{form.id ? "Edit Cookie Source" : "Add Cookie Source"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
-            <TextField
+            <TextFieldWithCopy
               label="Name *"
               placeholder="My Chrome CloudCookie"
               value={form.name}
@@ -327,7 +332,7 @@ export default function CookieSources() {
               <Select
                 label="Type"
                 value={form.type}
-                onChange={(e) => setForm({ ...form, type: e.target.value as CSForm['type'] })}
+                onChange={(e) => setForm({ ...form, type: e.target.value as CSForm["type"] })}
               >
                 <MenuItem value="cloudcookie">CloudCookie (Recommended)</MenuItem>
                 <MenuItem value="cookie_store">Built-in Cookie Store</MenuItem>
@@ -335,22 +340,22 @@ export default function CookieSources() {
               </Select>
             </FormControl>
 
-            {form.type === 'cloudcookie' && (
+            {form.type === "cloudcookie" && (
               <>
-                <TextField
+                <TextFieldWithCopy
                   label="CloudCookie Server URL *"
                   placeholder="https://cloudcookie.sagan.me"
                   value={form.server_url}
                   onChange={(e) => setForm({ ...form, server_url: e.target.value })}
                   fullWidth
                 />
-                <TextField
+                <TextFieldWithCopy
                   label="E2E Root Key (64-char hex) *"
                   value={form.e2e_key}
                   onChange={(e) => setForm({ ...form, e2e_key: e.target.value })}
                   fullWidth
                 />
-                <TextField
+                <TextFieldWithCopy
                   label="Slot ID (0 = auto-select latest active slot)"
                   type="number"
                   value={form.slot}
@@ -377,27 +382,32 @@ export default function CookieSources() {
             <Typography variant="subtitle2" fontWeight={700}>
               Add Cookie (Domain or URL scoped)
             </Typography>
-            <Box display="grid" gridTemplateColumns={{ xs: '1fr', sm: '2fr 1fr 1.5fr 2fr auto' }} gap={1.5} alignItems="center">
-              <TextField
+            <Box
+              display="grid"
+              gridTemplateColumns={{ xs: "1fr", sm: "2fr 1fr 1.5fr 2fr auto" }}
+              gap={1.5}
+              alignItems="center"
+            >
+              <TextFieldWithCopy
                 size="small"
                 label="Domain or URL *"
                 placeholder=".example.com or https://example.com"
                 value={newDomain}
                 onChange={(e) => setNewDomain(e.target.value)}
               />
-              <TextField
+              <TextFieldWithCopy
                 size="small"
                 label="Path"
                 value={newPath}
                 onChange={(e) => setNewPath(e.target.value)}
               />
-              <TextField
+              <TextFieldWithCopy
                 size="small"
                 label="Name *"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
               />
-              <TextField
+              <TextFieldWithCopy
                 size="small"
                 label="Value"
                 value={newValue}
@@ -422,15 +432,20 @@ export default function CookieSources() {
             <Typography variant="subtitle2" fontWeight={700}>
               Bulk Import from Cookie Header
             </Typography>
-            <Box display="grid" gridTemplateColumns={{ xs: '1fr', sm: '1.5fr 2.5fr auto' }} gap={1.5} alignItems="center">
-              <TextField
+            <Box
+              display="grid"
+              gridTemplateColumns={{ xs: "1fr", sm: "1.5fr 2.5fr auto" }}
+              gap={1.5}
+              alignItems="center"
+            >
+              <TextFieldWithCopy
                 size="small"
                 label="Target URL or Domain *"
                 placeholder="https://example.com"
                 value={importTarget}
                 onChange={(e) => setImportTarget(e.target.value)}
               />
-              <TextField
+              <TextFieldWithCopy
                 size="small"
                 label="Cookie Header (k1=v1; k2=v2)"
                 value={importHeader}
@@ -451,7 +466,7 @@ export default function CookieSources() {
             <TableContainer>
               <Table size="small" sx={{ minWidth: 560 }}>
                 <TableHead>
-                  <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+                  <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
                     <TableCell>Domain</TableCell>
                     <TableCell>Path</TableCell>
                     <TableCell>Name</TableCell>
@@ -460,42 +475,50 @@ export default function CookieSources() {
                     <TableCell align="right">Delete</TableCell>
                   </TableRow>
                 </TableHead>
-              <TableBody>
-                {entries.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} align="center">
-                      <Typography variant="body2" color="text.secondary">
-                        No cookies in this store yet.
-                      </Typography>
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  entries.map((e) => (
-                    <TableRow key={e.id}>
-                      <TableCell><code>{e.domain}</code></TableCell>
-                      <TableCell><code>{e.path}</code></TableCell>
-                      <TableCell><strong>{e.name}</strong></TableCell>
-                      <TableCell sx={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {e.value}
-                      </TableCell>
-                      <TableCell>{e.secure ? 'Yes' : 'No'}</TableCell>
-                      <TableCell align="right">
-                        <IconButton
-                          size="small"
-                          color="error"
-                          onClick={async () => {
-                            if (!storeSource) return;
-                            await api.deleteCookieStoreEntry(storeSource.id, e.id);
-                            await loadEntries(storeSource.id);
-                          }}
-                        >
-                          <DeleteIcon fontSize="small" />
-                        </IconButton>
+                <TableBody>
+                  {entries.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} align="center">
+                        <Typography variant="body2" color="text.secondary">
+                          No cookies in this store yet.
+                        </Typography>
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
+                  ) : (
+                    entries.map((e) => (
+                      <TableRow key={e.id}>
+                        <TableCell>
+                          <code>{e.domain}</code>
+                        </TableCell>
+                        <TableCell>
+                          <code>{e.path}</code>
+                        </TableCell>
+                        <TableCell>
+                          <strong>{e.name}</strong>
+                        </TableCell>
+                        <TableCell
+                          sx={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                        >
+                          {e.value}
+                        </TableCell>
+                        <TableCell>{e.secure ? "Yes" : "No"}</TableCell>
+                        <TableCell align="right">
+                          <IconButton
+                            size="small"
+                            color="error"
+                            onClick={async () => {
+                              if (!storeSource) return;
+                              await api.deleteCookieStoreEntry(storeSource.id, e.id);
+                              await loadEntries(storeSource.id);
+                            }}
+                          >
+                            <DeleteIcon fontSize="small" />
+                          </IconButton>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
               </Table>
             </TableContainer>
           </Stack>
@@ -505,16 +528,12 @@ export default function CookieSources() {
         </DialogActions>
       </Dialog>
 
-      <Dialog
-        open={!!deleteTarget}
-        onClose={() => !deleting && setDeleteTarget(null)}
-        maxWidth="xs"
-        fullWidth
-      >
+      <Dialog open={!!deleteTarget} onClose={() => !deleting && setDeleteTarget(null)} maxWidth="xs" fullWidth>
         <DialogTitle>Delete Cookie Source</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete cookie source &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+            Are you sure you want to delete cookie source &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This
+            action cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>
@@ -540,7 +559,7 @@ export default function CookieSources() {
               }
             }}
           >
-            {deleting ? 'Deleting...' : 'Delete'}
+            {deleting ? "Deleting..." : "Delete"}
           </Button>
         </DialogActions>
       </Dialog>

@@ -21,7 +21,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Tooltip,
   Typography,
 } from "@mui/material";
@@ -30,6 +29,7 @@ import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import { api, CookieSource, Env, Profile, TLSProfileInfo } from "../api/client";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
+import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 interface ProfileForm {
   id?: number;
@@ -162,87 +162,87 @@ export default function Profiles() {
                 <TableCell align="right">Actions</TableCell>
               </TableRow>
             </TableHead>
-          <TableBody>
-            {profiles.map((p) => {
-              const taskCount = p.task_count ?? 0;
-              const deleteDisabled = profiles.length <= 1 || taskCount > 0;
-              const deleteTooltip =
-                profiles.length <= 1
-                  ? "Cannot delete the last remaining profile"
-                  : taskCount > 0
-                    ? `Cannot delete: ${taskCount} task(s) using this profile`
-                    : "Delete profile";
-              return (
-              <TableRow key={p.id}>
-                <TableCell>
-                  <Typography fontWeight={600}>{p.name}</Typography>
-                  {p.description && (
-                    <Typography variant="caption" display="block" color="text.secondary">
-                      {p.description}
-                    </Typography>
-                  )}
-                  {p.note && (
-                    <Typography variant="caption" display="block" color="primary.main">
-                      Note: {p.note}
-                    </Typography>
-                  )}
-                  <Typography variant="caption" display="block" color="text.secondary">
-                    Tasks: {taskCount}
-                  </Typography>
-                </TableCell>
-                <TableCell>
-                  <Chip size="small" label={p.tls_profile} color="primary" variant="outlined" />
-                  <Typography variant="caption" display="block" color="text.secondary" sx={{ mt: 0.5 }}>
-                    {p.user_agent ? p.user_agent : "Auto Win11 x86_64 Chrome UA"}
-                  </Typography>
-                </TableCell>
-                <TableCell>
-                  <Typography variant="body2">{sourceName(p.cookie_source_id)}</Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Env: {envName(p.env_id)}
-                  </Typography>
-                </TableCell>
-                <TableCell>
-                  <Typography variant="body2">{p.accept_language}</Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Proxy: {p.proxy_url || "None"}
-                  </Typography>
-                </TableCell>
-                <TableCell align="right">
-                  <IconButton
-                    onClick={() =>
-                      openWith({
-                        id: p.id,
-                        name: p.name,
-                        description: p.description,
-                        note: p.note,
-                        tls_profile: p.tls_profile,
-                        user_agent: p.user_agent,
-                        accept_language: p.accept_language,
-                        cookie_source_id: p.cookie_source_id ?? "",
-                        env_id: p.env_id ?? "",
-                        proxy_url: p.proxy_url,
-                      })
-                    }
-                  >
-                    <EditIcon />
-                  </IconButton>
-                  <Tooltip title={deleteTooltip}>
-                    <span>
+            <TableBody>
+              {profiles.map((p) => {
+                const taskCount = p.task_count ?? 0;
+                const deleteDisabled = profiles.length <= 1 || taskCount > 0;
+                const deleteTooltip =
+                  profiles.length <= 1
+                    ? "Cannot delete the last remaining profile"
+                    : taskCount > 0
+                      ? `Cannot delete: ${taskCount} task(s) using this profile`
+                      : "Delete profile";
+                return (
+                  <TableRow key={p.id}>
+                    <TableCell>
+                      <Typography fontWeight={600}>{p.name}</Typography>
+                      {p.description && (
+                        <Typography variant="caption" display="block" color="text.secondary">
+                          {p.description}
+                        </Typography>
+                      )}
+                      {p.note && (
+                        <Typography variant="caption" display="block" color="primary.main">
+                          Note: {p.note}
+                        </Typography>
+                      )}
+                      <Typography variant="caption" display="block" color="text.secondary">
+                        Tasks: {taskCount}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <Chip size="small" label={p.tls_profile} color="primary" variant="outlined" />
+                      <Typography variant="caption" display="block" color="text.secondary" sx={{ mt: 0.5 }}>
+                        {p.user_agent ? p.user_agent : "Auto Win11 x86_64 Chrome UA"}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <Typography variant="body2">{sourceName(p.cookie_source_id)}</Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        Env: {envName(p.env_id)}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <Typography variant="body2">{p.accept_language}</Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        Proxy: {p.proxy_url || "None"}
+                      </Typography>
+                    </TableCell>
+                    <TableCell align="right">
                       <IconButton
-                        color="error"
-                        disabled={deleteDisabled}
-                        onClick={() => setDeleteTarget(p)}
+                        onClick={() =>
+                          openWith({
+                            id: p.id,
+                            name: p.name,
+                            description: p.description,
+                            note: p.note,
+                            tls_profile: p.tls_profile,
+                            user_agent: p.user_agent,
+                            accept_language: p.accept_language,
+                            cookie_source_id: p.cookie_source_id ?? "",
+                            env_id: p.env_id ?? "",
+                            proxy_url: p.proxy_url,
+                          })
+                        }
                       >
-                        <DeleteIcon />
+                        <EditIcon />
                       </IconButton>
-                    </span>
-                  </Tooltip>
-                </TableCell>
-              </TableRow>
-              );
-            })}
-          </TableBody>
+                      <Tooltip title={deleteTooltip}>
+                        <span>
+                          <IconButton
+                            color="error"
+                            disabled={deleteDisabled}
+                            onClick={() => setDeleteTarget(p)}
+                          >
+                            <DeleteIcon />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
           </Table>
         </TableContainer>
       </Card>
@@ -251,19 +251,19 @@ export default function Profiles() {
         <DialogTitle>{form.id ? "Edit Profile" : "Create Profile"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
-            <TextField
+            <TextFieldWithCopy
               label="Profile Name *"
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Description"
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Note (custom remark)"
               value={form.note}
               onChange={(e) => setForm({ ...form, note: e.target.value })}
@@ -325,20 +325,20 @@ export default function Profiles() {
                 ))}
               </Select>
             </FormControl>
-            <TextField
+            <TextFieldWithCopy
               label="Custom User-Agent (optional)"
               placeholder="Leave empty to auto-match Windows 11 x86_64 Chrome"
               value={form.user_agent}
               onChange={(e) => setForm({ ...form, user_agent: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Accept-Language"
               value={form.accept_language}
               onChange={(e) => setForm({ ...form, accept_language: e.target.value })}
               fullWidth
             />
-            <TextField
+            <TextFieldWithCopy
               label="Proxy URL (optional)"
               placeholder="http://127.0.0.1:7890 or socks5://127.0.0.1:1080"
               value={form.proxy_url}

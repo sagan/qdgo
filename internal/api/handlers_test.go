@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sagan/qdgo/internal/auth"
+	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/notify"
 	"github.com/sagan/qdgo/internal/runner"
 	"github.com/sagan/qdgo/internal/store"
@@ -422,5 +423,59 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 	}
 	if cookieResp.TaskID != task4.ID || !cookieResp.CacheCookie || !cookieResp.HasCachedCookie || cookieResp.CachedCookieSourceID != 42 || !cookieResp.Stale || cookieResp.Payload == nil {
 		t.Fatalf("unexpected cached-cookie response: %+v", cookieResp)
+	}
+}
+
+func TestCookieSourceIncludesClientID(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	e2eKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	wantClientID, err := cloudcookie.DeriveClientID(e2eKey)
+	if err != nil {
+		t.Fatalf("DeriveClientID: %v", err)
+	}
+
+	cc := &store.CookieSource{
+		Name:      "cloudcookie-1",
+		Type:      "cloudcookie",
+		ServerURL: "https://cloudcookie.example.com",
+		E2EKey:    e2eKey,
+	}
+	if err := st.CreateCookieSource(cc); err != nil {
+		t.Fatalf("CreateCookieSource cloudcookie: %v", err)
+	}
+	cs := &store.CookieSource{
+		Name: "local-store",
+		Type: "cookie_store",
+	}
+	if err := st.CreateCookieSource(cs); err != nil {
+		t.Fatalf("CreateCookieSource cookie_store: %v", err)
+	}
+
+	srv := &Server{store: st}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/cookies", nil)
+	rec := httptest.NewRecorder()
+	srv.handleListCookieSources(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list cookies status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var items []store.CookieSource
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("unmarshal list cookies: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 cookie sources, got %d", len(items))
+	}
+	if items[0].ClientID != wantClientID {
+		t.Fatalf("expected cloudcookie client_id %q, got %q", wantClientID, items[0].ClientID)
+	}
+	if items[1].ClientID != "" {
+		t.Fatalf("expected empty client_id for cookie_store, got %q", items[1].ClientID)
 	}
 }
