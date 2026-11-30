@@ -103,6 +103,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/v1/cookies/{id}/entries", s.handleUpsertCookieStoreEntry)
 	apiMux.HandleFunc("PUT /api/v1/cookies/{id}/entries/{entryId}", s.handleUpdateCookieStoreEntry)
 	apiMux.HandleFunc("DELETE /api/v1/cookies/{id}/entries/{entryId}", s.handleDeleteCookieStoreEntry)
+	apiMux.HandleFunc("DELETE /api/v1/cookies/{id}/domains", s.handleDeleteCookieStoreDomain)
 	apiMux.HandleFunc("POST /api/v1/cookies/{id}/import", s.handleImportCookieStoreHeader)
 
 	apiMux.HandleFunc("GET /api/v1/envs", s.handleListEnvs)
@@ -594,6 +595,58 @@ func (s *Server) handleDeleteCookieStoreEntry(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
+func (s *Server) handleDeleteCookieStoreDomain(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	domain := strings.TrimSpace(r.URL.Query().Get("domain"))
+	if domain == "" {
+		writeError(w, http.StatusBadRequest, "domain query parameter is required")
+		return
+	}
+	deleted, err := s.store.DeleteCookieStoreEntriesByDomain(id, domain)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}
+
+type jsonImportCookie struct {
+	Domain         string   `json:"domain"`
+	Name           string   `json:"name"`
+	Value          string   `json:"value"`
+	Path           string   `json:"path"`
+	Secure         bool     `json:"secure"`
+	HTTPOnly       bool     `json:"httpOnly"`
+	HostOnly       *bool    `json:"hostOnly"`
+	Session        *bool    `json:"session"`
+	ExpirationDate *float64 `json:"expirationDate"`
+	Expires        *float64 `json:"expires"`
+}
+
+func isNetscapeCookieFormat(raw string) bool {
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), "# netscape http cookie file") ||
+			strings.HasPrefix(trimmed, "#HttpOnly_") {
+			return true
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.Count(line, "\t") >= 5 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleImportCookieStoreHeader(w http.ResponseWriter, r *http.Request) {
 	id, err := parseID(r.PathValue("id"))
 	if err != nil {
@@ -601,8 +654,9 @@ func (s *Server) handleImportCookieStoreHeader(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body struct {
-		Target       string `json:"target"` // URL or domain
-		CookieHeader string `json:"cookie_header"`
+		Target       string `json:"target"`        // URL or domain (required for header, optional fallback for json/netscape)
+		Content      string `json:"content"`       // Raw pasted cookies (JSON / Netscape / Cookie Header)
+		CookieHeader string `json:"cookie_header"` // Backward-compatible alias
 		Path         string `json:"path"`
 		Secure       bool   `json:"secure"`
 	}
@@ -610,46 +664,206 @@ func (s *Server) handleImportCookieStoreHeader(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
-	domain, derivedPath, isHTTPS := parseCookieTarget(body.Target)
-	if domain == "" {
-		writeError(w, http.StatusBadRequest, "target domain or url is required")
+
+	raw := strings.TrimSpace(body.Content)
+	if raw == "" {
+		raw = strings.TrimSpace(body.CookieHeader)
+	}
+	if raw == "" {
+		writeError(w, http.StatusBadRequest, "cookie content is required")
 		return
 	}
-	path := strings.TrimSpace(body.Path)
-	if path == "" {
-		path = derivedPath
-	}
-	secure := body.Secure || isHTTPS
 
-	imported := 0
-	for _, part := range strings.Split(body.CookieHeader, ";") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
+	targetDomain, derivedPath, isHTTPS := parseCookieTarget(body.Target)
+	var entries []store.CookieStoreEntry
+	var format string
+
+	switch {
+	case strings.HasPrefix(raw, "[") || strings.HasPrefix(raw, "{"):
+		format = "json"
+		var items []jsonImportCookie
+		if strings.HasPrefix(raw, "[") {
+			if err := json.Unmarshal([]byte(raw), &items); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid JSON cookie array: "+err.Error())
+				return
+			}
+		} else {
+			var wrapper struct {
+				Cookies []jsonImportCookie `json:"cookies"`
+			}
+			if err := json.Unmarshal([]byte(raw), &wrapper); err != nil || len(wrapper.Cookies) == 0 {
+				var single jsonImportCookie
+				if err2 := json.Unmarshal([]byte(raw), &single); err2 != nil || single.Name == "" {
+					writeError(w, http.StatusBadRequest, "invalid JSON cookie format")
+					return
+				}
+				items = []jsonImportCookie{single}
+			} else {
+				items = wrapper.Cookies
+			}
 		}
-		eq := strings.IndexByte(part, '=')
-		if eq <= 0 {
-			continue
+		for _, item := range items {
+			name := strings.TrimSpace(item.Name)
+			if name == "" {
+				continue
+			}
+			dom := normalizeTargetDomain(item.Domain)
+			if dom == "" {
+				dom = targetDomain
+			}
+			if dom == "" {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("cookie %q is missing domain", name))
+				return
+			}
+			p := strings.TrimSpace(item.Path)
+			if p == "" {
+				p = "/"
+			}
+			hostOnly := !strings.HasPrefix(dom, ".")
+			if item.HostOnly != nil {
+				hostOnly = *item.HostOnly
+			}
+			var expiresAt int64
+			if item.Session == nil || !*item.Session {
+				if item.ExpirationDate != nil && *item.ExpirationDate > 0 {
+					expiresAt = int64(*item.ExpirationDate)
+				} else if item.Expires != nil && *item.Expires > 0 {
+					expiresAt = int64(*item.Expires)
+				}
+			}
+			entries = append(entries, store.CookieStoreEntry{
+				CookieSourceID: id,
+				Domain:         dom,
+				Path:           p,
+				Name:           name,
+				Value:          item.Value,
+				Secure:         item.Secure,
+				HTTPOnly:       item.HTTPOnly,
+				HostOnly:       hostOnly,
+				ExpiresAt:      expiresAt,
+			})
 		}
-		name := strings.TrimSpace(part[:eq])
-		val := strings.TrimSpace(part[eq+1:])
-		if name == "" {
-			continue
+
+	case isNetscapeCookieFormat(raw):
+		format = "netscape"
+		for _, line := range strings.Split(raw, "\n") {
+			line = strings.TrimRight(line, "\r\n")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			httpOnly := false
+			if strings.HasPrefix(line, "#HttpOnly_") {
+				httpOnly = true
+				line = strings.TrimPrefix(line, "#HttpOnly_")
+			} else if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			parts := strings.SplitN(line, "\t", 7)
+			if len(parts) < 6 {
+				continue
+			}
+			dom := strings.TrimSpace(strings.ToLower(parts[0]))
+			if dom == "" {
+				dom = targetDomain
+			}
+			if dom == "" {
+				continue
+			}
+			includeSubdomains := strings.EqualFold(strings.TrimSpace(parts[1]), "TRUE")
+			p := strings.TrimSpace(parts[2])
+			if p == "" {
+				p = "/"
+			}
+			secure := strings.EqualFold(strings.TrimSpace(parts[3]), "TRUE")
+			var expiresAt int64
+			if expFloat, err := strconv.ParseFloat(strings.TrimSpace(parts[4]), 64); err == nil && expFloat > 0 {
+				expiresAt = int64(expFloat)
+			}
+			name := strings.TrimSpace(parts[5])
+			if name == "" {
+				continue
+			}
+			val := ""
+			if len(parts) >= 7 {
+				val = parts[6]
+			}
+			entries = append(entries, store.CookieStoreEntry{
+				CookieSourceID: id,
+				Domain:         dom,
+				Path:           p,
+				Name:           name,
+				Value:          val,
+				Secure:         secure,
+				HTTPOnly:       httpOnly,
+				HostOnly:       !includeSubdomains,
+				ExpiresAt:      expiresAt,
+			})
 		}
-		if err := s.store.UpsertCookieStoreEntry(&store.CookieStoreEntry{
-			CookieSourceID: id,
-			Domain:         domain,
-			Path:           path,
-			Name:           name,
-			Value:          val,
-			Secure:         secure,
-		}); err != nil {
+
+	default:
+		format = "header"
+		if targetDomain == "" {
+			writeError(w, http.StatusBadRequest, "target domain or url is required for Cookie Header format")
+			return
+		}
+		p := strings.TrimSpace(body.Path)
+		if p == "" {
+			p = derivedPath
+		}
+		secure := body.Secure || isHTTPS
+		headerStr := raw
+		if len(headerStr) >= 7 && strings.EqualFold(headerStr[:7], "cookie:") {
+			headerStr = strings.TrimSpace(headerStr[7:])
+		}
+		headerStr = strings.ReplaceAll(headerStr, "\r\n", ";")
+		headerStr = strings.ReplaceAll(headerStr, "\n", ";")
+		for _, part := range strings.Split(headerStr, ";") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			eq := strings.IndexByte(part, '=')
+			if eq <= 0 {
+				continue
+			}
+			name := strings.TrimSpace(part[:eq])
+			val := strings.TrimSpace(part[eq+1:])
+			if name == "" {
+				continue
+			}
+			entries = append(entries, store.CookieStoreEntry{
+				CookieSourceID: id,
+				Domain:         targetDomain,
+				Path:           p,
+				Name:           name,
+				Value:          val,
+				Secure:         secure,
+			})
+		}
+	}
+
+	if len(entries) == 0 {
+		writeError(w, http.StatusBadRequest, "no valid cookies found in input")
+		return
+	}
+
+	domainSet := make(map[string]struct{})
+	for i := range entries {
+		if err := s.store.UpsertCookieStoreEntry(&entries[i]); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		imported++
+		domainSet[entries[i].Domain] = struct{}{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"imported": imported, "domain": domain, "path": path})
+	domains := make([]string, 0, len(domainSet))
+	for d := range domainSet {
+		domains = append(domains, d)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"imported": len(entries),
+		"format":   format,
+		"domains":  domains,
+	})
 }
 
 func normalizeTargetDomain(raw string) string {

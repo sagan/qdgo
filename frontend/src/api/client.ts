@@ -9,7 +9,6 @@ export interface Profile {
   id: number;
   name: string;
   description: string;
-  note: string;
   tls_profile: string;
   user_agent: string;
   accept_language: string;
@@ -25,7 +24,8 @@ export interface Profile {
 export interface CookieSource {
   id: number;
   name: string;
-  type: "cloudcookie" | "cookie_store" | "none";
+  description: string;
+  type: "cloudcookie" | "cookie_store";
   server_url: string;
   e2e_key: string;
   client_id?: string;
@@ -265,11 +265,15 @@ export const api = {
     request<{ deleted: boolean }>(`/api/v1/cookies/${sourceId}/entries/${entryId}`, {
       method: "DELETE",
     }),
-  importCookieStoreHeader: (
+  deleteCookieStoreDomain: (sourceId: number, domain: string) =>
+    request<{ deleted: number }>(`/api/v1/cookies/${sourceId}/domains?domain=${encodeURIComponent(domain)}`, {
+      method: "DELETE",
+    }),
+  importCookieStore: (
     sourceId: number,
-    payload: { target: string; cookie_header: string; path?: string; secure?: boolean },
+    payload: { target?: string; content: string; path?: string; secure?: boolean },
   ) =>
-    request<{ imported: number; domain: string; path: string }>(`/api/v1/cookies/${sourceId}/import`, {
+    request<{ imported: number; format: string; domains: string[] }>(`/api/v1/cookies/${sourceId}/import`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),

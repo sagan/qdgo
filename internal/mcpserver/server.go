@@ -30,7 +30,6 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
 1. **Cookie Sources** (optional):
    - "cloudcookie": connects to a CloudCookie server (use inspect_cloudcookie_slots to verify active slots).
    - "cookie_store": built-in domain-scoped cookie jar (manage entries with add_cookie_store_entry / list_cookie_store_entries / delete_cookie_store_entry).
-   - "none": no cookies.
 2. **Envs** (optional): Key-value variable stores (create_env / update_env / list_envs).
    - Tasks also support a task-scope env field in .env format (KEY=VALUE lines), which is merged with and overrides the Profile's Env.
    - If a task has url set, it is expanded once via envsubst and automatically written into the effective URL env variable.
@@ -78,7 +77,6 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithDescription("Create a new Profile"),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Unique profile name")),
 		mcp.WithString("description", mcp.Description("Optional description")),
-		mcp.WithString("note", mcp.Description("Optional custom note")),
 		mcp.WithString("tls_profile", mcp.Description("TLS profile ID, default latest")),
 		mcp.WithString("user_agent", mcp.Description("Custom User-Agent (empty = auto-match Windows 11 Chrome)")),
 		mcp.WithString("accept_language", mcp.Description("Accept-Language header, default en-US,en;q=0.9")),
@@ -89,7 +87,6 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		p := store.Profile{
 			Name:           req.GetString("name", ""),
 			Description:    req.GetString("description", ""),
-			Note:           req.GetString("note", ""),
 			TLSProfile:     req.GetString("tls_profile", "latest"),
 			UserAgent:      req.GetString("user_agent", ""),
 			AcceptLanguage: req.GetString("accept_language", "en-US,en;q=0.9"),
@@ -114,7 +111,6 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Profile ID")),
 		mcp.WithString("name", mcp.Description("Profile name")),
 		mcp.WithString("description", mcp.Description("Description")),
-		mcp.WithString("note", mcp.Description("Custom note")),
 		mcp.WithString("tls_profile", mcp.Description("TLS profile ID")),
 		mcp.WithString("user_agent", mcp.Description("Custom User-Agent")),
 		mcp.WithString("accept_language", mcp.Description("Accept-Language")),
@@ -133,9 +129,6 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if _, ok := args["description"]; ok {
 			p.Description = req.GetString("description", p.Description)
-		}
-		if _, ok := args["note"]; ok {
-			p.Note = req.GetString("note", p.Note)
 		}
 		if _, ok := args["tls_profile"]; ok {
 			p.TLSProfile = req.GetString("tls_profile", p.TLSProfile)
@@ -199,19 +192,21 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool("create_cookie_source",
-		mcp.WithDescription("Create a new cookie source (cloudcookie, cookie_store, or none)"),
+		mcp.WithDescription("Create a new cookie source (cloudcookie or cookie_store)"),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Unique cookie source name")),
-		mcp.WithString("type", mcp.Description("cloudcookie (default), cookie_store, or none")),
+		mcp.WithString("description", mcp.Description("Optional description")),
+		mcp.WithString("type", mcp.Description("cloudcookie (default) or cookie_store")),
 		mcp.WithString("server_url", mcp.Description("CloudCookie server URL")),
 		mcp.WithString("e2e_key", mcp.Description("CloudCookie 64-char hex root key")),
 		mcp.WithNumber("slot", mcp.Description("CloudCookie slot (0 = auto-discover latest)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		cs := store.CookieSource{
-			Name:      req.GetString("name", ""),
-			Type:      req.GetString("type", "cloudcookie"),
-			ServerURL: req.GetString("server_url", ""),
-			E2EKey:    req.GetString("e2e_key", ""),
-			Slot:      uint32(req.GetInt("slot", 0)),
+			Name:        req.GetString("name", ""),
+			Description: req.GetString("description", ""),
+			Type:        req.GetString("type", "cloudcookie"),
+			ServerURL:   req.GetString("server_url", ""),
+			E2EKey:      req.GetString("e2e_key", ""),
+			Slot:        uint32(req.GetInt("slot", 0)),
 		}
 		if err := deps.Store.CreateCookieSource(&cs); err != nil {
 			return errResult(err), nil

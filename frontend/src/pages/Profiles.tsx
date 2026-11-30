@@ -35,7 +35,6 @@ interface ProfileForm {
   id?: number;
   name: string;
   description: string;
-  note: string;
   tls_profile: string;
   user_agent: string;
   accept_language: string;
@@ -47,7 +46,6 @@ interface ProfileForm {
 const emptyProfile: ProfileForm = {
   name: "",
   description: "",
-  note: "",
   tls_profile: "latest",
   user_agent: "",
   accept_language: "en-US,en;q=0.9",
@@ -93,7 +91,6 @@ export default function Profiles() {
       const payload: Partial<Profile> = {
         name: form.name.trim(),
         description: form.description,
-        note: form.note,
         tls_profile: form.tls_profile,
         user_agent: form.user_agent.trim(),
         accept_language: form.accept_language.trim() || "en-US,en;q=0.9",
@@ -143,7 +140,12 @@ export default function Profiles() {
             Manage separate self-use identities with distinct TLS/HTTP2 fingerprints, User-Agents, proxies, and cookies.
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyProfile)} sx={{ flexShrink: 0 }}>
+        <Button
+          variant="contained"
+          startIcon={<AddIcon />}
+          onClick={() => openWith(emptyProfile)}
+          sx={{ flexShrink: 0 }}
+        >
           Add Profile
         </Button>
       </Box>
@@ -154,8 +156,8 @@ export default function Profiles() {
         <TableContainer>
           <Table sx={{ minWidth: 780 }}>
             <TableHead>
-              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
-                <TableCell>Name / Note</TableCell>
+              <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
+                <TableCell>Name / Description</TableCell>
                 <TableCell>TLS / HTTP2 Fingerprint</TableCell>
                 <TableCell>Cookie Source / Env</TableCell>
                 <TableCell>Language / Proxy</TableCell>
@@ -179,11 +181,6 @@ export default function Profiles() {
                       {p.description && (
                         <Typography variant="caption" display="block" color="text.secondary">
                           {p.description}
-                        </Typography>
-                      )}
-                      {p.note && (
-                        <Typography variant="caption" display="block" color="primary.main">
-                          Note: {p.note}
                         </Typography>
                       )}
                       <Typography variant="caption" display="block" color="text.secondary">
@@ -215,7 +212,6 @@ export default function Profiles() {
                             id: p.id,
                             name: p.name,
                             description: p.description,
-                            note: p.note,
                             tls_profile: p.tls_profile,
                             user_agent: p.user_agent,
                             accept_language: p.accept_language,
@@ -229,11 +225,7 @@ export default function Profiles() {
                       </IconButton>
                       <Tooltip title={deleteTooltip}>
                         <span>
-                          <IconButton
-                            color="error"
-                            disabled={deleteDisabled}
-                            onClick={() => setDeleteTarget(p)}
-                          >
+                          <IconButton color="error" disabled={deleteDisabled} onClick={() => setDeleteTarget(p)}>
                             <DeleteIcon />
                           </IconButton>
                         </span>
@@ -261,14 +253,6 @@ export default function Profiles() {
               label="Description"
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
-              fullWidth
-            />
-            <TextFieldWithCopy
-              label="Note (custom remark)"
-              value={form.note}
-              onChange={(e) => setForm({ ...form, note: e.target.value })}
-              multiline
-              minRows={2}
               fullWidth
             />
             <FormControl fullWidth>
@@ -355,28 +339,19 @@ export default function Profiles() {
         </DialogActions>
       </Dialog>
 
-      <Dialog
-        open={!!deleteTarget}
-        onClose={() => !deleting && setDeleteTarget(null)}
-        maxWidth="xs"
-        fullWidth
-      >
+      <Dialog open={!!deleteTarget} onClose={() => !deleting && setDeleteTarget(null)} maxWidth="xs" fullWidth>
         <DialogTitle>Delete Profile</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete profile &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+            Are you sure you want to delete profile &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This
+            action cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
             Cancel
           </Button>
-          <Button
-            color="error"
-            variant="contained"
-            onClick={confirmDelete}
-            disabled={deleting}
-          >
+          <Button color="error" variant="contained" onClick={confirmDelete} disabled={deleting}>
             {deleting ? "Deleting..." : "Delete"}
           </Button>
         </DialogActions>

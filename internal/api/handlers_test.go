@@ -479,3 +479,126 @@ func TestCookieSourceIncludesClientID(t *testing.T) {
 		t.Fatalf("expected empty client_id for cookie_store, got %q", items[1].ClientID)
 	}
 }
+
+func TestCookieStoreMultiFormatImportAndDomainDelete(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cs := &store.CookieSource{Name: "local-store", Type: "cookie_store"}
+	if err := st.CreateCookieSource(cs); err != nil {
+		t.Fatalf("CreateCookieSource: %v", err)
+	}
+	srv := &Server{store: st}
+	idStr := fmt.Sprintf("%d", cs.ID)
+
+	// 1. JSON format import
+	jsonPayload := `[
+		{
+			"domain": "172.24.3.240",
+			"expirationDate": 1797730300.501271,
+			"hostOnly": true,
+			"httpOnly": true,
+			"name": "easy42_session",
+			"path": "/",
+			"sameSite": "lax",
+			"secure": false,
+			"session": false,
+			"storeId": null,
+			"value": "val1"
+		},
+		{
+			"domain": ".example.com",
+			"expirationDate": 1830566310.432868,
+			"hostOnly": false,
+			"httpOnly": false,
+			"name": "ex_sid",
+			"path": "/app",
+			"secure": true,
+			"session": false,
+			"value": "val2"
+		}
+	]`
+	reqBody, _ := json.Marshal(map[string]string{"content": jsonPayload})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/cookies/"+idStr+"/import", bytes.NewReader(reqBody))
+	req.SetPathValue("id", idStr)
+	rec := httptest.NewRecorder()
+	srv.handleImportCookieStoreHeader(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("json import failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var res map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal json import resp: %v", err)
+	}
+	if res["format"] != "json" || int(res["imported"].(float64)) != 2 {
+		t.Fatalf("unexpected json import resp: %+v", res)
+	}
+
+	// 2. Netscape format import
+	netscapePayload := "# Netscape HTTP Cookie File\n" +
+		"# http://curl.haxx.se/rfc/cookie_spec.html\n" +
+		"#HttpOnly_172.24.3.240\tFALSE\t/\tFALSE\t1797730300\tnet_cook\tnet_val\n" +
+		".netscape.org\tTRUE\t/\tTRUE\t0\tlang\ten\n"
+	reqBody, _ = json.Marshal(map[string]string{"content": netscapePayload})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/cookies/"+idStr+"/import", bytes.NewReader(reqBody))
+	req.SetPathValue("id", idStr)
+	rec = httptest.NewRecorder()
+	srv.handleImportCookieStoreHeader(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("netscape import failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal netscape import resp: %v", err)
+	}
+	if res["format"] != "netscape" || int(res["imported"].(float64)) != 2 {
+		t.Fatalf("unexpected netscape import resp: %+v", res)
+	}
+
+	// 3. Cookie Header format import (requires target)
+	reqBody, _ = json.Marshal(map[string]string{
+		"target":  "https://header.test/api",
+		"content": "Cookie: a=1; b=2",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/cookies/"+idStr+"/import", bytes.NewReader(reqBody))
+	req.SetPathValue("id", idStr)
+	rec = httptest.NewRecorder()
+	srv.handleImportCookieStoreHeader(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("header import failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal header import resp: %v", err)
+	}
+	if res["format"] != "header" || int(res["imported"].(float64)) != 2 {
+		t.Fatalf("unexpected header import resp: %+v", res)
+	}
+
+	// Verify total entries = 6
+	entries, err := st.ListCookieStoreEntries(cs.ID)
+	if err != nil {
+		t.Fatalf("ListCookieStoreEntries: %v", err)
+	}
+	if len(entries) != 6 {
+		t.Fatalf("expected 6 entries, got %d", len(entries))
+	}
+
+	// 4. Delete by domain (example.com matches .example.com)
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/cookies/"+idStr+"/domains?domain=example.com", nil)
+	req.SetPathValue("id", idStr)
+	rec = httptest.NewRecorder()
+	srv.handleDeleteCookieStoreDomain(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete domain failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	entries, err = st.ListCookieStoreEntries(cs.ID)
+	if err != nil {
+		t.Fatalf("ListCookieStoreEntries after delete: %v", err)
+	}
+	if len(entries) != 5 {
+		t.Fatalf("expected 5 entries after deleting example.com, got %d", len(entries))
+	}
+}

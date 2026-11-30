@@ -24,23 +24,24 @@ func TestStoreCRUD(t *testing.T) {
 
 	// Create cookie source
 	cs := CookieSource{
-		Name:      "Personal CloudCookie",
-		Type:      "cloudcookie",
-		ServerURL: "https://cloudcookie.sagan.me/",
-		E2EKey:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Slot:      1,
+		Name:        "Personal CloudCookie",
+		Description: "My Chrome sync",
+		Type:        "cloudcookie",
+		ServerURL:   "https://cloudcookie.sagan.me/",
+		E2EKey:      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Slot:        1,
 	}
 	if err := st.CreateCookieSource(&cs); err != nil {
 		t.Fatalf("CreateCookieSource: %v", err)
 	}
-	if cs.ServerURL != "https://cloudcookie.sagan.me" {
-		t.Fatalf("expected trimmed server url, got %q", cs.ServerURL)
+	if cs.ServerURL != "https://cloudcookie.sagan.me" || cs.Description != "My Chrome sync" {
+		t.Fatalf("unexpected cookie source: %+v", cs)
 	}
 
-	// Create second profile with note and cookie source
+	// Create second profile with description and cookie source
 	p2 := Profile{
 		Name:                  "Alt Account",
-		Note:                  "Secondary browser identity",
+		Description:           "Secondary browser identity",
 		DefaultCookieSourceID: &cs.ID,
 	}
 	if err := st.CreateProfile(&p2); err != nil {

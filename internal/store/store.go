@@ -37,7 +37,6 @@ type Profile struct {
 	ID                    int64             `json:"id"`
 	Name                  string            `json:"name"`
 	Description           string            `json:"description"`
-	Note                  string            `json:"note"`
 	TLSProfile            string            `json:"tls_profile"`
 	UserAgent             string            `json:"user_agent"`
 	AcceptLanguage        string            `json:"accept_language"`
@@ -53,7 +52,8 @@ type Profile struct {
 type CookieSource struct {
 	ID           int64     `json:"id"`
 	Name         string    `json:"name"`
-	Type         string    `json:"type"` // "cloudcookie" | "cookie_store" | "none"
+	Description  string    `json:"description"`
+	Type         string    `json:"type"` // "cloudcookie" | "cookie_store"
 	ServerURL    string    `json:"server_url"`
 	E2EKey       string    `json:"e2e_key"`
 	ClientID     string    `json:"client_id,omitempty"`
@@ -273,8 +273,8 @@ func (s *Store) migrate() error {
 	}
 	if count == 0 {
 		_, err := s.db.Exec(`
-			INSERT INTO profiles (name, description, note, tls_profile, accept_language)
-			VALUES ('Default', 'Default Windows 11 x86_64 en-US Chrome fingerprint', '', 'latest', 'en-US,en;q=0.9')
+			INSERT INTO profiles (name, description, tls_profile, accept_language)
+			VALUES ('Default', 'Default Windows 11 x86_64 en-US Chrome fingerprint', 'latest', 'en-US,en;q=0.9')
 		`)
 		if err != nil {
 			return fmt.Errorf("seed default profile: %w", err)
@@ -287,7 +287,7 @@ func (s *Store) migrate() error {
 
 func (s *Store) ListProfiles() ([]Profile, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, description, note, tls_profile, user_agent, accept_language,
+		SELECT id, name, description, tls_profile, user_agent, accept_language,
 		       cookie_source_id, env_id, proxy_url, custom_headers_json,
 		       (SELECT COUNT(*) FROM tasks WHERE tasks.profile_id = profiles.id) AS task_count,
 		       created_at, updated_at
@@ -311,7 +311,7 @@ func (s *Store) ListProfiles() ([]Profile, error) {
 
 func (s *Store) GetProfile(id int64) (Profile, error) {
 	row := s.db.QueryRow(`
-		SELECT id, name, description, note, tls_profile, user_agent, accept_language,
+		SELECT id, name, description, tls_profile, user_agent, accept_language,
 		       cookie_source_id, env_id, proxy_url, custom_headers_json,
 		       (SELECT COUNT(*) FROM tasks WHERE tasks.profile_id = profiles.id) AS task_count,
 		       created_at, updated_at
@@ -337,9 +337,9 @@ func (s *Store) CreateProfile(p *Profile) error {
 	headersJSON := marshalHeaders(p.CustomHeaders)
 	now := time.Now().UTC()
 	res, err := s.db.Exec(`
-		INSERT INTO profiles (name, description, note, tls_profile, user_agent, accept_language, cookie_source_id, env_id, proxy_url, custom_headers_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, strings.TrimSpace(p.Name), p.Description, p.Note, p.TLSProfile, p.UserAgent, p.AcceptLanguage, p.DefaultCookieSourceID, p.EnvID, p.ProxyURL, headersJSON, now, now)
+		INSERT INTO profiles (name, description, tls_profile, user_agent, accept_language, cookie_source_id, env_id, proxy_url, custom_headers_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, strings.TrimSpace(p.Name), p.Description, p.TLSProfile, p.UserAgent, p.AcceptLanguage, p.DefaultCookieSourceID, p.EnvID, p.ProxyURL, headersJSON, now, now)
 	if err != nil {
 		return err
 	}
@@ -361,10 +361,10 @@ func (s *Store) UpdateProfile(p *Profile) error {
 	headersJSON := marshalHeaders(p.CustomHeaders)
 	res, err := s.db.Exec(`
 		UPDATE profiles
-		SET name = ?, description = ?, note = ?, tls_profile = ?, user_agent = ?, accept_language = ?,
+		SET name = ?, description = ?, tls_profile = ?, user_agent = ?, accept_language = ?,
 		    cookie_source_id = ?, env_id = ?, proxy_url = ?, custom_headers_json = ?, updated_at = ?
 		WHERE id = ?
-	`, strings.TrimSpace(p.Name), p.Description, p.Note, p.TLSProfile, p.UserAgent, p.AcceptLanguage, p.DefaultCookieSourceID, p.EnvID, p.ProxyURL, headersJSON, time.Now().UTC(), p.ID)
+	`, strings.TrimSpace(p.Name), p.Description, p.TLSProfile, p.UserAgent, p.AcceptLanguage, p.DefaultCookieSourceID, p.EnvID, p.ProxyURL, headersJSON, time.Now().UTC(), p.ID)
 	if err != nil {
 		return err
 	}
@@ -406,7 +406,7 @@ func (s *Store) DeleteProfile(id int64) error {
 
 func (s *Store) ListCookieSources() ([]CookieSource, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, type, server_url, e2e_key, slot,
+		SELECT id, name, description, type, server_url, e2e_key, slot,
 		       (SELECT COUNT(*) FROM profiles WHERE profiles.cookie_source_id = cookie_sources.id) AS profile_count,
 		       created_at, updated_at
 		FROM cookie_sources ORDER BY id ASC
@@ -419,7 +419,7 @@ func (s *Store) ListCookieSources() ([]CookieSource, error) {
 	var out []CookieSource
 	for rows.Next() {
 		var cs CookieSource
-		if err := rows.Scan(&cs.ID, &cs.Name, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.ProfileCount, &cs.CreatedAt, &cs.UpdatedAt); err != nil {
+		if err := rows.Scan(&cs.ID, &cs.Name, &cs.Description, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.ProfileCount, &cs.CreatedAt, &cs.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, cs)
@@ -430,11 +430,11 @@ func (s *Store) ListCookieSources() ([]CookieSource, error) {
 func (s *Store) GetCookieSource(id int64) (CookieSource, error) {
 	var cs CookieSource
 	err := s.db.QueryRow(`
-		SELECT id, name, type, server_url, e2e_key, slot,
+		SELECT id, name, description, type, server_url, e2e_key, slot,
 		       (SELECT COUNT(*) FROM profiles WHERE profiles.cookie_source_id = cookie_sources.id) AS profile_count,
 		       created_at, updated_at
 		FROM cookie_sources WHERE id = ?
-	`, id).Scan(&cs.ID, &cs.Name, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.ProfileCount, &cs.CreatedAt, &cs.UpdatedAt)
+	`, id).Scan(&cs.ID, &cs.Name, &cs.Description, &cs.Type, &cs.ServerURL, &cs.E2EKey, &cs.Slot, &cs.ProfileCount, &cs.CreatedAt, &cs.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return cs, ErrNotFound
 	}
@@ -450,9 +450,9 @@ func (s *Store) CreateCookieSource(cs *CookieSource) error {
 	}
 	now := time.Now().UTC()
 	res, err := s.db.Exec(`
-		INSERT INTO cookie_sources (name, type, server_url, e2e_key, slot, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, strings.TrimSpace(cs.Name), cs.Type, strings.TrimRight(strings.TrimSpace(cs.ServerURL), "/"), strings.TrimSpace(cs.E2EKey), cs.Slot, now, now)
+		INSERT INTO cookie_sources (name, description, type, server_url, e2e_key, slot, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, strings.TrimSpace(cs.Name), cs.Description, cs.Type, strings.TrimRight(strings.TrimSpace(cs.ServerURL), "/"), strings.TrimSpace(cs.E2EKey), cs.Slot, now, now)
 	if err != nil {
 		return err
 	}
@@ -470,9 +470,9 @@ func (s *Store) UpdateCookieSource(cs *CookieSource) error {
 	}
 	res, err := s.db.Exec(`
 		UPDATE cookie_sources
-		SET name = ?, type = ?, server_url = ?, e2e_key = ?, slot = ?, updated_at = ?
+		SET name = ?, description = ?, type = ?, server_url = ?, e2e_key = ?, slot = ?, updated_at = ?
 		WHERE id = ?
-	`, strings.TrimSpace(cs.Name), cs.Type, strings.TrimRight(strings.TrimSpace(cs.ServerURL), "/"), strings.TrimSpace(cs.E2EKey), cs.Slot, time.Now().UTC(), cs.ID)
+	`, strings.TrimSpace(cs.Name), cs.Description, cs.Type, strings.TrimRight(strings.TrimSpace(cs.ServerURL), "/"), strings.TrimSpace(cs.E2EKey), cs.Slot, time.Now().UTC(), cs.ID)
 	if err != nil {
 		return err
 	}
@@ -592,6 +592,19 @@ func (s *Store) DeleteCookieStoreEntry(cookieSourceID, entryID int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) DeleteCookieStoreEntriesByDomain(cookieSourceID int64, domain string) (int64, error) {
+	norm := strings.TrimLeft(strings.TrimSpace(strings.ToLower(domain)), ".")
+	if norm == "" {
+		return 0, errors.New("domain is required")
+	}
+	res, err := s.db.Exec(`DELETE FROM cookie_store_entries WHERE cookie_source_id = ? AND LTRIM(domain, '.') = ?`, cookieSourceID, norm)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // --- Envs ---
@@ -1441,7 +1454,7 @@ func scanProfile(row scanner) (Profile, error) {
 	var envID sql.NullInt64
 	var headersJSON string
 	err := row.Scan(
-		&p.ID, &p.Name, &p.Description, &p.Note, &p.TLSProfile, &p.UserAgent, &p.AcceptLanguage,
+		&p.ID, &p.Name, &p.Description, &p.TLSProfile, &p.UserAgent, &p.AcceptLanguage,
 		&defaultCS, &envID, &p.ProxyURL, &headersJSON, &p.TaskCount, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
