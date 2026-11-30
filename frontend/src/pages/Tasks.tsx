@@ -1098,7 +1098,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     ID
                   </TableSortLabel>
                 </TableCell>
-                <TableCell sx={{ width: 120 }}>
+                <TableCell sx={{ width: 115 }}>
                   <TableSortLabel
                     active={sortBy === "name"}
                     direction={sortBy === "name" ? sortDir : "asc"}
@@ -1107,7 +1107,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     Name
                   </TableSortLabel>
                 </TableCell>
-                <TableCell sx={{ width: 150 }}>
+                <TableCell sx={{ width: 140 }}>
                   <TableSortLabel
                     active={sortBy === "url"}
                     direction={sortBy === "url" ? sortDir : "asc"}
@@ -1134,7 +1134,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     Assertion
                   </TableSortLabel>
                 </TableCell>
-                <TableCell sx={{ width: 150 }}>
+                <TableCell sx={{ width: 160 }}>
                   <TableSortLabel
                     active={sortBy === "cron"}
                     direction={sortBy === "cron" ? sortDir : "asc"}
@@ -1143,7 +1143,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     Cron
                   </TableSortLabel>
                 </TableCell>
-                <TableCell sx={{ width: 190 }}>
+                <TableCell sx={{ width: 200 }}>
                   <TableSortLabel
                     active={sortBy === "last_result"}
                     direction={sortBy === "last_result" ? sortDir : "asc"}
@@ -1196,7 +1196,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       : "Next: -";
                   const lastRunTime = t.last_run_at ? new Date(t.last_run_at).toLocaleString() : "";
                   const lastStatusSummary = t.last_status
-                    ? `${t.last_status} (${t.last_http_status || "-"})${lastRunTime ? ` · ${lastRunTime}` : ""}`
+                    ? `${t.last_http_status || "-"}${lastRunTime ? ` · ${lastRunTime}` : ""}`
                     : "pending · never run";
                   const isLastFailed = Boolean(t.last_status && t.last_status !== "success");
                   const lastSuccessText = t.last_success_at ? new Date(t.last_success_at).toLocaleString() : "Never";
@@ -1349,7 +1349,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                             placement="top"
                             title={
                               <Box>
-                                <Box>{lastStatusSummary}</Box>
+                                <Box>{t.last_status + ": " + lastStatusSummary}</Box>
                                 <Box>Last success: {lastSuccessText}</Box>
                               </Box>
                             }
@@ -1364,7 +1364,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                               }}
                               noWrap
                             >
-                              ● {lastStatusSummary}
+                              {lastStatusSummary}
                             </Typography>
                           </Tooltip>
                         ) : (
@@ -1377,9 +1377,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                               fontWeight: t.last_status ? 500 : 400,
                             }}
                             noWrap
-                            title={lastStatusSummary}
+                            title={t.last_status + ": " + lastStatusSummary}
                           >
-                            ● {lastStatusSummary}
+                            {lastStatusSummary}
                           </Typography>
                         )}
                         <Typography
@@ -1577,7 +1577,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 fullWidth
                 autoFocus
                 InputProps={{ sx: { fontFamily: "monospace", fontSize: "0.875rem" } }}
-                helperText="Supports fetch() (with profile TLS/HTTP2 fingerprint & auto cookies), console, setTimeout, Promises, and env globals. Return 0 (or resolve) for success, non-zero (or reject) for failure."
+                helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, discarded after run), console, setTimeout, Promises, and env globals. Return 0 (or resolve) for success, non-zero (or reject) for failure."
               />
             )}
 

@@ -244,7 +244,7 @@ export default function Templates() {
               minRows={10}
               fullWidth
               InputProps={{ sx: { fontFamily: "monospace", fontSize: "0.875rem" } }}
-              helperText="Reusable JS script. Tasks using this template can pass task-specific URL via env.URL and variables via Task Env."
+              helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Tasks using this template can pass task-specific URL via env.URL and variables via Task Env."
             />
             <TextFieldWithCopy
               label="Note (Optional)"

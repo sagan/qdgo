@@ -40,7 +40,7 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
 5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note).
 6. **Tasks**:
    - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id.
-   - "js" tasks: execute a JavaScript workflow (script, or template_id to reuse a JS template) with fetch(), URL, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; throw an Error to fail the task.
+   - "js" tasks: execute a JavaScript workflow (script, or template_id to reuse a JS template) with fetch() (using the profile's TLS/HTTP2 fingerprint), URL, URLSearchParams, Headers, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; return 0 (or resolve) for success, non-zero (or reject/throw) for failure. Each JS task run uses an isolated per-execution in-memory CookieJar seeded from the profile's Cookie Source; Set-Cookie headers from fetch() responses automatically update this CookieJar for subsequent fetch() calls in the same run (unless a fetch() explicitly sets a Cookie header), and the CookieJar is discarded when the run finishes.
    - cron_expr: 5-field cron supporting OpenBSD (~, A~B) and Jenkins (H, H(A-B)) randomized tokens (default "~ 8 * * *" = random minute at 08:xx).
    - Creating, updating, or deleting a task automatically reloads the scheduler.
 

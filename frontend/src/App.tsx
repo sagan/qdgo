@@ -12,6 +12,7 @@ import {
   Drawer,
   GlobalStyles,
   IconButton,
+  Link,
   List,
   ListItemButton,
   ListItemIcon,
@@ -40,6 +41,7 @@ import Brightness7Icon from "@mui/icons-material/Brightness7";
 import LogoutIcon from "@mui/icons-material/Logout";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import CachedIcon from "@mui/icons-material/Cached";
+import GitHubIcon from "@mui/icons-material/GitHub";
 
 import { version as VERSION } from "../package.json";
 import { api, AuthStatus } from "./api/client";
@@ -323,6 +325,20 @@ export default function App() {
                   >
                     {flushing ? "Flushing..." : "Flush cache & service worker"}
                   </Button>
+                  <Box display="flex" justifyContent="center" pt={0.5}>
+                    <Link
+                      href="https://github.com/sagan/qdgo"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      underline="hover"
+                      variant="body2"
+                      color="text.secondary"
+                      sx={{ display: "inline-flex", alignItems: "center", gap: 0.75 }}
+                    >
+                      <GitHubIcon fontSize="small" />
+                      github.com/sagan/qdgo
+                    </Link>
+                  </Box>
                 </Stack>
               </form>
             </CardContent>

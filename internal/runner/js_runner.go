@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	http "github.com/bogdanfinn/fhttp"
+	"github.com/bogdanfinn/fhttp/cookiejar"
 	tls_client "github.com/bogdanfinn/tls-client"
 	"github.com/dop251/goja"
 
@@ -81,11 +83,27 @@ func (l *jsEventLoop) cancelAllTimers() {
 	}
 }
 
-// cookieMatcher caches the loaded cookie payload for a single task execution.
+// writeOnlyCookieJar wraps a CookieJar so responses update the underlying jar
+// without injecting jar cookies into requests that specify an explicit Cookie header.
+type writeOnlyCookieJar struct {
+	jar http.CookieJar
+}
+
+func (w *writeOnlyCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	w.jar.SetCookies(u, cookies)
+}
+
+func (w *writeOnlyCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	return nil
+}
+
+// cookieMatcher caches the loaded cookie payload for a single task execution
+// and seeds the per-execution CookieJar.
 type cookieMatcher struct {
 	runner  *Runner
 	task    store.Task
 	profile store.Profile
+	jar     http.CookieJar
 
 	once           sync.Once
 	loadErr        error
@@ -100,8 +118,8 @@ type cookieMatcher struct {
 	matchedCookies []cloudcookie.SerializedCookie
 }
 
-func newCookieMatcher(r *Runner, task store.Task, profile store.Profile) *cookieMatcher {
-	return &cookieMatcher{runner: r, task: task, profile: profile}
+func newCookieMatcher(r *Runner, task store.Task, profile store.Profile, jar http.CookieJar) *cookieMatcher {
+	return &cookieMatcher{runner: r, task: task, profile: profile, jar: jar}
 }
 
 func (cm *cookieMatcher) collectedCookies() []cloudcookie.SerializedCookie {
@@ -112,7 +130,58 @@ func (cm *cookieMatcher) collectedCookies() []cloudcookie.SerializedCookie {
 	return out
 }
 
-func (cm *cookieMatcher) matchForURL(ctx context.Context, rawURL string) (string, int, error) {
+func seedJarFromPayload(jar http.CookieJar, payload *cloudcookie.SlotDataPayload) {
+	if jar == nil || payload == nil {
+		return
+	}
+	nowUnix := float64(time.Now().Unix())
+	for _, list := range payload.Cookies {
+		for _, c := range list {
+			if c.Name == "" || c.Domain == "" {
+				continue
+			}
+			if !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 && *c.ExpirationDate <= nowUnix {
+				continue
+			}
+			host := cloudcookie.NormalizeDomain(c.Domain)
+			if host == "" {
+				continue
+			}
+			scheme := "http"
+			if c.Secure {
+				scheme = "https"
+			}
+			cookiePath := c.Path
+			if cookiePath == "" {
+				cookiePath = "/"
+			}
+			u := &url.URL{
+				Scheme: scheme,
+				Host:   host,
+				Path:   cookiePath,
+			}
+			hc := &http.Cookie{
+				Name:     c.Name,
+				Value:    c.Value,
+				Path:     cookiePath,
+				Secure:   c.Secure,
+				HttpOnly: c.HTTPOnly,
+			}
+			// fhttp/cookiejar rejects a non-empty Domain attribute for IP hosts.
+			if !c.HostOnly && net.ParseIP(host) == nil {
+				hc.Domain = host
+			}
+			if !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
+				sec := int64(*c.ExpirationDate)
+				nsec := int64((*c.ExpirationDate - float64(sec)) * 1e9)
+				hc.Expires = time.Unix(sec, nsec)
+			}
+			jar.SetCookies(u, []*http.Cookie{hc})
+		}
+	}
+}
+
+func (cm *cookieMatcher) ensureLoaded(ctx context.Context) error {
 	cm.once.Do(func() {
 		csID := cm.profile.DefaultCookieSourceID
 		if csID == nil || *csID <= 0 {
@@ -175,23 +244,24 @@ func (cm *cookieMatcher) matchForURL(ctx context.Context, rawURL string) (string
 		default:
 			cm.loadErr = fmt.Errorf("unsupported cookie source type %q", cs.Type)
 		}
+		if cm.loadErr == nil && cm.hasCS && cm.payload != nil {
+			seedJarFromPayload(cm.jar, cm.payload)
+		}
 	})
-	if cm.loadErr != nil {
-		return "", 0, cm.loadErr
-	}
-	if !cm.hasCS || cm.payload == nil {
-		return "", 0, nil
+	return cm.loadErr
+}
+
+func (cm *cookieMatcher) recordMatchedForURL(rawURL string) {
+	if !cm.isCloudCookie || cm.fromCache || cm.payload == nil {
+		return
 	}
 	matched, err := cloudcookie.MatchCookiesForURL(cm.payload, rawURL)
-	if err != nil {
-		return "", 0, err
+	if err != nil || len(matched) == 0 {
+		return
 	}
-	if cm.isCloudCookie && !cm.fromCache && len(matched) > 0 {
-		cm.mu.Lock()
-		cm.matchedCookies = append(cm.matchedCookies, matched...)
-		cm.mu.Unlock()
-	}
-	return cloudcookie.FormatCookieHeader(matched), len(matched), nil
+	cm.mu.Lock()
+	cm.matchedCookies = append(cm.matchedCookies, matched...)
+	cm.mu.Unlock()
 }
 
 type jsRunResult struct {
@@ -417,14 +487,26 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 	_ = taskObj.Set("tags", task.Tags)
 	_ = vm.Set("task", taskObj)
 
-	// Prepare TLS clients and cookie matcher for fetch
+	// Prepare per-execution CookieJar, TLS clients, and cookie matcher for fetch
 	preset := lookupTLSPreset(profile.TLSProfile)
-	cm := newCookieMatcher(r, task, profile)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return jsRunResult{
+			Success: false,
+			Message: fmt.Sprintf("cookie jar init error: %v", err),
+		}
+	}
+	cm := newCookieMatcher(r, task, profile, jar)
 
-	newTLSClient := func(followRedirects bool) (tls_client.HttpClient, error) {
+	newTLSClient := func(followRedirects bool, explicitCookie bool) (tls_client.HttpClient, error) {
+		var clientJar http.CookieJar = jar
+		if explicitCookie {
+			clientJar = &writeOnlyCookieJar{jar: jar}
+		}
 		opts := []tls_client.HttpClientOption{
 			tls_client.WithTimeoutSeconds(timeout),
 			tls_client.WithClientProfile(preset.Profile),
+			tls_client.WithCookieJar(clientJar),
 		}
 		if !followRedirects {
 			opts = append(opts, tls_client.WithNotFollowRedirects())
@@ -435,32 +517,27 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 		return tls_client.NewHttpClient(tls_client.NewNoopLogger(), opts...)
 	}
 
+	type clientKey struct {
+		follow         bool
+		explicitCookie bool
+	}
 	var (
-		clientMu       sync.Mutex
-		followClient   tls_client.HttpClient
-		noFollowClient tls_client.HttpClient
+		clientMu sync.Mutex
+		clients  = make(map[clientKey]tls_client.HttpClient)
 	)
-	getClient := func(follow bool) (tls_client.HttpClient, error) {
+	getClient := func(follow bool, explicitCookie bool) (tls_client.HttpClient, error) {
+		key := clientKey{follow: follow, explicitCookie: explicitCookie}
 		clientMu.Lock()
 		defer clientMu.Unlock()
-		if follow {
-			if followClient == nil {
-				c, err := newTLSClient(true)
-				if err != nil {
-					return nil, err
-				}
-				followClient = c
-			}
-			return followClient, nil
+		if c, ok := clients[key]; ok {
+			return c, nil
 		}
-		if noFollowClient == nil {
-			c, err := newTLSClient(false)
-			if err != nil {
-				return nil, err
-			}
-			noFollowClient = c
+		c, err := newTLSClient(follow, explicitCookie)
+		if err != nil {
+			return nil, err
 		}
-		return noFollowClient, nil
+		clients[key] = c
+		return c, nil
 	}
 
 	// Install fetch(input, init)
@@ -533,7 +610,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 			)
 
 			func() {
-				client, err := getClient(followRedirects)
+				client, err := getClient(followRedirects, hasExplicitCookie)
 				if err != nil {
 					reqErr = fmt.Errorf("tls client init error: %w", err)
 					return
@@ -549,26 +626,31 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 					return
 				}
 
-				cookieHeader := ""
+				if err := cm.ensureLoaded(runCtx); err != nil {
+					reqErr = fmt.Errorf("cookie error: %w", err)
+					return
+				}
 				if !hasExplicitCookie {
-					ch, used, err := cm.matchForURL(runCtx, targetURL)
-					if err != nil {
-						reqErr = fmt.Errorf("cookie error: %w", err)
-						return
-					}
-					cookieHeader = ch
-					if used > 0 {
+					cm.recordMatchedForURL(targetURL)
+					if used := len(jar.Cookies(req.URL)); used > 0 {
 						stateMu.Lock()
 						cookiesUsed += used
 						stateMu.Unlock()
 					}
 				}
 
-				applyFetchBrowserHeaders(req, preset, profile, targetURL, cookieHeader, userHeaders)
+				applyFetchBrowserHeaders(req, preset, profile, targetURL, "", userHeaders)
 
 				var reqHeaderSnap http.Header
 				if debugEnabled {
-					reqHeaderSnap = req.Header.Clone()
+					reqCopy := *req
+					reqCopy.Header = req.Header.Clone()
+					if !hasExplicitCookie {
+						for _, c := range jar.Cookies(req.URL) {
+							reqCopy.AddCookie(c)
+						}
+					}
+					reqHeaderSnap = reqCopy.Header
 				}
 
 				resp, err := client.Do(req)

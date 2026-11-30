@@ -11,6 +11,7 @@ import {
   DialogTitle,
   FormControl,
   InputLabel,
+  Link,
   MenuItem,
   Select,
   Stack,
@@ -23,6 +24,7 @@ import SaveIcon from "@mui/icons-material/Save";
 import SendIcon from "@mui/icons-material/Send";
 import KeyIcon from "@mui/icons-material/Key";
 import CachedIcon from "@mui/icons-material/Cached";
+import GitHubIcon from "@mui/icons-material/GitHub";
 import { api, AuthStatus, Settings } from "../api/client";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 import { flushCacheAndServiceWorker } from "../utils/flushCache";
@@ -361,6 +363,28 @@ export default function SettingsPage() {
               >
                 {flushing ? "Flushing..." : "Flush cache & service worker"}
               </Button>
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={1.5}>
+            <Typography variant="h6" fontWeight={600}>
+              About
+            </Typography>
+            <Box display="flex" alignItems="center" gap={1}>
+              <GitHubIcon fontSize="small" color="action" />
+              <Link
+                href="https://github.com/sagan/qdgo"
+                target="_blank"
+                rel="noopener noreferrer"
+                underline="hover"
+                variant="body2"
+              >
+                https://github.com/sagan/qdgo
+              </Link>
             </Box>
           </Stack>
         </CardContent>

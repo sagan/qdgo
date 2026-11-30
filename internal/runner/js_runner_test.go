@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sagan/qdgo/internal/store"
@@ -294,5 +295,134 @@ func TestJSTaskSetTimeoutAndWebGlobals(t *testing.T) {
 	}
 	if logEntry.Status != "success" {
 		t.Fatalf("expected success, got %+v", logEntry)
+	}
+}
+
+func TestJSTaskCookieJarLifecycle(t *testing.T) {
+	var mu sync.Mutex
+	var seenCookies []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenCookies = append(seenCookies, r.URL.Path+":"+r.Header.Get("Cookie"))
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/login":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "temp_abc", Path: "/"})
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "updated_sid", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("logged-in"))
+		case "/redir":
+			http.SetCookie(w, &http.Cookie{Name: "redir_tok", Value: "xyz", Path: "/"})
+			w.Header().Set("Location", "/after")
+			w.WriteHeader(http.StatusFound)
+		case "/profile", "/after", "/check-initial":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(r.Header.Get("Cookie")))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cs := store.CookieSource{
+		Name: "JS Jar Cookie Store",
+		Type: "cookie_store",
+	}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertCookieStoreEntry(&store.CookieStoreEntry{
+		CookieSourceID: cs.ID,
+		Domain:         "127.0.0.1",
+		Path:           "/",
+		Name:           "sid",
+		Value:          "cookie_from_profile",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatal(err)
+	}
+	p := profiles[0]
+	p.DefaultCookieSourceID = &cs.ID
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+
+	task1 := store.Task{
+		Name:      "JS CookieJar Multi-Fetch",
+		TaskType:  "js",
+		ProfileID: p.ID,
+		Script: `
+			(async () => {
+				const r1 = await fetch("` + srv.URL + `/login");
+				if (!r1.ok) return 1;
+
+				const r2 = await fetch("` + srv.URL + `/profile");
+				const body2 = await r2.text();
+				if (!body2.includes("session=temp_abc") || !body2.includes("sid=updated_sid")) return 2;
+				if (body2.includes("cookie_from_profile")) return 3;
+
+				const r3 = await fetch("` + srv.URL + `/redir", { redirect: "manual" });
+				if (r3.status !== 302) return 4;
+
+				const r4 = await fetch("` + srv.URL + `/after");
+				const body4 = await r4.text();
+				if (!body4.includes("redir_tok=xyz") || !body4.includes("session=temp_abc")) return 5;
+
+				return 0;
+			})()
+		`,
+	}
+	if err := st.CreateTask(&task1); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	log1, err := r.RunTask(context.Background(), task1.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask 1: %v", err)
+	}
+	if log1.Status != "success" {
+		t.Fatalf("expected task1 success, got %+v (seen=%v)", log1, seenCookies)
+	}
+
+	// Second task execution must start with a fresh CookieJar seeded only from CookieSource.
+	task2 := store.Task{
+		Name:      "JS CookieJar Fresh Execution",
+		TaskType:  "js",
+		ProfileID: p.ID,
+		Script: `
+			(async () => {
+				const res = await fetch("` + srv.URL + `/check-initial");
+				const body = await res.text();
+				if (body !== "sid=cookie_from_profile") {
+					console.log("unexpected cookie:", body);
+					return 1;
+				}
+				return 0;
+			})()
+		`,
+	}
+	if err := st.CreateTask(&task2); err != nil {
+		t.Fatal(err)
+	}
+
+	log2, err := r.RunTask(context.Background(), task2.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask 2: %v", err)
+	}
+	if log2.Status != "success" {
+		t.Fatalf("expected task2 success with fresh jar, got %+v", log2)
 	}
 }
