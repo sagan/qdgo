@@ -251,10 +251,7 @@ export default function App() {
               <ListItemIcon sx={{ minWidth: 36, color: isActive ? "primary.main" : "text.secondary" }}>
                 {item.icon}
               </ListItemIcon>
-              <ListItemText
-                primary={item.label}
-                primaryTypographyProps={{ fontSize: "0.9rem", fontWeight: isActive ? 700 : 500 }}
-              />
+              <ListItemText primary={item.label} primaryTypographyProps={{ fontSize: "0.9rem", fontWeight: 500 }} />
             </ListItemButton>
           );
         })}
@@ -389,7 +386,7 @@ export default function App() {
                             minWidth: "auto",
                             borderRadius: 1,
                             fontSize: "0.82rem",
-                            fontWeight: isActive ? 700 : 500,
+                            fontWeight: 500,
                             textTransform: "none",
                             whiteSpace: "nowrap",
                             color: isActive ? "primary.main" : "text.secondary",
