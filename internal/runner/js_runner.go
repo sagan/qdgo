@@ -90,9 +90,10 @@ type cookieMatcher struct {
 	once           sync.Once
 	loadErr        error
 	hasCS          bool
-	isCloudCookie  bool
-	cookieSourceID int64
-	fromCache      bool
+	isCloudCookie    bool
+	cookieSourceID   int64
+	cookieSourceSlot int32
+	fromCache        bool
 	payload        *cloudcookie.SlotDataPayload
 
 	mu             sync.Mutex
@@ -168,6 +169,7 @@ func (cm *cookieMatcher) matchForURL(ctx context.Context, rawURL string) (string
 			cm.hasCS = true
 			cm.isCloudCookie = true
 			cm.cookieSourceID = cs.ID
+			cm.cookieSourceSlot = cs.Slot
 			cm.fromCache = fromCache
 			cm.payload = payload
 		default:
@@ -639,17 +641,28 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 		return vm.ToValue(p)
 	})
 
+	finish := func(res jsRunResult) jsRunResult {
+		if cm.isCloudCookie && cm.cookieSourceSlot == -1 && cm.payload != nil && cm.payload.Slot > 0 {
+			rotate := !res.Success
+			_ = r.store.SetTaskCloudCookieSlotState(task.ID, cm.cookieSourceID, cm.payload.Slot, rotate)
+			if rotate && task.CacheCookie {
+				_ = r.store.MarkTaskCookieCacheStale(task.ID)
+			}
+		}
+		return res
+	}
+
 	// Execute the script
 	val, err := vm.RunString(task.Script)
 	if err != nil {
-		return jsRunResult{
+		return finish(jsRunResult{
 			Success:     false,
 			HTTPStatus:  lastStatus,
 			CookiesUsed: cookiesUsed,
 			Message:     "JS error: " + err.Error(),
 			Snippet:     truncateSnippet(consoleBuf.String(), 1000),
 			DebugLog:    debugBuf.String(),
-		}
+		})
 	}
 
 	// If the script returned a Promise, drive the event loop until it settles.
@@ -664,25 +677,25 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 					break
 				}
 				if loop.pendingCount() == 0 {
-					return jsRunResult{
+					return finish(jsRunResult{
 						Success:     false,
 						HTTPStatus:  lastStatus,
 						CookiesUsed: cookiesUsed,
 						Message:     "JS promise remained pending with no active async operations",
 						Snippet:     truncateSnippet(consoleBuf.String(), 1000),
 						DebugLog:    debugBuf.String(),
-					}
+					})
 				}
 				select {
 				case <-runCtx.Done():
-					return jsRunResult{
+					return finish(jsRunResult{
 						Success:     false,
 						HTTPStatus:  lastStatus,
 						CookiesUsed: cookiesUsed,
 						Message:     fmt.Sprintf("JS timeout/canceled: %v", runCtx.Err()),
 						Snippet:     truncateSnippet(consoleBuf.String(), 1000),
 						DebugLog:    debugBuf.String(),
-					}
+					})
 				case <-loop.notify:
 					for _, fn := range loop.drain() {
 						fn()
@@ -694,14 +707,14 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 				if task.CacheCookie && cm.isCloudCookie && lastStatus > 0 && runCtx.Err() == nil {
 					_ = r.store.MarkTaskCookieCacheStale(task.ID)
 				}
-				return jsRunResult{
+				return finish(jsRunResult{
 					Success:     false,
 					HTTPStatus:  lastStatus,
 					CookiesUsed: cookiesUsed,
 					Message:     "JS promise rejected: " + formatGojaValue(vm, p.Result()),
 					Snippet:     truncateSnippet(consoleBuf.String(), 1000),
 					DebugLog:    debugBuf.String(),
-				}
+				})
 			}
 			val = p.Result()
 		}
@@ -719,14 +732,14 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 	if snippet == "" && lastStatus > 0 {
 		snippet = fmt.Sprintf("last HTTP status: %d", lastStatus)
 	}
-	return jsRunResult{
+	return finish(jsRunResult{
 		Success:     ok,
 		HTTPStatus:  lastStatus,
 		CookiesUsed: cookiesUsed,
 		Message:     msg,
 		Snippet:     snippet,
 		DebugLog:    debugBuf.String(),
-	}
+	})
 }
 
 func evalJSReturnValue(val goja.Value) (bool, string) {

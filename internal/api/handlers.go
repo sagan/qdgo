@@ -484,10 +484,14 @@ func (s *Server) handleTestCookieSource(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
+	var defaultSlot uint32
+	if cs.Slot > 0 {
+		defaultSlot = uint32(cs.Slot)
+	}
 	cc, err := cloudcookie.NewClient(cloudcookie.Config{
 		ServerURL:   cs.ServerURL,
 		E2EKey:      cs.E2EKey,
-		DefaultSlot: cs.Slot,
+		DefaultSlot: defaultSlot,
 		CacheTTL:    0,
 	})
 	if err != nil {

@@ -423,7 +423,13 @@ export default function CookieSources() {
                         )}
                       </TableCell>
                       <TableCell>
-                        {cs.type === "cloudcookie" ? (cs.slot === 0 ? "Auto" : `#${cs.slot}`) : "-"}
+                        {cs.type === "cloudcookie"
+                          ? cs.slot === -1
+                            ? "All"
+                            : cs.slot === 0
+                              ? "Auto"
+                              : `#${cs.slot}`
+                          : "-"}
                       </TableCell>
                       <TableCell align="right">
                         {cs.type === "cloudcookie" && (
@@ -520,7 +526,7 @@ export default function CookieSources() {
                   fullWidth
                 />
                 <TextFieldWithCopy
-                  label="Slot ID (0 = auto-select latest active slot)"
+                  label="Slot ID (-1 = all slots, 0 = auto-select latest active slot)"
                   type="number"
                   value={form.slot}
                   onChange={(e) => setForm({ ...form, slot: Number(e.target.value) })}

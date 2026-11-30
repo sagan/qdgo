@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -631,5 +632,245 @@ func TestBuildScopedCookiePayloadAndJSMultiFetch(t *testing.T) {
 	}
 	if len(scoped.Cookies["a.example.com"]) != 1 || len(scoped.Cookies["b.example.com"]) != 1 {
 		t.Fatalf("expected deduplicated cookies for a.example.com and b.example.com, got %+v", scoped.Cookies)
+	}
+}
+
+func TestCloudCookieAllSlotsRotation(t *testing.T) {
+	e2eKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	rootKey, err := cloudcookie.ParseRootKey(e2eKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := cloudcookie.DeriveKeys(rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bookmarksSlot := uint32(4)
+	slot0Meta := cloudcookie.Slot0Payload{
+		SchemaVersion: 1,
+		BookmarksSlot: &bookmarksSlot,
+		Slots: map[string]cloudcookie.SlotMetaEntry{
+			"1": {Slot: 1, Name: "Account 1", Type: "cookies", UpdatedAt: 100},
+			"2": {Slot: 2, Name: "Account 2", Type: "cookies", UpdatedAt: 200},
+			"3": {Slot: 3, Name: "Account 3", Type: "cookies", UpdatedAt: 300},
+			"4": {Slot: 4, Name: "Bookmarks", Type: "bookmarks", UpdatedAt: 400},
+		},
+	}
+
+	slotCookies := map[uint32]string{
+		1: "slot1",
+		2: "slot2",
+		3: "slot3",
+	}
+
+	ccServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req cloudcookie.SyncRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Action {
+		case "list":
+			_ = json.NewEncoder(w).Encode(cloudcookie.SyncResponse{
+				OK:       true,
+				Action:   "list",
+				ClientID: keys.ClientID,
+				Slots: []cloudcookie.ListSlotEntry{
+					{Slot: 0, Version: 1},
+					{Slot: 1, Version: 1},
+					{Slot: 2, Version: 1},
+					{Slot: 3, Version: 1},
+					{Slot: 4, Version: 1},
+				},
+			})
+		case "get":
+			if req.Slot == nil {
+				http.Error(w, "missing slot", http.StatusBadRequest)
+				return
+			}
+			slot := *req.Slot
+			var plain []byte
+			if slot == 0 {
+				plain, _ = json.Marshal(slot0Meta)
+			} else if val, ok := slotCookies[slot]; ok {
+				payload := cloudcookie.SlotDataPayload{
+					SchemaVersion: 1,
+					Slot:          slot,
+					Cookies: map[string][]cloudcookie.SerializedCookie{
+						"127.0.0.1": {
+							{Name: "sid", Value: val, Domain: "127.0.0.1", Path: "/"},
+						},
+					},
+				}
+				plain, _ = json.Marshal(payload)
+			} else {
+				http.Error(w, "unknown slot", http.StatusNotFound)
+				return
+			}
+			enc, err := cloudcookie.EncryptSlot(keys.EncKey, keys.ClientID, slot, 1, plain)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(cloudcookie.SyncResponse{
+				OK:        true,
+				Action:    "get",
+				ClientID:  keys.ClientID,
+				Slot:      &slot,
+				Version:   1,
+				Encrypted: enc,
+			})
+		default:
+			http.Error(w, "unsupported action", http.StatusBadRequest)
+		}
+	}))
+	defer ccServer.Close()
+
+	// Target server: controls which cookie values succeed
+	succeedFor := map[string]bool{"sid=slot2": true}
+	var seenCookies []string
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := r.Header.Get("Cookie")
+		seenCookies = append(seenCookies, c)
+		if succeedFor[c] {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("unauthorized"))
+	}))
+	defer targetSrv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cs := store.CookieSource{
+		Name:      "CloudCookie All",
+		Type:      "cloudcookie",
+		ServerURL: ccServer.URL,
+		E2EKey:    e2eKey,
+		Slot:      -1,
+	}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatal(err)
+	}
+	p := profiles[0]
+	p.DefaultCookieSourceID = &cs.ID
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+
+	urlTask := store.Task{
+		Name:        "URL All Slots",
+		TaskType:    "url",
+		ProfileID:   p.ID,
+		URL:         targetSrv.URL + "/checkin",
+		Method:      "GET",
+		CacheCookie: true,
+	}
+	if err := st.CreateTask(&urlTask); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+
+	// Run 1: starts at slot 1 -> fails (401)
+	log1, err := r.RunTask(context.Background(), urlTask.ID, "manual")
+	if err != nil || log1.Status != "failed" {
+		t.Fatalf("run 1: expected failed, got %+v err=%v", log1, err)
+	}
+	// Run 2: rotates to slot 2 -> succeeds (200)
+	log2, err := r.RunTask(context.Background(), urlTask.ID, "manual")
+	if err != nil || log2.Status != "success" {
+		t.Fatalf("run 2: expected success, got %+v err=%v", log2, err)
+	}
+	// Run 3: stays on slot 2 -> succeeds (200)
+	log3, err := r.RunTask(context.Background(), urlTask.ID, "manual")
+	if err != nil || log3.Status != "success" {
+		t.Fatalf("run 3: expected success, got %+v err=%v", log3, err)
+	}
+	// Run 4: slot 2 now fails -> stays failed, marks rotate
+	succeedFor["sid=slot2"] = false
+	succeedFor["sid=slot3"] = true
+	log4, err := r.RunTask(context.Background(), urlTask.ID, "manual")
+	if err != nil || log4.Status != "failed" {
+		t.Fatalf("run 4: expected failed, got %+v err=%v", log4, err)
+	}
+	// Run 5: rotates to slot 3 -> succeeds
+	log5, err := r.RunTask(context.Background(), urlTask.ID, "manual")
+	if err != nil || log5.Status != "success" {
+		t.Fatalf("run 5: expected success, got %+v err=%v", log5, err)
+	}
+	// Run 6: slot 3 now fails -> marks rotate
+	succeedFor["sid=slot3"] = false
+	succeedFor["sid=slot1"] = true
+	log6, err := r.RunTask(context.Background(), urlTask.ID, "manual")
+	if err != nil || log6.Status != "failed" {
+		t.Fatalf("run 6: expected failed, got %+v err=%v", log6, err)
+	}
+	// Run 7: wraps around to slot 1 -> succeeds
+	log7, err := r.RunTask(context.Background(), urlTask.ID, "manual")
+	if err != nil || log7.Status != "success" {
+		t.Fatalf("run 7: expected success, got %+v err=%v", log7, err)
+	}
+
+	wantCookies := []string{
+		"sid=slot1",
+		"sid=slot2",
+		"sid=slot2",
+		"sid=slot2",
+		"sid=slot3",
+		"sid=slot3",
+		"sid=slot1",
+	}
+	if len(seenCookies) != len(wantCookies) {
+		t.Fatalf("expected %d requests, got %d (%v)", len(wantCookies), len(seenCookies), seenCookies)
+	}
+	for i, want := range wantCookies {
+		if seenCookies[i] != want {
+			t.Fatalf("request %d: expected cookie %q, got %q (all=%v)", i+1, want, seenCookies[i], seenCookies)
+		}
+	}
+
+	// Also verify JS task rotation
+	jsTask := store.Task{
+		Name:      "JS All Slots",
+		TaskType:  "js",
+		ProfileID: p.ID,
+		Script: `async function main() {
+			const res = await fetch("` + targetSrv.URL + `/js");
+			if (res.status !== 200) {
+				throw new Error("unauthorized: " + res.status);
+			}
+		}
+		main();`,
+	}
+	if err := st.CreateTask(&jsTask); err != nil {
+		t.Fatal(err)
+	}
+	succeedFor["sid=slot1"] = false
+	succeedFor["sid=slot2"] = true
+	seenCookies = nil
+
+	jsLog1, err := r.RunTask(context.Background(), jsTask.ID, "manual")
+	if err != nil || jsLog1.Status != "failed" {
+		t.Fatalf("js run 1: expected failed, got %+v err=%v", jsLog1, err)
+	}
+	jsLog2, err := r.RunTask(context.Background(), jsTask.ID, "manual")
+	if err != nil || jsLog2.Status != "success" {
+		t.Fatalf("js run 2: expected success, got %+v err=%v", jsLog2, err)
+	}
+	if len(seenCookies) != 2 || seenCookies[0] != "sid=slot1" || seenCookies[1] != "sid=slot2" {
+		t.Fatalf("js task cookies: expected [sid=slot1 sid=slot2], got %v", seenCookies)
 	}
 }

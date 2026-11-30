@@ -57,7 +57,7 @@ type CookieSource struct {
 	ServerURL    string    `json:"server_url"`
 	E2EKey       string    `json:"e2e_key"`
 	ClientID     string    `json:"client_id,omitempty"`
-	Slot         uint32    `json:"slot"` // 0 = auto-discover
+	Slot         int32     `json:"slot"` // -1 = all slots (rotate on failure), 0 = auto-discover
 	ProfileCount int       `json:"profile_count"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -448,6 +448,9 @@ func (s *Store) CreateCookieSource(cs *CookieSource) error {
 	if cs.Type == "" {
 		cs.Type = "cloudcookie"
 	}
+	if cs.Slot < -1 {
+		return errors.New("slot must be -1, 0, or >= 1")
+	}
 	now := time.Now().UTC()
 	res, err := s.db.Exec(`
 		INSERT INTO cookie_sources (name, description, type, server_url, e2e_key, slot, created_at, updated_at)
@@ -467,6 +470,9 @@ func (s *Store) UpdateCookieSource(cs *CookieSource) error {
 	}
 	if cs.Type == "" {
 		cs.Type = "cloudcookie"
+	}
+	if cs.Slot < -1 {
+		return errors.New("slot must be -1, 0, or >= 1")
 	}
 	res, err := s.db.Exec(`
 		UPDATE cookie_sources
@@ -1285,6 +1291,33 @@ func (s *Store) ClearTaskCookieCache(taskID int64) error {
 		SET cached_cookie_source_id = 0, cached_cookies_json = '', cached_cookie_stale = 0, updated_at = ?
 		WHERE id = ?
 	`, time.Now().UTC(), taskID)
+	return err
+}
+
+func (s *Store) GetTaskCloudCookieSlotState(taskID int64) (int64, uint32, bool, error) {
+	var csID int64
+	var slot int64
+	var rotate int
+	err := s.db.QueryRow(`SELECT cloudcookie_slot_cs_id, cloudcookie_slot, cloudcookie_slot_rotate FROM tasks WHERE id = ?`, taskID).Scan(&csID, &slot, &rotate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, false, ErrNotFound
+	}
+	if slot < 0 {
+		slot = 0
+	}
+	return csID, uint32(slot), rotate != 0, err
+}
+
+func (s *Store) SetTaskCloudCookieSlotState(taskID int64, cookieSourceID int64, slot uint32, rotate bool) error {
+	rotateInt := 0
+	if rotate {
+		rotateInt = 1
+	}
+	_, err := s.db.Exec(`
+		UPDATE tasks
+		SET cloudcookie_slot_cs_id = ?, cloudcookie_slot = ?, cloudcookie_slot_rotate = ?, updated_at = ?
+		WHERE id = ?
+	`, cookieSourceID, int64(slot), rotateInt, time.Now().UTC(), taskID)
 	return err
 }
 

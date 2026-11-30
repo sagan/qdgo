@@ -204,3 +204,29 @@ func DecryptSlot(encKey [32]byte, clientID string, slot uint32, version uint64, 
 	}
 	return plaintext, nil
 }
+
+// EncryptSlot encrypts plaintext using XAES-256-GCM with AAD bound to clientID, slot, and version.
+func EncryptSlot(encKey [32]byte, clientID string, slot uint32, version uint64, plaintext []byte) (string, error) {
+	nonce := make([]byte, nonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", fmt.Errorf("generate nonce: %w", err)
+	}
+	kx, n2, err := xaesDeriveSubkey(encKey, nonce)
+	if err != nil {
+		return "", fmt.Errorf("xaes key derivation: %w", err)
+	}
+	gcmBlock, err := aes.NewCipher(kx[:])
+	if err != nil {
+		return "", fmt.Errorf("aes cipher: %w", err)
+	}
+	aead, err := cipher.NewGCM(gcmBlock)
+	if err != nil {
+		return "", fmt.Errorf("aes-gcm: %w", err)
+	}
+	aad := fmt.Sprintf("%s:%s:%d:%d", protocolSalt, clientID, slot, version)
+	ciphertext := aead.Seal(nil, n2[:], plaintext, []byte(aad))
+	out := make([]byte, 0, len(nonce)+len(ciphertext))
+	out = append(out, nonce...)
+	out = append(out, ciphertext...)
+	return base64.StdEncoding.EncodeToString(out), nil
+}

@@ -270,6 +270,36 @@ func TestStoreCRUD(t *testing.T) {
 	if err != nil || gotCSID != 0 || gotJSON != "" || gotStale {
 		t.Fatalf("expected empty cookie cache after clear, got csID=%d json=%q stale=%v err=%v", gotCSID, gotJSON, gotStale, err)
 	}
+
+	// CloudCookie slot -1 & slot rotation state
+	allSlotCS := CookieSource{
+		Name:      "All Slots",
+		Type:      "cloudcookie",
+		ServerURL: "https://cloudcookie.example.com",
+		E2EKey:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Slot:      -1,
+	}
+	if err := st.CreateCookieSource(&allSlotCS); err != nil {
+		t.Fatalf("CreateCookieSource slot -1: %v", err)
+	}
+	if allSlotCS.Slot != -1 {
+		t.Fatalf("expected slot -1, got %d", allSlotCS.Slot)
+	}
+	badSlotCS := CookieSource{
+		Name: "Bad Slot",
+		Type: "cloudcookie",
+		Slot: -2,
+	}
+	if err := st.CreateCookieSource(&badSlotCS); err == nil {
+		t.Fatalf("expected error for slot -2")
+	}
+	if err := st.SetTaskCloudCookieSlotState(task.ID, allSlotCS.ID, 3, true); err != nil {
+		t.Fatalf("SetTaskCloudCookieSlotState: %v", err)
+	}
+	gotSlotCSID, gotSlot, gotRotate, err := st.GetTaskCloudCookieSlotState(task.ID)
+	if err != nil || gotSlotCSID != allSlotCS.ID || gotSlot != 3 || !gotRotate {
+		t.Fatalf("GetTaskCloudCookieSlotState: csID=%d slot=%d rotate=%v err=%v", gotSlotCSID, gotSlot, gotRotate, err)
+	}
 }
 
 func TestSavedFiltersCRUD(t *testing.T) {

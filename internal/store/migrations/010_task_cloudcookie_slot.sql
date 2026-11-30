@@ -1,0 +1,3 @@
+ALTER TABLE tasks ADD COLUMN cloudcookie_slot_cs_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN cloudcookie_slot INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN cloudcookie_slot_rotate INTEGER NOT NULL DEFAULT 0;

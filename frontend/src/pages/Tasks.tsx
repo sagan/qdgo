@@ -148,10 +148,12 @@ const emptyForm = (defaultProfileId: number | "" = ""): TaskForm => ({
 });
 
 type StatusFilter = "all" | "success" | "failed" | "pending";
+type EnableFilter = "all" | "enabled" | "disabled";
 type SortKey = "id" | "name" | "url" | "note" | "profile" | "assertion" | "cron" | "last_result" | "enabled";
 type SortDir = "asc" | "desc";
 
 const VALID_STATUS_FILTERS: StatusFilter[] = ["all", "success", "failed", "pending"];
+const VALID_ENABLE_FILTERS: EnableFilter[] = ["all", "enabled", "disabled"];
 const VALID_SORT_KEYS: SortKey[] = [
   "id",
   "name",
@@ -171,6 +173,8 @@ function parseQueryState(search: string) {
   const profile = params.get("profile") || "all";
   const rawStatus = params.get("status") as StatusFilter | null;
   const status: StatusFilter = rawStatus && VALID_STATUS_FILTERS.includes(rawStatus) ? rawStatus : "all";
+  const rawEnable = params.get("enable") as EnableFilter | null;
+  const enable: EnableFilter = rawEnable && VALID_ENABLE_FILTERS.includes(rawEnable) ? rawEnable : "all";
   const rawTags = params.get("tags") || "";
   const tags = rawTags
     ? Array.from(
@@ -186,13 +190,14 @@ function parseQueryState(search: string) {
   const sortBy: SortKey = rawSort && VALID_SORT_KEYS.includes(rawSort) ? rawSort : "id";
   const rawOrder = params.get("order");
   const sortDir: SortDir = rawOrder === "asc" || rawOrder === "desc" ? rawOrder : sortBy === "id" ? "desc" : "asc";
-  return { q, profile, status, tags, sortBy, sortDir };
+  return { q, profile, status, enable, tags, sortBy, sortDir };
 }
 
 function buildQueryString(state: {
   q: string;
   profile: string;
   status: StatusFilter;
+  enable: EnableFilter;
   tags: string[];
   sortBy: SortKey;
   sortDir: SortDir;
@@ -206,6 +211,9 @@ function buildQueryString(state: {
   }
   if (state.status !== "all") {
     params.set("status", state.status);
+  }
+  if (state.enable !== "all") {
+    params.set("enable", state.enable);
   }
   if (state.tags.length > 0) {
     params.set("tags", state.tags.join(","));
@@ -230,6 +238,7 @@ interface TasksCacheData {
   searchQuery: string;
   profileFilter: string;
   statusFilter: StatusFilter;
+  enableFilter: EnableFilter;
   selectedTags: string[];
   sortBy: SortKey;
   sortDir: SortDir;
@@ -260,6 +269,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [profileFilter, setProfileFilter] = useState(() => initialCached?.profileFilter ?? initialQuery.profile);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(
     () => initialCached?.statusFilter ?? initialQuery.status,
+  );
+  const [enableFilter, setEnableFilter] = useState<EnableFilter>(
+    () => initialCached?.enableFilter ?? initialQuery.enable,
   );
   const [selectedTags, setSelectedTags] = useState<string[]>(() => initialCached?.selectedTags ?? initialQuery.tags);
   const [sortBy, setSortBy] = useState<SortKey>(() => initialCached?.sortBy ?? initialQuery.sortBy);
@@ -331,6 +343,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         setSearchQuery(cached.searchQuery);
         setProfileFilter(cached.profileFilter);
         setStatusFilter(cached.statusFilter);
+        setEnableFilter(cached.enableFilter);
         setSelectedTags(cached.selectedTags);
         setSortBy(cached.sortBy);
         setSortDir(cached.sortDir);
@@ -358,11 +371,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         q: searchQuery,
         profile: profileFilter,
         status: statusFilter,
+        enable: enableFilter,
         tags: selectedTags,
         sortBy,
         sortDir,
       }),
-    [searchQuery, profileFilter, statusFilter, selectedTags, sortBy, sortDir],
+    [searchQuery, profileFilter, statusFilter, enableFilter, selectedTags, sortBy, sortDir],
   );
 
   useEffect(() => {
@@ -380,6 +394,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         searchQuery,
         profileFilter,
         statusFilter,
+        enableFilter,
         selectedTags,
         sortBy,
         sortDir,
@@ -395,6 +410,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     searchQuery,
     profileFilter,
     statusFilter,
+    enableFilter,
     selectedTags,
     sortBy,
     sortDir,
@@ -656,6 +672,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     setSearchQuery(parsed.q);
     setProfileFilter(parsed.profile);
     setStatusFilter(parsed.status);
+    setEnableFilter(parsed.enable);
     setSelectedTags(parsed.tags);
     setSortBy(parsed.sortBy);
     setSortDir(parsed.sortDir);
@@ -770,6 +787,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         return false;
       }
     }
+    if (enableFilter === "enabled" && !t.enabled) {
+      return false;
+    }
+    if (enableFilter === "disabled" && t.enabled) {
+      return false;
+    }
     if (selectedTags.length > 0) {
       const taskTags = t.tags || [];
       if (!selectedTags.every((tag) => taskTags.includes(tag))) {
@@ -779,7 +802,11 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     return true;
   });
   const hasActiveFilter =
-    normalizedQuery !== "" || profileFilter !== "all" || statusFilter !== "all" || selectedTags.length > 0;
+    normalizedQuery !== "" ||
+    profileFilter !== "all" ||
+    statusFilter !== "all" ||
+    enableFilter !== "all" ||
+    selectedTags.length > 0;
 
   const handleSort = (key: SortKey) => {
     if (sortBy === key) {
@@ -944,6 +971,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 setSearchQuery("");
                 setProfileFilter("all");
                 setStatusFilter("all");
+                setEnableFilter("all");
                 setSelectedTags([]);
               }}
               disabled={!hasActiveFilter}
@@ -971,7 +999,6 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             </Typography>
             {(
               [
-                { value: "all", label: "All", color: "primary" },
                 { value: "success", label: "Success", color: "success" },
                 { value: "failed", label: "Failed", color: "error" },
                 { value: "pending", label: "Pending", color: "default" },
@@ -984,7 +1011,26 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 clickable
                 color={statusFilter === opt.value ? opt.color : "default"}
                 variant={statusFilter === opt.value ? "filled" : "outlined"}
-                onClick={() => setStatusFilter(opt.value)}
+                onClick={() => setStatusFilter((prev) => (prev === opt.value ? "all" : opt.value))}
+              />
+            ))}
+            <Typography variant="caption" color="text.secondary" sx={{ ml: 1.5, mr: 0.5 }}>
+              Enable:
+            </Typography>
+            {(
+              [
+                { value: "enabled", label: "Enabled", color: "success" },
+                { value: "disabled", label: "Disabled", color: "default" },
+              ] as const
+            ).map((opt) => (
+              <Chip
+                key={opt.value}
+                size="small"
+                label={opt.label}
+                clickable
+                color={enableFilter === opt.value ? opt.color : "default"}
+                variant={enableFilter === opt.value ? "filled" : "outlined"}
+                onClick={() => setEnableFilter((prev) => (prev === opt.value ? "all" : opt.value))}
               />
             ))}
           </Stack>
@@ -994,14 +1040,6 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               <Typography variant="caption" color="text.secondary" sx={{ mr: 0.5 }}>
                 Tags:
               </Typography>
-              <Chip
-                size="small"
-                label="All"
-                clickable
-                color={selectedTags.length === 0 ? "primary" : "default"}
-                variant={selectedTags.length === 0 ? "filled" : "outlined"}
-                onClick={() => setSelectedTags([])}
-              />
               {allTags.map((tag) => {
                 const active = selectedTags.includes(tag);
                 return (
@@ -1618,7 +1656,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 ))
               }
               renderInput={(params) => (
-                <TextFieldWithCopy
+                <TextField
                   {...params}
                   label="Tags (Optional)"
                   placeholder="Type a tag and press Enter"
@@ -2059,7 +2097,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               inputValue={editTagsValue}
               onInputChange={(_, val) => setEditTagsValue(val)}
               renderInput={(params) => (
-                <TextFieldWithCopy
+                <TextField
                   {...params}
                   autoFocus
                   size="small"
