@@ -39,10 +39,12 @@ import Brightness4Icon from "@mui/icons-material/Brightness4";
 import Brightness7Icon from "@mui/icons-material/Brightness7";
 import LogoutIcon from "@mui/icons-material/Logout";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import CachedIcon from "@mui/icons-material/Cached";
 
 import { version as VERSION } from "../package.json";
 import { api, AuthStatus } from "./api/client";
 import { NavigationCacheContext, pageCache } from "./utils/pageCache";
+import { flushCacheAndServiceWorker } from "./utils/flushCache";
 import Tasks from "./pages/Tasks";
 import Profiles from "./pages/Profiles";
 import CookieSources from "./pages/CookieSources";
@@ -87,6 +89,7 @@ export default function App() {
   const [tokenInput, setTokenInput] = useState("");
   const [loginError, setLoginError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
+  const [flushing, setFlushing] = useState(false);
   const isMobile = useMediaQuery("(max-width:900px)");
 
   const setMainScrollRef = useCallback((el: HTMLDivElement | null) => {
@@ -197,6 +200,16 @@ export default function App() {
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : null));
   };
 
+  const handleFlushCache = async () => {
+    setFlushing(true);
+    try {
+      await flushCacheAndServiceWorker();
+    } catch (err: unknown) {
+      setLoginError(err instanceof Error ? err.message : String(err));
+      setFlushing(false);
+    }
+  };
+
   const drawerContent = (
     <Box sx={{ p: 1.5, display: "flex", flexDirection: "column", height: "100%" }}>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", px: 0.5, pb: 1 }}>
@@ -281,7 +294,7 @@ export default function App() {
                   <Box display="flex" alignItems="center" gap={1}>
                     <LockOutlinedIcon color="primary" />
                     <Typography variant="h5" fontWeight={700}>
-                      qdgo Sign In
+                      qdgo v{VERSION} Sign In
                     </Typography>
                   </Box>
                   {!auth.admin_configured && (
@@ -301,6 +314,17 @@ export default function App() {
                   />
                   <Button type="submit" variant="contained" size="large" disabled={loggingIn || !tokenInput.trim()}>
                     {loggingIn ? "Signing in..." : "Sign In"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outlined"
+                    color="warning"
+                    size="small"
+                    startIcon={<CachedIcon />}
+                    onClick={handleFlushCache}
+                    disabled={flushing}
+                  >
+                    {flushing ? "Flushing..." : "Flush cache & service worker"}
                   </Button>
                 </Stack>
               </form>

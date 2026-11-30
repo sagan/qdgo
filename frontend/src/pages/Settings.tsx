@@ -22,8 +22,10 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import SaveIcon from "@mui/icons-material/Save";
 import SendIcon from "@mui/icons-material/Send";
 import KeyIcon from "@mui/icons-material/Key";
+import CachedIcon from "@mui/icons-material/Cached";
 import { api, AuthStatus, Settings } from "../api/client";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
+import { flushCacheAndServiceWorker } from "../utils/flushCache";
 
 export default function SettingsPage() {
   const [cfg, setCfg] = useState<Settings>({
@@ -41,6 +43,7 @@ export default function SettingsPage() {
   const [currentAdminToken, setCurrentAdminToken] = useState("");
   const [resetError, setResetError] = useState("");
   const [resetting, setResetting] = useState(false);
+  const [flushing, setFlushing] = useState(false);
 
   useEffect(() => {
     Promise.all([api.getSettings(), api.authStatus()])
@@ -131,6 +134,16 @@ export default function SettingsPage() {
       }, 2000);
     } catch (e: unknown) {
       setMsg({ severity: "error", text: e instanceof Error ? e.message : "Failed to copy token" });
+    }
+  };
+
+  const handleFlushCache = async () => {
+    setFlushing(true);
+    try {
+      await flushCacheAndServiceWorker();
+    } catch (e: unknown) {
+      setMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+      setFlushing(false);
     }
   };
 
@@ -324,6 +337,30 @@ export default function SettingsPage() {
             <Typography variant="subtitle2">Streamable HTTP Endpoint:</Typography>
             <Box component="pre" sx={{ p: 1.5, bgcolor: "action.hover", borderRadius: 1, fontSize: 13 }}>
               <TextFieldWithCopy fullWidth size="small" value={mcpURL} />
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2}>
+            <Typography variant="h6" fontWeight={600}>
+              Cache &amp; Service Worker
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Unregister the active service worker, clear all browser caches, and reload the page.
+            </Typography>
+            <Box display="flex" gap={2}>
+              <Button
+                variant="outlined"
+                color="warning"
+                startIcon={<CachedIcon />}
+                onClick={handleFlushCache}
+                disabled={flushing}
+              >
+                {flushing ? "Flushing..." : "Flush cache & service worker"}
+              </Button>
             </Box>
           </Stack>
         </CardContent>
