@@ -107,14 +107,14 @@ type cookieMatcher struct {
 	profile store.Profile
 	jar     http.CookieJar
 
-	once           sync.Once
-	loadErr        error
-	hasCS          bool
+	once             sync.Once
+	loadErr          error
+	hasCS            bool
 	isCloudCookie    bool
 	cookieSourceID   int64
 	cookieSourceSlot int32
 	fromCache        bool
-	payload        *cloudcookie.SlotDataPayload
+	payload          *cloudcookie.SlotDataPayload
 
 	mu             sync.Mutex
 	matchedCookies []cloudcookie.SerializedCookie
@@ -273,43 +273,6 @@ type jsRunResult struct {
 	Message     string
 	Snippet     string
 	DebugLog    string
-}
-
-var reservedJSGlobals = map[string]bool{
-	"console":         true,
-	"fetch":           true,
-	"Headers":         true,
-	"Response":        true,
-	"URL":             true,
-	"URLSearchParams": true,
-	"setTimeout":      true,
-	"clearTimeout":    true,
-	"atob":            true,
-	"btoa":            true,
-	"env":             true,
-	"profile":         true,
-	"task":            true,
-	"globalThis":      true,
-	"Promise":         true,
-	"Object":          true,
-	"Array":           true,
-	"JSON":            true,
-	"Math":            true,
-	"Date":            true,
-	"String":          true,
-	"Number":          true,
-	"Boolean":         true,
-	"RegExp":          true,
-	"Error":           true,
-	"Map":             true,
-	"Set":             true,
-	"crypto":          true,
-	"Crypto":          true,
-	"SubtleCrypto":    true,
-	"CryptoKey":       true,
-	"DOMException":    true,
-	"TextEncoder":     true,
-	"TextDecoder":     true,
 }
 
 func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.Profile, envVars map[string]string, debugEnabled bool) jsRunResult {
@@ -472,29 +435,21 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 	installWebGlobals(vm)
 
 	// Install env, profile, task globals
+	processObj := vm.NewObject()
 	envObj := vm.NewObject()
 	for k, v := range envVars {
-		_ = envObj.Set(k, v)
-		if k != "" && !reservedJSGlobals[k] {
-			_ = vm.Set(k, v)
-		}
+		envObj.Set(k, v)
 	}
-	_ = vm.Set("env", envObj)
-
-	profileObj := vm.NewObject()
-	_ = profileObj.Set("id", profile.ID)
-	_ = profileObj.Set("name", profile.Name)
-	_ = profileObj.Set("tls_profile", profile.TLSProfile)
-	_ = profileObj.Set("user_agent", profile.UserAgent)
-	_ = profileObj.Set("accept_language", profile.AcceptLanguage)
-	_ = vm.Set("profile", profileObj)
-
-	taskObj := vm.NewObject()
-	_ = taskObj.Set("id", task.ID)
-	_ = taskObj.Set("name", task.Name)
-	_ = taskObj.Set("url", task.URL)
-	_ = taskObj.Set("tags", task.Tags)
-	_ = vm.Set("task", taskObj)
+	envObj.Set("PROFILE_ID", string(profile.ID))
+	envObj.Set("PROFILE_NAME", profile.Name)
+	envObj.Set("PROFILE_TLS", profile.TLSProfile)
+	envObj.Set("PROFILE_USER_AGENT", profile.UserAgent)
+	envObj.Set("PROFILE_ACCEPT_LANGUAGE", profile.AcceptLanguage)
+	envObj.Set("TASK_ID", string(task.ID))
+	envObj.Set("TASK_NAME", task.Name)
+	envObj.Set("TASK_URL", task.URL)
+	processObj.Set("env", envObj)
+	vm.Set("process", processObj)
 
 	// Prepare per-execution CookieJar, TLS clients, and cookie matcher for fetch
 	preset := lookupTLSPreset(profile.TLSProfile)

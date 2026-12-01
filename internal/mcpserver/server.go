@@ -34,11 +34,12 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
    - Tasks also support a task-scope env field in .env format (KEY=VALUE lines), which is merged with and overrides the Profile's Env.
    - If a task has url set, it is expanded once via envsubst and automatically written into the effective URL env variable.
    - In "url" tasks, variables are substituted in URL, body, and headers using $VAR or ${VAR} (envsubst) syntax.
-   - In "js" tasks, variables are exposed via the global env object; prefer globalThis.env?.MY_KEY / globalThis.env?.URL over bare env.URL for better compatibility across runtimes.
+   - In "js" tasks, variables are exposed via the "process.env" object.
 3. **Profiles** (required for tasks): Define the HTTP client identity—TLS/HTTP2 fingerprint (see list_tls_profiles), User-Agent, Accept-Language, optional proxy_url, cookie_source_id, and env_id.
 4. **Assertions** (optional, reusable): Validate HTTP responses via status_codes (e.g. "200-299" or "200,302"), body_regex, body_not_regex, and header_regex.
-5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note). Declare template required variables in header JSDoc block "@param" directive. E.g.
+5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note). Declare required variables in script header JSDoc block "@param" directives. Use "process.env" to access variables at runtime. The current task resolved "url" (if defined) is available at "process.env.URL". To provide better compatibility across runtimes, it's recommended to add a minimal "process.env" polyfill in the script.
 
+Sample js template script:
 >>>
 /**
  * Sample Site Checkin Task
@@ -48,10 +49,14 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
  */
 
 (async () => {
-  const pass = globalThis.env?.pass ?? "";
-  const user = globalThis.env?.user ?? "";
-  //...
-  return 0;
+  globalThis.process = globalThis.process || {};
+  process.env = process.env || {};
+
+  const pass = process.env.pass ?? "";
+  const user = process.env.user ?? "";
+  const res = await fetch(process.env.URL, { method: "POST", body: JSON.stringify({ user, pass }) });
+  console.log("status:", res.status);
+  return res.ok ? 0 : 1;
 })();
 <<<
 

@@ -317,7 +317,7 @@ export default function TaskFormDialog({
               fullWidth
               autoFocus
               slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-              helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, discarded after run), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and env globals (prefer globalThis.env?.VAR over bare env.VAR for compatibility). Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure."
+              helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, discarded after run), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure."
             />
           )}
 

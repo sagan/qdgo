@@ -72,10 +72,7 @@ export default function TemplateFormDialog({
     }
   }, [open, initialForm]);
 
-  const isDirty = useMemo(
-    () => open && JSON.stringify(form) !== initialSnapshot,
-    [open, form, initialSnapshot],
-  );
+  const isDirty = useMemo(() => open && JSON.stringify(form) !== initialSnapshot, [open, form, initialSnapshot]);
 
   const handleSave = async () => {
     setSaveError("");
@@ -145,14 +142,21 @@ export default function TemplateFormDialog({
           </FormControl>
           <TextFieldWithCopy
             label="JavaScript Code *"
-            placeholder={`(async () => {\n  const res = await fetch(globalThis.env?.URL, { method: "POST" });\n  console.log("status:", res.status);\n  return res.ok ? 0 : 1;\n})()`}
+            placeholder={`(async () => {
+  globalThis.process = globalThis.process || {};
+  process.env = process.env || {};
+
+  const res = await fetch(process.env.URL);
+  console.log("status:", res.status);
+  return res.ok ? 0 : 1;
+})();`}
             value={form.script}
             onChange={(e) => setForm({ ...form, script: e.target.value })}
             multiline
             minRows={10}
             fullWidth
             slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-            helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, and Promises. Prefer globalThis.env?.URL and globalThis.env?.VAR over bare env.* for compatibility. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Declare template required variables in header JSDoc block '@param' directive."
+            helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Prefer adding a mininal 'process.env' polyfill for compatibility. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Declare template required variables in header JSDoc block '@param' directive."
           />
           <TextFieldWithCopy
             label="Note (Optional)"
