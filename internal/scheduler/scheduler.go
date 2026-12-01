@@ -52,9 +52,52 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.cron = cron.New()
 	s.cron.Start()
+	runCtx := s.ctx
 	s.mu.Unlock()
 
+	s.pruneLogs()
+	go s.runLogPruner(runCtx)
+
 	return s.Reload()
+}
+
+func (s *Scheduler) runLogPruner(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.pruneLogs()
+		}
+	}
+}
+
+func (s *Scheduler) pruneLogs() {
+	if s.store == nil {
+		return
+	}
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("log pruner: load settings: %v", err)
+		}
+		return
+	}
+	if cfg.LogRetentionDays <= 0 {
+		return
+	}
+	deleted, err := s.store.PruneTaskLogs(cfg.LogRetentionDays)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("log pruner: prune task logs: %v", err)
+		}
+		return
+	}
+	if deleted > 0 && s.logger != nil {
+		s.logger.Printf("log pruner: deleted %d log(s) older than %d day(s)", deleted, cfg.LogRetentionDays)
+	}
 }
 
 func (s *Scheduler) Stop() {

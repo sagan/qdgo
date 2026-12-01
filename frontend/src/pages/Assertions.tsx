@@ -23,7 +23,7 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
-import { api, Assertion } from "../api/client";
+import { api, Assertion, formatSaveError } from "../api/client";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -35,6 +35,7 @@ interface AssertionForm {
   body_regex: string;
   body_not_regex: string;
   header_regex: string;
+  updated_at?: string;
 }
 
 const emptyAssertion: AssertionForm = {
@@ -52,6 +53,7 @@ export default function Assertions() {
   const [deleteTarget, setDeleteTarget] = useState<Assertion | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   const load = async () => {
     try {
@@ -67,6 +69,7 @@ export default function Assertions() {
   }, []);
 
   const handleSave = async () => {
+    setSaveError("");
     try {
       const payload: Partial<Assertion> = {
         name: form.name.trim(),
@@ -75,6 +78,7 @@ export default function Assertions() {
         body_regex: form.body_regex,
         body_not_regex: form.body_not_regex,
         header_regex: form.header_regex,
+        ...(form.id ? { updated_at: form.updated_at } : {}),
       };
       if (form.id) {
         await api.updateAssertion(form.id, payload);
@@ -84,7 +88,7 @@ export default function Assertions() {
       setOpen(false);
       await load();
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSaveError(formatSaveError(e));
     }
   };
 
@@ -99,7 +103,15 @@ export default function Assertions() {
             Reusable HTTP status &amp; response regex rules to verify whether check-in requests actually succeeded.
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyAssertion)} sx={{ flexShrink: 0 }}>
+        <Button
+          variant="contained"
+          startIcon={<AddIcon />}
+          onClick={() => {
+            setSaveError("");
+            openWith(emptyAssertion);
+          }}
+          sx={{ flexShrink: 0 }}
+        >
           Add Assertion
         </Button>
       </Box>
@@ -166,7 +178,8 @@ export default function Assertions() {
                       </TableCell>
                       <TableCell align="right">
                         <IconButton
-                          onClick={() =>
+                          onClick={() => {
+                            setSaveError("");
                             openWith({
                               id: a.id,
                               name: a.name,
@@ -175,8 +188,9 @@ export default function Assertions() {
                               body_regex: a.body_regex,
                               body_not_regex: a.body_not_regex,
                               header_regex: a.header_regex,
-                            })
-                          }
+                              updated_at: a.updated_at,
+                            });
+                          }}
                         >
                           <EditIcon />
                         </IconButton>
@@ -249,6 +263,13 @@ export default function Assertions() {
             />
           </Stack>
         </DialogContent>
+        {saveError && (
+          <Box sx={{ px: 3, pb: 1 }}>
+            <Alert severity="error" onClose={() => setSaveError("")}>
+              {saveError}
+            </Alert>
+          </Box>
+        )}
         <DialogActions>
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSave} disabled={!form.name.trim()}>

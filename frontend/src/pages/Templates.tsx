@@ -27,7 +27,7 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
-import { api, Template } from "../api/client";
+import { api, formatSaveError, Template } from "../api/client";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -37,6 +37,7 @@ interface TemplateForm {
   type: "js";
   script: string;
   note: string;
+  updated_at?: string;
 }
 
 const emptyTemplate: TemplateForm = {
@@ -52,6 +53,7 @@ export default function Templates() {
   const [deleteTarget, setDeleteTarget] = useState<Template | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   const load = async () => {
     try {
@@ -67,12 +69,14 @@ export default function Templates() {
   }, []);
 
   const handleSave = async () => {
+    setSaveError("");
     try {
       const payload: Partial<Template> = {
         name: form.name.trim(),
         type: form.type,
         script: form.script,
         note: form.note,
+        ...(form.id ? { updated_at: form.updated_at } : {}),
       };
       if (form.id) {
         await api.updateTemplate(form.id, payload);
@@ -82,7 +86,7 @@ export default function Templates() {
       setOpen(false);
       await load();
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSaveError(formatSaveError(e));
     }
   };
 
@@ -115,7 +119,10 @@ export default function Templates() {
         <Button
           variant="contained"
           startIcon={<AddIcon />}
-          onClick={() => openWith({ ...emptyTemplate })}
+          onClick={() => {
+            setSaveError("");
+            openWith({ ...emptyTemplate });
+          }}
           sx={{ flexShrink: 0 }}
         >
           Add Template
@@ -169,15 +176,17 @@ export default function Templates() {
                       <Tooltip title="Edit">
                         <IconButton
                           size="small"
-                          onClick={() =>
+                          onClick={() => {
+                            setSaveError("");
                             openWith({
                               id: tpl.id,
                               name: tpl.name,
                               type: "js",
                               script: tpl.script,
                               note: tpl.note || "",
-                            })
-                          }
+                              updated_at: tpl.updated_at,
+                            });
+                          }}
                         >
                           <EditIcon fontSize="small" />
                         </IconButton>
@@ -257,6 +266,13 @@ export default function Templates() {
             />
           </Stack>
         </DialogContent>
+        {saveError && (
+          <Box sx={{ px: 3, pb: 1 }}>
+            <Alert severity="error" onClose={() => setSaveError("")}>
+              {saveError}
+            </Alert>
+          </Box>
+        )}
         <DialogActions>
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSave} disabled={!form.name.trim() || !form.script.trim()}>

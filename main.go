@@ -29,7 +29,7 @@ const (
 
 func main() {
 	var (
-		listenAddr      = flag.String("listen", envOrDefault("QDGO_LISTEN", "0.0.0.0:8171"), "HTTP listen address")
+		listenAddr      = flag.String("listen", envOrDefault("QDGO_LISTEN", "127.0.0.1:8171"), "HTTP listen address")
 		dataDir         = flag.String("data-dir", envOrDefault("QDGO_DATA_DIR", defaultDataDir), "Data directory for SQLite DB and lock file")
 		showVer         = flag.Bool("version", false, "Print version and exit")
 		resetAdminToken = flag.Bool("reset-admin-token", false, "Reset admin token to a new random value and exit")

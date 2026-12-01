@@ -39,7 +39,7 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import SyncIcon from "@mui/icons-material/Sync";
 import StorageIcon from "@mui/icons-material/Storage";
-import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry } from "../api/client";
+import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry, formatSaveError } from "../api/client";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -51,6 +51,7 @@ interface CSForm {
   server_url: string;
   e2e_key: string;
   slot: number;
+  updated_at?: string;
 }
 
 const emptyCS: CSForm = {
@@ -150,6 +151,7 @@ export default function CookieSources() {
   const [deleteTarget, setDeleteTarget] = useState<CookieSource | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
+  const [saveError, setSaveError] = useState("");
   const [testResult, setTestResult] = useState<{
     name: string;
     client_id?: string;
@@ -215,6 +217,7 @@ export default function CookieSources() {
   };
 
   const handleSave = async () => {
+    setSaveError("");
     try {
       const payload: Partial<CookieSource> = {
         name: form.name.trim(),
@@ -223,6 +226,7 @@ export default function CookieSources() {
         server_url: form.server_url.trim(),
         e2e_key: form.e2e_key.trim(),
         slot: Number(form.slot) || 0,
+        ...(form.id ? { updated_at: form.updated_at } : {}),
       };
       if (form.id) {
         await api.updateCookieSource(form.id, payload);
@@ -232,7 +236,7 @@ export default function CookieSources() {
       setOpen(false);
       await load();
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSaveError(formatSaveError(e));
     }
   };
 
@@ -331,7 +335,15 @@ export default function CookieSources() {
             Use CloudCookie for zero-knowledge browser sync, or a built-in domain-scoped Cookie Store.
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openWith(emptyCS)} sx={{ flexShrink: 0 }}>
+        <Button
+          variant="contained"
+          startIcon={<AddIcon />}
+          onClick={() => {
+            setSaveError("");
+            openWith(emptyCS);
+          }}
+          sx={{ flexShrink: 0 }}
+        >
           Add Cookie Source
         </Button>
       </Box>
@@ -449,7 +461,8 @@ export default function CookieSources() {
                           </Button>
                         )}
                         <IconButton
-                          onClick={() =>
+                          onClick={() => {
+                            setSaveError("");
                             openWith({
                               id: cs.id,
                               name: cs.name,
@@ -458,8 +471,9 @@ export default function CookieSources() {
                               server_url: cs.server_url,
                               e2e_key: cs.e2e_key,
                               slot: cs.slot,
-                            })
-                          }
+                              updated_at: cs.updated_at,
+                            });
+                          }}
                         >
                           <EditIcon />
                         </IconButton>
@@ -536,6 +550,13 @@ export default function CookieSources() {
             )}
           </Stack>
         </DialogContent>
+        {saveError && (
+          <Box sx={{ px: 3, pb: 1 }}>
+            <Alert severity="error" onClose={() => setSaveError("")}>
+              {saveError}
+            </Alert>
+          </Box>
+        )}
         <DialogActions>
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSave} disabled={!form.name.trim()}>

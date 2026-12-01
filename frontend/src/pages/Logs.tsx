@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Card,
@@ -9,10 +10,8 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControl,
-  InputLabel,
-  MenuItem,
-  Select,
+  Divider,
+  Pagination,
   Stack,
   Table,
   TableBody,
@@ -20,6 +19,7 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TextField,
   Typography,
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
@@ -27,16 +27,39 @@ import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import { api, Task, TaskLog } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 
+const PAGE_SIZE = 100;
+
 function readTaskIdFromURL(): number {
   const raw = new URLSearchParams(window.location.search).get("task_id");
   const parsed = raw ? Number(raw) : 0;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
+function readPageFromURL(): number {
+  const raw = new URLSearchParams(window.location.search).get("page");
+  const parsed = raw ? Number(raw) : 1;
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.trunc(parsed) : 1;
+}
+
+function buildLogsURL(taskId: number, page: number): string {
+  const params = new URLSearchParams();
+  if (taskId > 0) params.set("task_id", String(taskId));
+  if (page > 1) params.set("page", String(page));
+  const qs = params.toString();
+  return qs ? `/logs?${qs}` : "/logs";
+}
+
+interface TaskOption {
+  id: number;
+  name: string;
+}
+
 interface LogsCacheData {
   logs: TaskLog[];
   tasks: Task[];
   taskIdFilter: number;
+  page: number;
+  total: number;
 }
 
 export default function Logs() {
@@ -47,6 +70,8 @@ export default function Logs() {
   const [logs, setLogs] = useState<TaskLog[]>(() => initialCached?.logs ?? []);
   const [tasks, setTasks] = useState<Task[]>(() => initialCached?.tasks ?? []);
   const [taskIdFilter, setTaskIdFilter] = useState<number>(() => initialCached?.taskIdFilter ?? readTaskIdFromURL());
+  const [page, setPage] = useState<number>(() => initialCached?.page ?? readPageFromURL());
+  const [total, setTotal] = useState<number>(() => initialCached?.total ?? 0);
   const hasLoadedRef = useRef(Boolean(initialCached));
   const [selected, setSelected] = useState<TaskLog | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -56,10 +81,15 @@ export default function Logs() {
   const [error, setError] = useState("");
 
   const load = useCallback(
-    async (filterTaskId = taskIdFilter) => {
+    async (filterTaskId = taskIdFilter, targetPage = page) => {
       try {
-        const [logItems, taskItems] = await Promise.all([api.listLogs(filterTaskId, 100), api.listTasks()]);
-        setLogs(logItems);
+        const [logPage, taskItems] = await Promise.all([
+          api.listLogsPage(filterTaskId, targetPage, PAGE_SIZE),
+          api.listTasks(),
+        ]);
+        setLogs(logPage.items);
+        setTotal(logPage.total);
+        setPage(logPage.page);
         setTasks(taskItems);
         hasLoadedRef.current = true;
         setError("");
@@ -67,16 +97,28 @@ export default function Logs() {
         setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [taskIdFilter],
+    [taskIdFilter, page],
   );
 
-  const handleTaskFilterChange = (nextId: number) => {
-    setTaskIdFilter(nextId);
-    const url = nextId > 0 ? `/logs?task_id=${nextId}` : "/logs";
+  const syncURL = (nextTaskId: number, nextPage: number) => {
+    const url = buildLogsURL(nextTaskId, nextPage);
     if (window.location.pathname + window.location.search !== url) {
       window.history.replaceState({}, "", url);
     }
-    load(nextId);
+  };
+
+  const handleTaskFilterChange = (nextId: number) => {
+    setTaskIdFilter(nextId);
+    setPage(1);
+    syncURL(nextId, 1);
+    load(nextId, 1);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    setPage(nextPage);
+    syncURL(taskIdFilter, nextPage);
+    load(taskIdFilter, nextPage);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleClearAll = async () => {
@@ -84,7 +126,9 @@ export default function Logs() {
     try {
       await api.clearLogs();
       setConfirmClearOpen(false);
-      await load(taskIdFilter);
+      setPage(1);
+      syncURL(taskIdFilter, 1);
+      await load(taskIdFilter, 1);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -116,6 +160,8 @@ export default function Logs() {
         setLogs(cached.logs);
         setTasks(cached.tasks);
         setTaskIdFilter(cached.taskIdFilter);
+        setPage(cached.page ?? 1);
+        setTotal(cached.total ?? cached.logs.length);
         hasLoadedRef.current = true;
         pageCache.restoreScroll(url, finishScrollRestore);
         return;
@@ -123,8 +169,10 @@ export default function Logs() {
     }
     finishScrollRestore();
     const nextFilter = readTaskIdFromURL();
+    const nextPage = readPageFromURL();
     setTaskIdFilter(nextFilter);
-    load(nextFilter);
+    setPage(nextPage);
+    load(nextFilter, nextPage);
   }, [navSeq]);
 
   useEffect(() => {
@@ -133,8 +181,27 @@ export default function Logs() {
       logs,
       tasks,
       taskIdFilter,
+      page,
+      total,
     });
-  }, [logs, tasks, taskIdFilter]);
+  }, [logs, tasks, taskIdFilter, page, total]);
+
+  const taskOptions = useMemo<TaskOption[]>(() => {
+    const list: TaskOption[] = tasks.map((t) => ({ id: t.id, name: t.name }));
+    if (taskIdFilter > 0 && !list.some((t) => t.id === taskIdFilter)) {
+      list.unshift({ id: taskIdFilter, name: `Task #${taskIdFilter}` });
+    }
+    return list;
+  }, [tasks, taskIdFilter]);
+
+  const selectedTaskOption = useMemo(
+    () => taskOptions.find((t) => t.id === taskIdFilter) ?? null,
+    [taskOptions, taskIdFilter],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const rangeStart = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const rangeEnd = Math.min(total, (page - 1) * PAGE_SIZE + logs.length);
 
   return (
     <Stack spacing={2.5}>
@@ -143,25 +210,29 @@ export default function Logs() {
           Execution Logs
         </Typography>
         <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
-          <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 240 } }}>
-            <InputLabel>Filter by Task</InputLabel>
-            <Select
-              label="Filter by Task"
-              value={taskIdFilter}
-              onChange={(e) => handleTaskFilterChange(Number(e.target.value))}
-            >
-              <MenuItem value={0}>All Tasks</MenuItem>
-              {tasks.map((t) => (
-                <MenuItem key={t.id} value={t.id}>
-                  #{t.id} — {t.name}
-                </MenuItem>
-              ))}
-              {taskIdFilter > 0 && !tasks.some((t) => t.id === taskIdFilter) && (
-                <MenuItem value={taskIdFilter}>Task #{taskIdFilter}</MenuItem>
-              )}
-            </Select>
-          </FormControl>
-          <Button startIcon={<RefreshIcon />} onClick={() => load(taskIdFilter)}>
+          <Autocomplete
+            size="small"
+            autoHighlight
+            sx={{ minWidth: { xs: "100%", sm: 280 } }}
+            options={taskOptions}
+            value={selectedTaskOption}
+            onChange={(_, val) => handleTaskFilterChange(val ? val.id : 0)}
+            getOptionLabel={(opt) => `#${opt.id} — ${opt.name}`}
+            isOptionEqualToValue={(a, b) => a.id === b.id}
+            filterOptions={(options, state) => {
+              const q = state.inputValue.trim().toLowerCase();
+              if (!q) return options;
+              const qNoHash = q.startsWith("#") ? q.slice(1) : q;
+              return options.filter(
+                (opt) => String(opt.id).includes(qNoHash) || opt.name.toLowerCase().includes(q),
+              );
+            }}
+            clearOnEscape
+            renderInput={(params) => (
+              <TextField {...params} label="Filter by Task" placeholder="Search by ID or name..." />
+            )}
+          />
+          <Button startIcon={<RefreshIcon />} onClick={() => load(taskIdFilter, page)}>
             Refresh
           </Button>
           <Button
@@ -240,6 +311,32 @@ export default function Logs() {
             </TableBody>
           </Table>
         </TableContainer>
+        {total > 0 && (
+          <>
+            <Divider />
+            <Box
+              display="flex"
+              justifyContent="space-between"
+              alignItems="center"
+              flexWrap="wrap"
+              gap={1.5}
+              sx={{ px: 2, py: 1.5 }}
+            >
+              <Typography variant="body2" color="text.secondary">
+                Showing {rangeStart}–{rangeEnd} of {total} logs
+              </Typography>
+              <Pagination
+                count={totalPages}
+                page={page}
+                onChange={(_, nextPage) => handlePageChange(nextPage)}
+                color="primary"
+                size="small"
+                showFirstButton
+                showLastButton
+              />
+            </Box>
+          </>
+        )}
       </Card>
 
       <Dialog open={!!selected} onClose={() => setSelected(null)} maxWidth="md" fullWidth>

@@ -11,7 +11,6 @@ import {
   DialogTitle,
   Divider,
   IconButton,
-  InputAdornment,
   Stack,
   Table,
   TableBody,
@@ -21,13 +20,15 @@ import {
   TableRow,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
-import { api, Env } from "../api/client";
+import { api, Env, formatSaveError } from "../api/client";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -41,6 +42,7 @@ interface EnvForm {
   name: string;
   description: string;
   rows: VarRow[];
+  updated_at?: string;
 }
 
 const emptyEnv: EnvForm = {
@@ -50,12 +52,15 @@ const emptyEnv: EnvForm = {
 };
 
 export default function Envs() {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const [envs, setEnvs] = useState<Env[]>([]);
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<EnvForm>(emptyEnv);
   const [showValues, setShowValues] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Env | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   const load = async () => {
     try {
@@ -71,11 +76,13 @@ export default function Envs() {
   }, []);
 
   const openCreate = () => {
+    setSaveError("");
     setShowValues(true);
     openWith({ name: "", description: "", rows: [{ key: "", value: "" }] });
   };
 
   const openEdit = (env: Env) => {
+    setSaveError("");
     const entries = Object.entries(env.vars || {}).sort(([a], [b]) => a.localeCompare(b));
     setShowValues(false);
     openWith({
@@ -83,6 +90,7 @@ export default function Envs() {
       name: env.name,
       description: env.description,
       rows: entries.length > 0 ? entries.map(([key, value]) => ({ key, value })) : [{ key: "", value: "" }],
+      updated_at: env.updated_at,
     });
   };
 
@@ -106,6 +114,7 @@ export default function Envs() {
   };
 
   const handleSave = async () => {
+    setSaveError("");
     try {
       const vars: Record<string, string> = {};
       for (const row of form.rows) {
@@ -118,6 +127,7 @@ export default function Envs() {
         name: form.name.trim(),
         description: form.description,
         vars,
+        ...(form.id ? { updated_at: form.updated_at } : {}),
       };
       if (form.id) {
         await api.updateEnv(form.id, payload);
@@ -127,7 +137,7 @@ export default function Envs() {
       setOpen(false);
       await load();
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSaveError(formatSaveError(e));
     }
   };
 
@@ -242,9 +252,9 @@ export default function Envs() {
         </TableContainer>
       </Card>
 
-      <Dialog {...dialogProps} maxWidth="md" fullWidth>
+      <Dialog {...dialogProps} maxWidth="md" fullWidth fullScreen={isMobile}>
         <DialogTitle>{form.id ? "Edit Env" : "Create Env"}</DialogTitle>
-        <DialogContent>
+        <DialogContent sx={{ px: { xs: 2, sm: 3 } }}>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextFieldWithCopy
               label="Env Name *"
@@ -259,7 +269,12 @@ export default function Envs() {
               fullWidth
             />
             <Divider />
-            <Box display="flex" justifyContent="space-between" alignItems="center">
+            <Stack
+              direction={{ xs: "column", sm: "row" }}
+              justifyContent="space-between"
+              alignItems={{ xs: "stretch", sm: "center" }}
+              spacing={1.5}
+            >
               <Box>
                 <Typography variant="subtitle2" fontWeight={700}>
                   Variables (Key / Value)
@@ -268,29 +283,49 @@ export default function Envs() {
                   Use <code>{"${VAR}"}</code> or <code>{"${VAR:-default}"}</code> in URL, Headers, or Body of url tasks.
                 </Typography>
               </Box>
-              <Stack direction="row" spacing={1}>
+              <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
                 <Button
                   size="small"
                   startIcon={showValues ? <VisibilityOffIcon /> : <VisibilityIcon />}
                   onClick={() => setShowValues((v) => !v)}
+                  sx={{ whiteSpace: "nowrap", flex: { xs: 1, sm: "initial" } }}
                 >
                   {showValues ? "Hide Values" : "Show Values"}
                 </Button>
-                <Button size="small" variant="outlined" startIcon={<AddIcon />} onClick={handleAddRow}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<AddIcon />}
+                  onClick={handleAddRow}
+                  sx={{ whiteSpace: "nowrap", flex: { xs: 1, sm: "initial" } }}
+                >
                   Add Variable
                 </Button>
               </Stack>
-            </Box>
+            </Stack>
             <Stack spacing={1.25}>
               {form.rows.map((row, idx) => (
-                <Stack key={idx} direction="row" spacing={1} alignItems="center">
+                <Box
+                  key={idx}
+                  sx={{
+                    display: "grid",
+                    gridTemplateColumns: { xs: "1fr auto", sm: "1fr 2fr auto" },
+                    gap: 1,
+                    alignItems: "center",
+                    p: { xs: 1.25, sm: 0 },
+                    border: { xs: "1px solid", sm: "none" },
+                    borderColor: { xs: "divider", sm: "transparent" },
+                    borderRadius: { xs: 1.5, sm: 0 },
+                  }}
+                >
                   <TextFieldWithCopy
                     size="small"
                     label="Key"
                     placeholder="API_TOKEN"
                     value={row.key}
                     onChange={(e) => handleRowChange(idx, "key", e.target.value)}
-                    sx={{ flex: 1 }}
+                    fullWidth
+                    sx={{ gridColumn: { xs: "1 / 2", sm: "auto" } }}
                     inputProps={{ style: { fontFamily: "monospace" } }}
                   />
                   <TextFieldWithCopy
@@ -299,26 +334,37 @@ export default function Envs() {
                     type={showValues ? "text" : "password"}
                     value={row.value}
                     onChange={(e) => handleRowChange(idx, "value", e.target.value)}
-                    sx={{ flex: 2 }}
-                    InputProps={{
-                      endAdornment: !showValues ? (
-                        <InputAdornment position="end">
-                          <IconButton size="small" onClick={() => setShowValues(true)}>
-                            <VisibilityIcon fontSize="small" />
-                          </IconButton>
-                        </InputAdornment>
-                      ) : undefined,
+                    fullWidth
+                    sx={{
+                      gridColumn: { xs: "1 / -1", sm: "auto" },
+                      order: { xs: 3, sm: 0 },
                     }}
                   />
-                  <IconButton size="small" color="error" onClick={() => handleRemoveRow(idx)} title="Remove variable">
+                  <IconButton
+                    size="small"
+                    color="error"
+                    onClick={() => handleRemoveRow(idx)}
+                    title="Remove variable"
+                    sx={{
+                      gridColumn: { xs: "2 / 3", sm: "auto" },
+                      order: { xs: 2, sm: 0 },
+                    }}
+                  >
                     <DeleteIcon fontSize="small" />
                   </IconButton>
-                </Stack>
+                </Box>
               ))}
             </Stack>
           </Stack>
         </DialogContent>
-        <DialogActions>
+        {saveError && (
+          <Box sx={{ px: { xs: 2, sm: 3 }, pb: 1 }}>
+            <Alert severity="error" onClose={() => setSaveError("")}>
+              {saveError}
+            </Alert>
+          </Box>
+        )}
+        <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: { xs: 1.5, sm: 1 } }}>
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSave} disabled={!form.name.trim()}>
             Save

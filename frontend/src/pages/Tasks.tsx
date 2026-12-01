@@ -14,11 +14,14 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   FormControl,
   FormControlLabel,
   IconButton,
   InputAdornment,
   InputLabel,
+  ListItemIcon,
+  ListItemText,
   Menu,
   MenuItem,
   Select,
@@ -53,10 +56,12 @@ import StarIcon from "@mui/icons-material/Star";
 import StarBorderIcon from "@mui/icons-material/StarBorder";
 import ArrowDropDownIcon from "@mui/icons-material/ArrowDropDown";
 import CookieIcon from "@mui/icons-material/Cookie";
+import MoreHorizIcon from "@mui/icons-material/MoreHoriz";
 import {
   api,
   Assertion,
   BatchRunStatus,
+  formatSaveError,
   Profile,
   SavedFilter,
   Task,
@@ -120,6 +125,7 @@ interface TaskForm {
   debug_mode: boolean;
   cache_cookie: boolean;
   real_browser: boolean;
+  updated_at?: string;
 }
 
 const emptyForm = (defaultProfileId: number | "" = ""): TaskForm => ({
@@ -277,6 +283,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [sortBy, setSortBy] = useState<SortKey>(() => initialCached?.sortBy ?? initialQuery.sortBy);
   const [sortDir, setSortDir] = useState<SortDir>(() => initialCached?.sortDir ?? initialQuery.sortDir);
   const [error, setError] = useState("");
+  const [saveError, setSaveError] = useState("");
   const [toast, setToast] = useState<{
     severity: "success" | "error";
     text: string;
@@ -304,6 +311,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [runningBatch, setRunningBatch] = useState(false);
   const [batchStatus, setBatchStatus] = useState<BatchRunStatus>({ pending: 0, running: 0 });
   const [moreAnchorEl, setMoreAnchorEl] = useState<HTMLElement | null>(null);
+  const [actionMenu, setActionMenu] = useState<{ anchorEl: HTMLElement; task: Task } | null>(null);
   const [batchUpdating, setBatchUpdating] = useState(false);
   const [editTagsOpen, setEditTagsOpen] = useState(false);
   const [editTagsAction, setEditTagsAction] = useState<"add_tag" | "remove_tag">("add_tag");
@@ -435,11 +443,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   }, [batchStatus.pending, batchStatus.running]);
 
   const openCreate = () => {
+    setSaveError("");
     setTagInput("");
     openWith(emptyForm(profiles[0]?.id ?? ""));
   };
 
   const openEdit = (t: Task) => {
+    setSaveError("");
     setTagInput("");
     openWith({
       id: t.id,
@@ -465,10 +475,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       debug_mode: Boolean(t.debug_mode),
       cache_cookie: t.cache_cookie ?? true,
       real_browser: Boolean(t.real_browser),
+      updated_at: t.updated_at,
     });
   };
 
   const handleSave = async () => {
+    setSaveError("");
     try {
       let headers: Record<string, string> = {};
       if (form.headersText.trim()) {
@@ -499,6 +511,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         debug_mode: form.debug_mode,
         cache_cookie: form.cache_cookie,
         real_browser: form.task_type === "url" ? form.real_browser : false,
+        ...(form.id ? { updated_at: form.updated_at } : {}),
       };
       if (form.id) {
         await api.updateTask(form.id, payload);
@@ -509,7 +522,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       await load();
       setToast({ severity: "success", text: form.id ? "Task updated." : "Task created." });
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSaveError(formatSaveError(e));
     }
   };
 
@@ -534,14 +547,14 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const handleToggleEnabled = async (t: Task, enabled: boolean) => {
     setTogglingId(t.id);
     try {
-      await api.updateTask(t.id, { enabled });
+      await api.updateTask(t.id, { enabled, updated_at: t.updated_at });
       await load();
       setToast({
         severity: "success",
         text: `Task "${t.name}" ${enabled ? "enabled" : "disabled"}.`,
       });
     } catch (e: unknown) {
-      setToast({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+      setToast({ severity: "error", text: formatSaveError(e) });
     } finally {
       setTogglingId(null);
     }
@@ -740,14 +753,14 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     const fav = currentTags.includes("fav");
     const nextTags = fav ? currentTags.filter((tag) => tag !== "fav") : [...currentTags, "fav"];
     try {
-      await api.updateTask(t.id, { tags: nextTags });
+      await api.updateTask(t.id, { tags: nextTags, updated_at: t.updated_at });
       await load();
       setToast({
         severity: "success",
         text: fav ? `Removed "${t.name}" from favourites.` : `Added "${t.name}" to favourites.`,
       });
     } catch (e: unknown) {
-      setToast({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+      setToast({ severity: "error", text: formatSaveError(e) });
     } finally {
       setFavTogglingId(null);
     }
@@ -1161,7 +1174,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     Enabled
                   </TableSortLabel>
                 </TableCell>
-                <TableCell align="right" sx={{ width: 200 }}>
+                <TableCell align="right" sx={{ width: 100 }}>
                   Actions
                 </TableCell>
                 <TableCell sx={{ width: 150 }}>
@@ -1220,7 +1233,16 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                         <Typography
                           variant="body2"
                           fontWeight={600}
-                          sx={{ fontFamily: "monospace", lineHeight: "20px" }}
+                          sx={{
+                            fontFamily: "monospace",
+                            lineHeight: "20px",
+                            color:
+                              t.last_status === "success"
+                                ? "success.main"
+                                : t.last_status === "failed"
+                                  ? "error.main"
+                                  : "text.secondary",
+                          }}
                           noWrap
                         >
                           #{t.id}
@@ -1229,7 +1251,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           variant="caption"
                           color="text.secondary"
                           display="block"
-                          sx={{ lineHeight: "20px" }}
+                          sx={{
+                            lineHeight: "20px",
+                          }}
                           noWrap
                         >
                           {t.task_type === "js" ? "JS" : t.method}
@@ -1239,7 +1263,21 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       </TableCell>
 
                       <TableCell sx={{ py: 1, verticalAlign: "middle" }}>
-                        <Typography variant="body2" fontWeight={600} sx={{ lineHeight: "20px" }} noWrap title={t.name}>
+                        <Typography
+                          variant="body2"
+                          fontWeight={600}
+                          sx={{
+                            lineHeight: "20px",
+                            color:
+                              t.last_status === "success"
+                                ? "success.main"
+                                : t.last_status === "failed"
+                                  ? "error.main"
+                                  : "text.secondary",
+                          }}
+                          noWrap
+                          title={t.name}
+                        >
                           {t.name}
                         </Typography>
                         <Typography
@@ -1423,48 +1461,16 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           >
                             <PlayArrowIcon fontSize="small" />
                           </IconButton>
-                          <IconButton
-                            size="small"
-                            color="warning"
-                            title="Run (Debug)"
-                            disabled={runningId === t.id}
-                            onClick={() => handleRun(t, true)}
-                          >
-                            <BugReportIcon fontSize="small" />
-                          </IconButton>
-                          <IconButton
-                            size="small"
-                            component="a"
-                            href={`/logs?task_id=${t.id}`}
-                            title="View logs"
-                            onClick={(e: React.MouseEvent) => {
-                              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && onViewLogs) {
-                                e.preventDefault();
-                                onViewLogs(t.id);
-                              }
-                            }}
-                          >
-                            <HistoryIcon fontSize="small" />
-                          </IconButton>
-                          <IconButton
-                            size="small"
-                            color={t.has_cached_cookie ? (t.cached_cookie_stale ? "warning" : "info") : "default"}
-                            title={
-                              t.has_cached_cookie
-                                ? t.cached_cookie_stale
-                                  ? "View cached cookies (stale)"
-                                  : "View cached cookies"
-                                : "View cached cookies (empty)"
-                            }
-                            onClick={() => handleOpenCachedCookie(t)}
-                          >
-                            <CookieIcon fontSize="small" />
-                          </IconButton>
                           <IconButton size="small" title="Edit" onClick={() => openEdit(t)}>
                             <EditIcon fontSize="small" />
                           </IconButton>
-                          <IconButton size="small" color="error" title="Delete" onClick={() => setDeleteTarget(t)}>
-                            <DeleteIcon fontSize="small" />
+                          <IconButton
+                            size="small"
+                            title="More actions"
+                            aria-label="More actions"
+                            onClick={(e) => setActionMenu({ anchorEl: e.currentTarget, task: t })}
+                          >
+                            <MoreHorizIcon fontSize="small" />
                           </IconButton>
                         </Stack>
                       </TableCell>
@@ -1494,6 +1500,92 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           </Table>
         </TableContainer>
       </Card>
+
+      <Menu
+        anchorEl={actionMenu?.anchorEl}
+        open={Boolean(actionMenu)}
+        onClose={() => setActionMenu(null)}
+        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+        transformOrigin={{ vertical: "top", horizontal: "right" }}
+      >
+        {actionMenu && [
+          <MenuItem
+            key="debug-run"
+            disabled={runningId === actionMenu.task.id}
+            onClick={() => {
+              const t = actionMenu.task;
+              setActionMenu(null);
+              handleRun(t, true);
+            }}
+          >
+            <ListItemIcon>
+              <BugReportIcon fontSize="small" color="warning" />
+            </ListItemIcon>
+            <ListItemText>Run (Debug)</ListItemText>
+          </MenuItem>,
+          <MenuItem
+            key="logs"
+            component="a"
+            href={`/logs?task_id=${actionMenu.task.id}`}
+            onClick={(e: React.MouseEvent) => {
+              const t = actionMenu.task;
+              setActionMenu(null);
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && onViewLogs) {
+                e.preventDefault();
+                onViewLogs(t.id);
+              }
+            }}
+          >
+            <ListItemIcon>
+              <HistoryIcon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText>View logs</ListItemText>
+          </MenuItem>,
+          <MenuItem
+            key="cookies"
+            onClick={() => {
+              const t = actionMenu.task;
+              setActionMenu(null);
+              handleOpenCachedCookie(t);
+            }}
+          >
+            <ListItemIcon>
+              <CookieIcon
+                fontSize="small"
+                color={
+                  actionMenu.task.has_cached_cookie
+                    ? actionMenu.task.cached_cookie_stale
+                      ? "warning"
+                      : "info"
+                    : "inherit"
+                }
+              />
+            </ListItemIcon>
+            <ListItemText>
+              {actionMenu.task.has_cached_cookie
+                ? actionMenu.task.cached_cookie_stale
+                  ? "View cached cookies (stale)"
+                  : "View cached cookies"
+                : "View cached cookies (empty)"}
+            </ListItemText>
+          </MenuItem>,
+          <Divider key="divider" />,
+          <MenuItem
+            key="delete"
+            sx={{ color: "error.main" }}
+            onClick={() => {
+              const t = actionMenu.task;
+              setActionMenu(null);
+              setDeleteTarget(t);
+            }}
+          >
+            <ListItemIcon>
+              <DeleteIcon fontSize="small" color="error" />
+            </ListItemIcon>
+            <ListItemText>Delete</ListItemText>
+          </MenuItem>,
+        ]}
+      </Menu>
 
       <Dialog
         open={open}
@@ -1807,6 +1899,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             </Accordion>
           </Stack>
         </DialogContent>
+        {saveError && (
+          <Box sx={{ px: 3, pb: 1 }}>
+            <Alert severity="error" onClose={() => setSaveError("")}>
+              {saveError}
+            </Alert>
+          </Box>
+        )}
         <DialogActions>
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button

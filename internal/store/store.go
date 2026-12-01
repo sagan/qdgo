@@ -22,6 +22,7 @@ var migrationsFS embed.FS
 
 var (
 	ErrNotFound          = errors.New("record not found")
+	ErrConflict          = errors.New("record was modified by another client")
 	ErrProfileInUse      = errors.New("profile is in use by tasks")
 	ErrCookieSourceInUse = errors.New("cookie source is in use by profiles")
 	ErrEnvInUse          = errors.New("env is in use by profiles")
@@ -168,11 +169,14 @@ type TaskLog struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
+const DefaultLogRetentionDays = 31
+
 type Settings struct {
 	TelegramBotToken   string `json:"telegram_bot_token"`
 	TelegramChatID     string `json:"telegram_chat_id"`
 	TelegramNotifyMode string `json:"telegram_notify_mode"` // "on_failure" | "always" | "never"
 	BrowserCDPURL      string `json:"browser_cdp_url"`
+	LogRetentionDays   int    `json:"log_retention_days"` // >0: days to keep; 0 or -1: keep permanently
 }
 
 type SavedFilter struct {
@@ -359,18 +363,24 @@ func (s *Store) UpdateProfile(p *Profile) error {
 		p.AcceptLanguage = "en-US,en;q=0.9"
 	}
 	headersJSON := marshalHeaders(p.CustomHeaders)
-	res, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := checkCAS(tx, "profiles", p.ID, p.UpdatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
 		UPDATE profiles
 		SET name = ?, description = ?, tls_profile = ?, user_agent = ?, accept_language = ?,
 		    cookie_source_id = ?, env_id = ?, proxy_url = ?, custom_headers_json = ?, updated_at = ?
 		WHERE id = ?
-	`, strings.TrimSpace(p.Name), p.Description, p.TLSProfile, p.UserAgent, p.AcceptLanguage, p.DefaultCookieSourceID, p.EnvID, p.ProxyURL, headersJSON, time.Now().UTC(), p.ID)
-	if err != nil {
+	`, strings.TrimSpace(p.Name), p.Description, p.TLSProfile, p.UserAgent, p.AcceptLanguage, p.DefaultCookieSourceID, p.EnvID, p.ProxyURL, headersJSON, time.Now().UTC(), p.ID); err != nil {
 		return err
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return ErrNotFound
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	*p, err = s.GetProfile(p.ID)
 	return err
@@ -474,17 +484,23 @@ func (s *Store) UpdateCookieSource(cs *CookieSource) error {
 	if cs.Slot < -1 {
 		return errors.New("slot must be -1, 0, or >= 1")
 	}
-	res, err := s.db.Exec(`
-		UPDATE cookie_sources
-		SET name = ?, description = ?, type = ?, server_url = ?, e2e_key = ?, slot = ?, updated_at = ?
-		WHERE id = ?
-	`, strings.TrimSpace(cs.Name), cs.Description, cs.Type, strings.TrimRight(strings.TrimSpace(cs.ServerURL), "/"), strings.TrimSpace(cs.E2EKey), cs.Slot, time.Now().UTC(), cs.ID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return ErrNotFound
+	defer func() { _ = tx.Rollback() }()
+	if err := checkCAS(tx, "cookie_sources", cs.ID, cs.UpdatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE cookie_sources
+		SET name = ?, description = ?, type = ?, server_url = ?, e2e_key = ?, slot = ?, updated_at = ?
+		WHERE id = ?
+	`, strings.TrimSpace(cs.Name), cs.Description, cs.Type, strings.TrimRight(strings.TrimSpace(cs.ServerURL), "/"), strings.TrimSpace(cs.E2EKey), cs.Slot, time.Now().UTC(), cs.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	*cs, err = s.GetCookieSource(cs.ID)
 	return err
@@ -679,16 +695,23 @@ func (s *Store) UpdateEnv(e *Env) error {
 	}
 	e.Vars = normalizeVars(e.Vars)
 	varsJSON := marshalHeaders(e.Vars)
-	res, err := s.db.Exec(`
-		UPDATE envs
-		SET name = ?, description = ?, vars_json = ?, updated_at = ?
-		WHERE id = ?
-	`, e.Name, e.Description, varsJSON, time.Now().UTC(), e.ID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	defer func() { _ = tx.Rollback() }()
+	if err := checkCAS(tx, "envs", e.ID, e.UpdatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE envs
+		SET name = ?, description = ?, vars_json = ?, updated_at = ?
+		WHERE id = ?
+	`, e.Name, e.Description, varsJSON, time.Now().UTC(), e.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	*e, err = s.GetEnv(e.ID)
 	return err
@@ -795,16 +818,23 @@ func (s *Store) UpdateAssertion(a *Assertion) error {
 	if err := validateAssertion(a); err != nil {
 		return err
 	}
-	res, err := s.db.Exec(`
-		UPDATE assertions
-		SET name = ?, description = ?, status_codes = ?, body_regex = ?, body_not_regex = ?, header_regex = ?, updated_at = ?
-		WHERE id = ?
-	`, a.Name, a.Description, a.StatusCodes, a.BodyRegex, a.BodyNotRegex, a.HeaderRegex, time.Now().UTC(), a.ID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	defer func() { _ = tx.Rollback() }()
+	if err := checkCAS(tx, "assertions", a.ID, a.UpdatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE assertions
+		SET name = ?, description = ?, status_codes = ?, body_regex = ?, body_not_regex = ?, header_regex = ?, updated_at = ?
+		WHERE id = ?
+	`, a.Name, a.Description, a.StatusCodes, a.BodyRegex, a.BodyNotRegex, a.HeaderRegex, time.Now().UTC(), a.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	*a, err = s.GetAssertion(a.ID)
 	return err
@@ -908,17 +938,23 @@ func (s *Store) UpdateTemplate(tpl *Template) error {
 	if err := validateTemplate(tpl); err != nil {
 		return err
 	}
-	res, err := s.db.Exec(`
-		UPDATE templates
-		SET name = ?, type = ?, script = ?, note = ?, updated_at = ?
-		WHERE id = ?
-	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, time.Now().UTC(), tpl.ID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return ErrNotFound
+	defer func() { _ = tx.Rollback() }()
+	if err := checkCAS(tx, "templates", tpl.ID, tpl.UpdatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE templates
+		SET name = ?, type = ?, script = ?, note = ?, updated_at = ?
+		WHERE id = ?
+	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, time.Now().UTC(), tpl.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	*tpl, err = s.GetTemplate(tpl.ID)
 	return err
@@ -1074,7 +1110,15 @@ func (s *Store) UpdateTask(t *Task) error {
 	if _, err := cronx.ResolveCronExpr(t.CronExpr, fmt.Sprintf("%d:%s", t.ID, t.Name), nil); err != nil {
 		return err
 	}
-	res, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := checkCAS(tx, "tasks", t.ID, t.UpdatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
 		UPDATE tasks
 		SET name = ?, note = ?, tags_json = ?, task_type = ?, template_id = ?, profile_id = ?, assertion_id = ?, url = ?, method = ?,
 		    headers_json = ?, body = ?, script = ?, env = ?, cron_expr = ?, timeout_seconds = ?, follow_redirects = ?,
@@ -1089,13 +1133,11 @@ func (s *Store) UpdateTask(t *Task) error {
 		marshalHeaders(t.Headers), t.Body, t.Script, t.Env, t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects),
 		t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword, t.FailureKeyword, t.NotifyPolicy,
 		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser),
-		boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), time.Now().UTC(), t.ID)
-	if err != nil {
+		boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), time.Now().UTC(), t.ID); err != nil {
 		return err
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return ErrNotFound
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	*t, err = s.GetTask(t.ID)
 	return err
@@ -1239,20 +1281,19 @@ func (s *Store) DeleteTask(id int64) error {
 }
 
 func (s *Store) UpdateTaskRunResult(taskID int64, status string, httpStatus int, message string, runAt time.Time) error {
-	now := time.Now().UTC()
 	if status == "success" {
 		_, err := s.db.Exec(`
 			UPDATE tasks
-			SET last_run_at = ?, last_success_at = ?, last_status = ?, last_http_status = ?, last_message = ?, updated_at = ?
+			SET last_run_at = ?, last_success_at = ?, last_status = ?, last_http_status = ?, last_message = ?
 			WHERE id = ?
-		`, runAt.UTC(), runAt.UTC(), status, httpStatus, message, now, taskID)
+		`, runAt.UTC(), runAt.UTC(), status, httpStatus, message, taskID)
 		return err
 	}
 	_, err := s.db.Exec(`
 		UPDATE tasks
-		SET last_run_at = ?, last_status = ?, last_http_status = ?, last_message = ?, updated_at = ?
+		SET last_run_at = ?, last_status = ?, last_http_status = ?, last_message = ?
 		WHERE id = ?
-	`, runAt.UTC(), status, httpStatus, message, now, taskID)
+	`, runAt.UTC(), status, httpStatus, message, taskID)
 	return err
 }
 
@@ -1270,18 +1311,18 @@ func (s *Store) GetTaskCookieCache(taskID int64) (int64, string, bool, error) {
 func (s *Store) SetTaskCookieCache(taskID int64, cookieSourceID int64, cookiesJSON string) error {
 	_, err := s.db.Exec(`
 		UPDATE tasks
-		SET cached_cookie_source_id = ?, cached_cookies_json = ?, cached_cookie_stale = 0, updated_at = ?
+		SET cached_cookie_source_id = ?, cached_cookies_json = ?, cached_cookie_stale = 0
 		WHERE id = ?
-	`, cookieSourceID, cookiesJSON, time.Now().UTC(), taskID)
+	`, cookieSourceID, cookiesJSON, taskID)
 	return err
 }
 
 func (s *Store) MarkTaskCookieCacheStale(taskID int64) error {
 	_, err := s.db.Exec(`
 		UPDATE tasks
-		SET cached_cookie_stale = 1, updated_at = ?
+		SET cached_cookie_stale = 1
 		WHERE id = ? AND cached_cookies_json != ''
-	`, time.Now().UTC(), taskID)
+	`, taskID)
 	return err
 }
 
@@ -1315,9 +1356,9 @@ func (s *Store) SetTaskCloudCookieSlotState(taskID int64, cookieSourceID int64, 
 	}
 	_, err := s.db.Exec(`
 		UPDATE tasks
-		SET cloudcookie_slot_cs_id = ?, cloudcookie_slot = ?, cloudcookie_slot_rotate = ?, updated_at = ?
+		SET cloudcookie_slot_cs_id = ?, cloudcookie_slot = ?, cloudcookie_slot_rotate = ?
 		WHERE id = ?
-	`, cookieSourceID, int64(slot), rotateInt, time.Now().UTC(), taskID)
+	`, cookieSourceID, int64(slot), rotateInt, taskID)
 	return err
 }
 
@@ -1340,9 +1381,29 @@ func (s *Store) InsertTaskLog(l *TaskLog) error {
 }
 
 func (s *Store) ListTaskLogs(taskID int64, limit int) ([]TaskLog, error) {
+	items, _, err := s.ListTaskLogsPage(taskID, limit, 0)
+	return items, err
+}
+
+func (s *Store) ListTaskLogsPage(taskID int64, limit, offset int) ([]TaskLog, int, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	var countErr error
+	if taskID > 0 {
+		countErr = s.db.QueryRow(`SELECT COUNT(*) FROM task_logs WHERE task_id = ?`, taskID).Scan(&total)
+	} else {
+		countErr = s.db.QueryRow(`SELECT COUNT(*) FROM task_logs`).Scan(&total)
+	}
+	if countErr != nil {
+		return nil, 0, countErr
+	}
+
 	var (
 		rows *sql.Rows
 		err  error
@@ -1350,16 +1411,16 @@ func (s *Store) ListTaskLogs(taskID int64, limit int) ([]TaskLog, error) {
 	if taskID > 0 {
 		rows, err = s.db.Query(`
 			SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, (debug_log != '') AS has_debug_log, triggered_by, created_at
-			FROM task_logs WHERE task_id = ? ORDER BY id DESC LIMIT ?
-		`, taskID, limit)
+			FROM task_logs WHERE task_id = ? ORDER BY id DESC LIMIT ? OFFSET ?
+		`, taskID, limit, offset)
 	} else {
 		rows, err = s.db.Query(`
 			SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, (debug_log != '') AS has_debug_log, triggered_by, created_at
-			FROM task_logs ORDER BY id DESC LIMIT ?
-		`, limit)
+			FROM task_logs ORDER BY id DESC LIMIT ? OFFSET ?
+		`, limit, offset)
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -1368,12 +1429,12 @@ func (s *Store) ListTaskLogs(taskID int64, limit int) ([]TaskLog, error) {
 		var l TaskLog
 		var hasDebug int
 		if err := rows.Scan(&l.ID, &l.TaskID, &l.TaskName, &l.ProfileName, &l.Status, &l.HTTPStatus, &l.DurationMs, &l.CookiesUsed, &l.Message, &l.ResponseSnippet, &hasDebug, &l.TriggeredBy, &l.CreatedAt); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		l.HasDebugLog = hasDebug != 0
 		out = append(out, l)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 func (s *Store) GetTaskLog(id int64) (TaskLog, error) {
@@ -1401,6 +1462,20 @@ func (s *Store) ClearTaskLogs(taskID int64) error {
 	return err
 }
 
+// PruneTaskLogs deletes execution logs older than retentionDays.
+// A retentionDays value <= 0 (e.g., 0 or -1) retains logs permanently.
+func (s *Store) PruneTaskLogs(retentionDays int) (int64, error) {
+	if retentionDays <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
+	res, err := s.db.Exec(`DELETE FROM task_logs WHERE created_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (s *Store) GetSetting(key string) (string, error) {
 	var val string
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
@@ -1423,6 +1498,7 @@ func (s *Store) SetSetting(key, value string) error {
 func (s *Store) GetSettings() (Settings, error) {
 	cfg := Settings{
 		TelegramNotifyMode: "on_failure",
+		LogRetentionDays:   DefaultLogRetentionDays,
 	}
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
@@ -1446,6 +1522,13 @@ func (s *Store) GetSettings() (Settings, error) {
 			}
 		case "browser_cdp_url":
 			cfg.BrowserCDPURL = v
+		case "log_retention_days":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				if n < -1 {
+					n = -1
+				}
+				cfg.LogRetentionDays = n
+			}
 		}
 	}
 	return cfg, rows.Err()
@@ -1455,11 +1538,15 @@ func (s *Store) SaveSettings(cfg Settings) error {
 	if cfg.TelegramNotifyMode == "" {
 		cfg.TelegramNotifyMode = "on_failure"
 	}
+	if cfg.LogRetentionDays < -1 {
+		cfg.LogRetentionDays = -1
+	}
 	pairs := map[string]string{
 		"telegram_bot_token":   strings.TrimSpace(cfg.TelegramBotToken),
 		"telegram_chat_id":     strings.TrimSpace(cfg.TelegramChatID),
 		"telegram_notify_mode": cfg.TelegramNotifyMode,
 		"browser_cdp_url":      strings.TrimSpace(cfg.BrowserCDPURL),
+		"log_retention_days":   strconv.Itoa(cfg.LogRetentionDays),
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1476,6 +1563,21 @@ func (s *Store) SaveSettings(cfg Settings) error {
 }
 
 // --- Helpers ---
+
+func checkCAS(tx *sql.Tx, table string, id int64, expectedUpdatedAt time.Time) error {
+	var currentUpdatedAt time.Time
+	query := fmt.Sprintf(`SELECT updated_at FROM %s WHERE id = ?`, table)
+	if err := tx.QueryRow(query, id).Scan(&currentUpdatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if expectedUpdatedAt.IsZero() || !currentUpdatedAt.Equal(expectedUpdatedAt) {
+		return ErrConflict
+	}
+	return nil
+}
 
 type scanner interface {
 	Scan(dest ...any) error

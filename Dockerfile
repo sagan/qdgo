@@ -20,5 +20,6 @@ RUN apk add --no-cache ca-certificates tzdata \
     && mkdir -p /var/lib/qdgo
 COPY --from=backend-builder /out/qdgo /usr/local/bin/qdgo
 VOLUME /var/lib/qdgo
+ENV QDGO_LISTEN=0.0.0.0:8171
 EXPOSE 8171
 ENTRYPOINT ["/usr/local/bin/qdgo"]

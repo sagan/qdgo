@@ -22,7 +22,7 @@ Download `qdgo-linux-amd64` or `qdgo-linux-arm64` from [GitHub Releases](https:/
 ./qdgo
 ```
 
-By default, the web UI listens on `http://0.0.0.0:8171`. If no admin token is configured in SQLite, an ephemeral admin token is printed to `stderr` on startup.
+By default, the web UI listens on `http://127.0.0.1:8171` (The docker image qdgo listens on `0.0.0.0:8181`). If no admin token is configured in SQLite, an ephemeral admin token is printed to `stderr` on startup.
 
 ### Docker
 
@@ -62,12 +62,12 @@ docker run -d \
 
 ### HTTP Server Flags & Environment Variables
 
-| Flag                  | Environment Variable | Default              | Description                                                    |
-| --------------------- | -------------------- | -------------------- | -------------------------------------------------------------- |
-| `--listen`            | `QDGO_LISTEN`        | `0.0.0.0:8171`       | HTTP listen address                                            |
-| `--data-dir`          | `QDGO_DATA_DIR`      | `/var/lib/qdgo`      | Directory for SQLite database and instance lock file           |
-| `--version`           | —                    | —                    | Print version and exit                                         |
-| `--reset-admin-token` | —                    | —                    | Generate and save a new random admin token, print it, and exit |
+| Flag                  | Environment Variable | Default          | Description                                                    |
+| --------------------- | -------------------- | ---------------- | -------------------------------------------------------------- |
+| `--listen`            | `QDGO_LISTEN`        | `127.0.0.1:8171` | HTTP listen address                                            |
+| `--data-dir`          | `QDGO_DATA_DIR`      | `/var/lib/qdgo`  | Directory for SQLite database and instance lock file           |
+| `--version`           | —                    | —                | Print version and exit                                         |
+| `--reset-admin-token` | —                    | —                | Generate and save a new random admin token, print it, and exit |
 
 ### MCP Server
 

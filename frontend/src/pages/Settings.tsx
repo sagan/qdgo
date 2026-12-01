@@ -35,6 +35,7 @@ export default function SettingsPage() {
     telegram_chat_id: "",
     telegram_notify_mode: "on_failure",
     browser_cdp_url: "",
+    log_retention_days: 31,
   });
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [generatedAdmin, setGeneratedAdmin] = useState("");
@@ -226,6 +227,48 @@ export default function SettingsPage() {
               helperText="HTTP or WebSocket CDP endpoint (e.g. http://127.0.0.1:9222)"
               value={cfg.browser_cdp_url}
               onChange={(e) => setCfg({ ...cfg, browser_cdp_url: e.target.value })}
+              fullWidth
+            />
+            <Box display="flex" gap={2}>
+              <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
+                Save Settings
+              </Button>
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2}>
+            <Typography variant="h6" fontWeight={600}>
+              Execution Log Retention
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Automatically delete task execution logs older than the configured number of days. Default is 31 days.
+              Set to 0 or -1 to retain logs permanently.
+            </Typography>
+            <TextField
+              label="Log Retention Days"
+              type="number"
+              inputProps={{ min: -1, step: 1 }}
+              value={cfg.log_retention_days}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw === "" || raw === "-") {
+                  setCfg({ ...cfg, log_retention_days: 0 });
+                  return;
+                }
+                const parsed = Number(raw);
+                if (Number.isFinite(parsed)) {
+                  setCfg({ ...cfg, log_retention_days: Math.max(-1, Math.trunc(parsed)) });
+                }
+              }}
+              helperText={
+                cfg.log_retention_days <= 0
+                  ? "Logs will be retained permanently until manually cleared."
+                  : `Logs older than ${cfg.log_retention_days} day(s) will be automatically deleted.`
+              }
               fullWidth
             />
             <Box display="flex" gap={2}>

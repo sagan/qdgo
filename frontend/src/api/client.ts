@@ -175,11 +175,19 @@ export interface TaskCachedCookie {
   raw_json: string;
 }
 
+export interface TaskLogPage {
+  items: TaskLog[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
 export interface Settings {
   telegram_bot_token: string;
   telegram_chat_id: string;
   telegram_notify_mode: "on_failure" | "always" | "never";
   browser_cdp_url: string;
+  log_retention_days: number;
 }
 
 export interface AuthStatus {
@@ -200,6 +208,22 @@ export interface BatchRunStatus {
   running: number;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function formatSaveError(err: unknown): string {
+  if (err instanceof ApiError && err.status === 409) {
+    return "Save rejected: this item has been modified by another client. Please close, refresh, and try again.";
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: "include",
@@ -211,7 +235,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
   }
   return data as T;
 }
@@ -334,6 +358,11 @@ export const api = {
     const params = new URLSearchParams({ limit: String(limit) });
     if (taskId && taskId > 0) params.set("task_id", String(taskId));
     return request<TaskLog[]>(`/api/v1/logs?${params.toString()}`);
+  },
+  listLogsPage: (taskId?: number, page = 1, limit = 100) => {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (taskId && taskId > 0) params.set("task_id", String(taskId));
+    return request<TaskLogPage>(`/api/v1/logs?${params.toString()}`);
   },
   getLog: (id: number) => request<TaskLog>(`/api/v1/logs/${id}`),
   clearLogs: (taskId?: number) => {

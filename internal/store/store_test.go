@@ -562,3 +562,205 @@ INLINE=val # inline comment
 		t.Fatalf("DeleteTemplate after unlink: %v", err)
 	}
 }
+
+func TestLogRetentionAndPagination(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// Default log retention days should be 31
+	cfg, err := st.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	if cfg.LogRetentionDays != DefaultLogRetentionDays {
+		t.Fatalf("expected default LogRetentionDays=%d, got %d", DefaultLogRetentionDays, cfg.LogRetentionDays)
+	}
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	task := Task{
+		Name:      "retention-test",
+		TaskType:  "js",
+		ProfileID: profiles[0].ID,
+		URL:       "https://example.com",
+		Script:    "return 0;",
+		CronExpr:  "0 8 * * *",
+		Enabled:   true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// Insert 5 logs and backdate the first 2 by 40 days
+	for i := 0; i < 5; i++ {
+		l := TaskLog{
+			TaskID:      task.ID,
+			TaskName:    task.Name,
+			ProfileName: profiles[0].Name,
+			Status:      "success",
+			HTTPStatus:  200,
+			Message:     "ok",
+			TriggeredBy: "manual",
+		}
+		if err := st.InsertTaskLog(&l); err != nil {
+			t.Fatalf("InsertTaskLog %d: %v", i, err)
+		}
+		if i < 2 {
+			oldTime := time.Now().UTC().AddDate(0, 0, -40)
+			if _, err := st.db.Exec(`UPDATE task_logs SET created_at = ? WHERE id = ?`, oldTime, l.ID); err != nil {
+				t.Fatalf("backdate log: %v", err)
+			}
+		}
+	}
+
+	// Pagination check: limit 2, offset 0 and offset 2
+	page1, total, err := st.ListTaskLogsPage(task.ID, 2, 0)
+	if err != nil || total != 5 || len(page1) != 2 {
+		t.Fatalf("ListTaskLogsPage p1: len=%d total=%d err=%v", len(page1), total, err)
+	}
+	page2, total, err := st.ListTaskLogsPage(task.ID, 2, 2)
+	if err != nil || total != 5 || len(page2) != 2 || page2[0].ID >= page1[1].ID {
+		t.Fatalf("ListTaskLogsPage p2: len=%d total=%d err=%v", len(page2), total, err)
+	}
+
+	// Retention 0 and -1 should not delete anything
+	if deleted, err := st.PruneTaskLogs(0); err != nil || deleted != 0 {
+		t.Fatalf("PruneTaskLogs(0): deleted=%d err=%v", deleted, err)
+	}
+	if deleted, err := st.PruneTaskLogs(-1); err != nil || deleted != 0 {
+		t.Fatalf("PruneTaskLogs(-1): deleted=%d err=%v", deleted, err)
+	}
+
+	// Retention 31 should delete the 2 logs older than 31 days
+	deleted, err := st.PruneTaskLogs(31)
+	if err != nil || deleted != 2 {
+		t.Fatalf("PruneTaskLogs(31): expected 2 deleted, got %d err=%v", deleted, err)
+	}
+	_, remaining, err := st.ListTaskLogsPage(task.ID, 10, 0)
+	if err != nil || remaining != 3 {
+		t.Fatalf("expected 3 remaining logs, got %d err=%v", remaining, err)
+	}
+
+	// SaveSettings persists -1 and 0 properly
+	cfg.LogRetentionDays = -1
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatalf("SaveSettings(-1): %v", err)
+	}
+	gotCfg, err := st.GetSettings()
+	if err != nil || gotCfg.LogRetentionDays != -1 {
+		t.Fatalf("expected LogRetentionDays=-1, got %d err=%v", gotCfg.LogRetentionDays, err)
+	}
+}
+
+func TestStoreCASOptimisticLocking(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// 1. Profile
+	p := Profile{Name: "cas-profile"}
+	if err := st.CreateProfile(&p); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	staleP := p
+	time.Sleep(2 * time.Millisecond)
+	p.Description = "v2"
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatalf("UpdateProfile: %v", err)
+	}
+	if err := st.UpdateProfile(&staleP); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale profile, got %v", err)
+	}
+	zeroP := p
+	zeroP.UpdatedAt = time.Time{}
+	if err := st.UpdateProfile(&zeroP); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for zero UpdatedAt profile, got %v", err)
+	}
+	missingP := p
+	missingP.ID = 99999
+	if err := st.UpdateProfile(&missingP); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing profile, got %v", err)
+	}
+
+	// 2. CookieSource
+	cs := CookieSource{Name: "cas-cs", Type: "cookie_store"}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatalf("CreateCookieSource: %v", err)
+	}
+	staleCS := cs
+	time.Sleep(2 * time.Millisecond)
+	cs.Description = "v2"
+	if err := st.UpdateCookieSource(&cs); err != nil {
+		t.Fatalf("UpdateCookieSource: %v", err)
+	}
+	if err := st.UpdateCookieSource(&staleCS); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale cookie source, got %v", err)
+	}
+
+	// 3. Env
+	env := Env{Name: "cas-env", Vars: map[string]string{"K": "V"}}
+	if err := st.CreateEnv(&env); err != nil {
+		t.Fatalf("CreateEnv: %v", err)
+	}
+	staleEnv := env
+	time.Sleep(2 * time.Millisecond)
+	env.Description = "v2"
+	if err := st.UpdateEnv(&env); err != nil {
+		t.Fatalf("UpdateEnv: %v", err)
+	}
+	if err := st.UpdateEnv(&staleEnv); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale env, got %v", err)
+	}
+
+	// 4. Assertion
+	as := Assertion{Name: "cas-assertion", StatusCodes: "200"}
+	if err := st.CreateAssertion(&as); err != nil {
+		t.Fatalf("CreateAssertion: %v", err)
+	}
+	staleAs := as
+	time.Sleep(2 * time.Millisecond)
+	as.Description = "v2"
+	if err := st.UpdateAssertion(&as); err != nil {
+		t.Fatalf("UpdateAssertion: %v", err)
+	}
+	if err := st.UpdateAssertion(&staleAs); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale assertion, got %v", err)
+	}
+
+	// 5. Template
+	tpl := Template{Name: "cas-tpl", Type: "js", Script: "return 0;"}
+	if err := st.CreateTemplate(&tpl); err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+	staleTpl := tpl
+	time.Sleep(2 * time.Millisecond)
+	tpl.Note = "v2"
+	if err := st.UpdateTemplate(&tpl); err != nil {
+		t.Fatalf("UpdateTemplate: %v", err)
+	}
+	if err := st.UpdateTemplate(&staleTpl); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale template, got %v", err)
+	}
+
+	// 6. Task
+	task := Task{Name: "cas-task", ProfileID: p.ID, URL: "https://example.com"}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	staleTask := task
+	time.Sleep(2 * time.Millisecond)
+	task.Note = "v2"
+	if err := st.UpdateTask(&task); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	if err := st.UpdateTask(&staleTask); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale task, got %v", err)
+	}
+}

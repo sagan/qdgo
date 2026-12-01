@@ -347,6 +347,10 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "profile not found")
 			return
 		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict: profile has been modified by another client, please reload and try again")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -432,6 +436,10 @@ func (s *Server) handleUpdateCookieSource(w http.ResponseWriter, r *http.Request
 	if err := s.store.UpdateCookieSource(&cs); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "cookie source not found")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict: cookie source has been modified by another client, please reload and try again")
 			return
 		}
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -939,6 +947,10 @@ func (s *Server) handleUpdateEnv(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "env not found")
 			return
 		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict: env has been modified by another client, please reload and try again")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1010,6 +1022,10 @@ func (s *Server) handleUpdateAssertion(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "assertion not found")
 			return
 		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict: assertion has been modified by another client, please reload and try again")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1079,6 +1095,10 @@ func (s *Server) handleUpdateTemplate(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.UpdateTemplate(&tpl); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "template not found")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict: template has been modified by another client, please reload and try again")
 			return
 		}
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1167,12 +1187,21 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	existing.UpdatedAt = time.Time{}
 	if err := json.NewDecoder(r.Body).Decode(&existing); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
 	existing.ID = id
 	if err := s.store.UpdateTask(&existing); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task not found")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict: task has been modified by another client, please reload and try again")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1411,7 +1440,40 @@ func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 			limit = v
 		}
 	}
-	items, err := s.store.ListTaskLogs(taskID, limit)
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+
+	if rawPage := r.URL.Query().Get("page"); rawPage != "" {
+		page := 1
+		if v, err := strconv.Atoi(rawPage); err == nil && v > 0 {
+			page = v
+		}
+		offset := (page - 1) * limit
+		items, total, err := s.store.ListTaskLogsPage(taskID, limit, offset)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if items == nil {
+			items = []store.TaskLog{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items": items,
+			"total": total,
+			"page":  page,
+			"limit": limit,
+		})
+		return
+	}
+
+	offset := 0
+	if rawOffset := r.URL.Query().Get("offset"); rawOffset != "" {
+		if v, err := strconv.Atoi(rawOffset); err == nil && v > 0 {
+			offset = v
+		}
+	}
+	items, _, err := s.store.ListTaskLogsPage(taskID, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1479,6 +1541,9 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if saved.LogRetentionDays > 0 {
+		_, _ = s.store.PruneTaskLogs(saved.LogRetentionDays)
 	}
 	writeJSON(w, http.StatusOK, saved)
 }

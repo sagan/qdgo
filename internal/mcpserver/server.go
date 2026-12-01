@@ -717,11 +717,12 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool("update_settings",
-		mcp.WithDescription("Update global settings (Telegram notifications and Real Browser CDP URL)"),
+		mcp.WithDescription("Update global settings (Telegram notifications, Real Browser CDP URL, and log retention)"),
 		mcp.WithString("telegram_bot_token", mcp.Description("Telegram Bot Token")),
 		mcp.WithString("telegram_chat_id", mcp.Description("Telegram Chat ID")),
 		mcp.WithString("telegram_notify_mode", mcp.Description("on_failure | always | never")),
 		mcp.WithString("browser_cdp_url", mcp.Description("Chrome DevTools Protocol (CDP) URL for Real Browser mode, e.g. http://127.0.0.1:9222")),
+		mcp.WithNumber("log_retention_days", mcp.Description("Task execution log retention days (default 31; 0 or -1 to retain permanently)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		cfg, err := deps.Store.GetSettings()
 		if err != nil {
@@ -740,8 +741,14 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		if _, ok := args["browser_cdp_url"]; ok {
 			cfg.BrowserCDPURL = req.GetString("browser_cdp_url", cfg.BrowserCDPURL)
 		}
+		if _, ok := args["log_retention_days"]; ok {
+			cfg.LogRetentionDays = req.GetInt("log_retention_days", cfg.LogRetentionDays)
+		}
 		if err := deps.Store.SaveSettings(cfg); err != nil {
 			return errResult(err), nil
+		}
+		if cfg.LogRetentionDays > 0 {
+			_, _ = deps.Store.PruneTaskLogs(cfg.LogRetentionDays)
 		}
 		return jsonResult(cfg)
 	})

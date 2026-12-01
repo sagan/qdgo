@@ -27,7 +27,7 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
-import { api, CookieSource, Env, Profile, TLSProfileInfo } from "../api/client";
+import { api, CookieSource, Env, formatSaveError, Profile, TLSProfileInfo } from "../api/client";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -41,6 +41,7 @@ interface ProfileForm {
   cookie_source_id: number | "";
   env_id: number | "";
   proxy_url: string;
+  updated_at?: string;
 }
 
 const emptyProfile: ProfileForm = {
@@ -63,6 +64,7 @@ export default function Profiles() {
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   const load = async () => {
     try {
@@ -87,6 +89,7 @@ export default function Profiles() {
   }, []);
 
   const handleSave = async () => {
+    setSaveError("");
     try {
       const payload: Partial<Profile> = {
         name: form.name.trim(),
@@ -97,6 +100,7 @@ export default function Profiles() {
         cookie_source_id: form.cookie_source_id === "" ? null : Number(form.cookie_source_id),
         env_id: form.env_id === "" ? null : Number(form.env_id),
         proxy_url: form.proxy_url.trim(),
+        ...(form.id ? { updated_at: form.updated_at } : {}),
       };
       if (form.id) {
         await api.updateProfile(form.id, payload);
@@ -106,7 +110,7 @@ export default function Profiles() {
       setOpen(false);
       await load();
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSaveError(formatSaveError(e));
     }
   };
 
@@ -143,7 +147,10 @@ export default function Profiles() {
         <Button
           variant="contained"
           startIcon={<AddIcon />}
-          onClick={() => openWith(emptyProfile)}
+          onClick={() => {
+            setSaveError("");
+            openWith(emptyProfile);
+          }}
           sx={{ flexShrink: 0 }}
         >
           Add Profile
@@ -207,7 +214,8 @@ export default function Profiles() {
                     </TableCell>
                     <TableCell align="right">
                       <IconButton
-                        onClick={() =>
+                        onClick={() => {
+                          setSaveError("");
                           openWith({
                             id: p.id,
                             name: p.name,
@@ -218,8 +226,9 @@ export default function Profiles() {
                             cookie_source_id: p.cookie_source_id ?? "",
                             env_id: p.env_id ?? "",
                             proxy_url: p.proxy_url,
-                          })
-                        }
+                            updated_at: p.updated_at,
+                          });
+                        }}
                       >
                         <EditIcon />
                       </IconButton>
@@ -331,6 +340,13 @@ export default function Profiles() {
             />
           </Stack>
         </DialogContent>
+        {saveError && (
+          <Box sx={{ px: 3, pb: 1 }}>
+            <Alert severity="error" onClose={() => setSaveError("")}>
+              {saveError}
+            </Alert>
+          </Box>
+        )}
         <DialogActions>
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSave} disabled={!form.name.trim()}>

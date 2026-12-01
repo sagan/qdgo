@@ -602,3 +602,218 @@ func TestCookieStoreMultiFormatImportAndDomainDelete(t *testing.T) {
 		t.Fatalf("expected 5 entries after deleting example.com, got %d", len(entries))
 	}
 }
+
+func TestLogsPaginationAndRetentionSettings(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	srv := &Server{store: st}
+
+	// Default settings should expose log_retention_days = 31
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)
+	rec := httptest.NewRecorder()
+	srv.handleGetSettings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get settings failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var cfg store.Settings
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	if cfg.LogRetentionDays != 31 {
+		t.Fatalf("expected default log_retention_days=31, got %d", cfg.LogRetentionDays)
+	}
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	task := store.Task{
+		Name:      "api-log-test",
+		TaskType:  "js",
+		ProfileID: profiles[0].ID,
+		URL:       "https://example.com",
+		Script:    "return 0;",
+		CronExpr:  "0 8 * * *",
+		Enabled:   true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := st.InsertTaskLog(&store.TaskLog{
+			TaskID:      task.ID,
+			TaskName:    task.Name,
+			ProfileName: profiles[0].Name,
+			Status:      "success",
+			HTTPStatus:  200,
+			TriggeredBy: "manual",
+		}); err != nil {
+			t.Fatalf("InsertTaskLog: %v", err)
+		}
+	}
+
+	// Paginated GET /api/v1/logs?page=2&limit=2
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/logs?page=2&limit=2", nil)
+	rec = httptest.NewRecorder()
+	srv.handleListLogs(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list logs page failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var pageResp struct {
+		Items []store.TaskLog `json:"items"`
+		Total int             `json:"total"`
+		Page  int             `json:"page"`
+		Limit int             `json:"limit"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &pageResp); err != nil {
+		t.Fatalf("unmarshal pageResp: %v", err)
+	}
+	if pageResp.Total != 3 || pageResp.Page != 2 || pageResp.Limit != 2 || len(pageResp.Items) != 1 {
+		t.Fatalf("unexpected pageResp: %+v", pageResp)
+	}
+
+	// Legacy unpaginated GET /api/v1/logs still returns array
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/logs?limit=2", nil)
+	rec = httptest.NewRecorder()
+	srv.handleListLogs(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list logs array failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var legacyResp []store.TaskLog
+	if err := json.Unmarshal(rec.Body.Bytes(), &legacyResp); err != nil {
+		t.Fatalf("unmarshal legacyResp: %v", err)
+	}
+	if len(legacyResp) != 2 {
+		t.Fatalf("expected 2 items in legacyResp, got %d", len(legacyResp))
+	}
+}
+
+func TestAPICASOptimisticLocking(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	authMgr, _, err := auth.NewManager(st)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if err := authMgr.SetAdminToken("test-token"); err != nil {
+		t.Fatalf("SetAdminToken: %v", err)
+	}
+	srv := NewServer(st, authMgr, nil, nil, nil, nil, "test")
+	defer srv.batchQueue.Close()
+	handler := srv.Handler()
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Helper to test CAS cycle on any resource endpoint
+	assertCAS := func(name, basePath, createBody string, makeUpdateBody func(updatedAt string) string, missingUpdatedAtBody string) int64 {
+		t.Helper()
+		rec := doReq(http.MethodPost, basePath, createBody)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("%s create failed: %d %s", name, rec.Code, rec.Body.String())
+		}
+		var created struct {
+			ID        int64  `json:"id"`
+			UpdatedAt string `json:"updated_at"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == 0 || created.UpdatedAt == "" {
+			t.Fatalf("%s unmarshal create: %+v err=%v", name, created, err)
+		}
+
+		itemPath := fmt.Sprintf("%s/%d", basePath, created.ID)
+		time.Sleep(2 * time.Millisecond)
+
+		// First update with matching updated_at succeeds
+		rec = doReq(http.MethodPut, itemPath, makeUpdateBody(created.UpdatedAt))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s first PUT failed: %d %s", name, rec.Code, rec.Body.String())
+		}
+		var updated struct {
+			UpdatedAt string `json:"updated_at"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil || updated.UpdatedAt == "" {
+			t.Fatalf("%s unmarshal update: %+v err=%v", name, updated, err)
+		}
+
+		// Second update with stale updated_at fails with 409 Conflict
+		rec = doReq(http.MethodPut, itemPath, makeUpdateBody(created.UpdatedAt))
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s stale PUT expected 409, got %d %s", name, rec.Code, rec.Body.String())
+		}
+
+		// Update with missing updated_at fails with 409 Conflict
+		rec = doReq(http.MethodPut, itemPath, missingUpdatedAtBody)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s missing updated_at PUT expected 409, got %d %s", name, rec.Code, rec.Body.String())
+		}
+
+		// Update with latest updated_at succeeds
+		time.Sleep(2 * time.Millisecond)
+		rec = doReq(http.MethodPut, itemPath, makeUpdateBody(updated.UpdatedAt))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s fresh PUT failed: %d %s", name, rec.Code, rec.Body.String())
+		}
+		return created.ID
+	}
+
+	profID := assertCAS(
+		"profile",
+		"/api/v1/profiles",
+		`{"name":"cas-p"}`,
+		func(u string) string { return fmt.Sprintf(`{"name":"cas-p","description":"edited","updated_at":%q}`, u) },
+		`{"name":"cas-p","description":"no-ts"}`,
+	)
+
+	assertCAS(
+		"cookie_source",
+		"/api/v1/cookies",
+		`{"name":"cas-c","type":"cookie_store"}`,
+		func(u string) string { return fmt.Sprintf(`{"name":"cas-c","type":"cookie_store","description":"edited","updated_at":%q}`, u) },
+		`{"name":"cas-c","type":"cookie_store"}`,
+	)
+
+	assertCAS(
+		"env",
+		"/api/v1/envs",
+		`{"name":"cas-e","vars":{"A":"1"}}`,
+		func(u string) string { return fmt.Sprintf(`{"name":"cas-e","vars":{"A":"2"},"updated_at":%q}`, u) },
+		`{"name":"cas-e","vars":{"A":"3"}}`,
+	)
+
+	assertCAS(
+		"assertion",
+		"/api/v1/assertions",
+		`{"name":"cas-a","status_codes":"200"}`,
+		func(u string) string { return fmt.Sprintf(`{"name":"cas-a","status_codes":"200-299","updated_at":%q}`, u) },
+		`{"name":"cas-a","status_codes":"200"}`,
+	)
+
+	assertCAS(
+		"template",
+		"/api/v1/templates",
+		`{"name":"cas-tpl","type":"js","script":"return 0;"}`,
+		func(u string) string { return fmt.Sprintf(`{"name":"cas-tpl","type":"js","script":"return 0;","note":"edited","updated_at":%q}`, u) },
+		`{"name":"cas-tpl","type":"js","script":"return 0;"}`,
+	)
+
+	assertCAS(
+		"task",
+		"/api/v1/tasks",
+		fmt.Sprintf(`{"name":"cas-t","profile_id":%d,"url":"https://example.com"}`, profID),
+		func(u string) string { return fmt.Sprintf(`{"enabled":false,"updated_at":%q}`, u) },
+		`{"enabled":true}`,
+	)
+}
