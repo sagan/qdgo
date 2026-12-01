@@ -1177,7 +1177,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 <TableCell align="right" sx={{ width: 100 }}>
                   Actions
                 </TableCell>
-                <TableCell sx={{ width: 150 }}>
+                <TableCell sx={{ width: 140 }}>
                   <TableSortLabel
                     active={sortBy === "note"}
                     direction={sortBy === "note" ? sortDir : "asc"}
@@ -1669,7 +1669,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 fullWidth
                 autoFocus
                 InputProps={{ sx: { fontFamily: "monospace", fontSize: "0.875rem" } }}
-                helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, discarded after run), console, setTimeout, Promises, and env globals. Return 0 (or resolve) for success, non-zero (or reject) for failure."
+                helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, discarded after run), console, setTimeout, Promises, and env globals (prefer globalThis.env?.VAR over bare env.VAR for compatibility). Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure."
               />
             )}
 
@@ -1682,8 +1682,8 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               autoFocus={form.task_type === "url"}
               helperText={
                 form.task_type === "js"
-                  ? "Optional. Supports ${VAR} substitution and is exposed as env.URL."
-                  : "Supports ${VAR} substitution and is also exposed as env.URL."
+                  ? "Optional. Supports ${VAR} substitution and is exposed as globalThis.env?.URL."
+                  : "Supports ${VAR} substitution and is also exposed as globalThis.env?.URL."
               }
             />
 

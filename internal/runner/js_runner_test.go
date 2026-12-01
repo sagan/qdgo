@@ -426,3 +426,76 @@ func TestJSTaskCookieJarLifecycle(t *testing.T) {
 		t.Fatalf("expected task2 success with fresh jar, got %+v", log2)
 	}
 }
+
+func TestJSTaskAsyncIIFE(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	p := profiles[0]
+	r := NewRunner(st, nil)
+
+	cases := []struct {
+		name        string
+		script      string
+		wantStatus  string
+		wantMsgPart string
+	}{
+		{
+			name:       "top-level await and return 0",
+			script:     "const v = await Promise.resolve(0);\nreturn v;",
+			wantStatus: "success",
+		},
+		{
+			name:       "top-level await and early non-zero return",
+			script:     "const ok = await Promise.resolve(false);\nif (!ok) return 2;\nreturn 0;",
+			wantStatus: "failed",
+		},
+		{
+			name:       "trailing single-line comment with utf8",
+			script:     "// 第一行注释\nconst msg = '你好';\n0 // 末尾注释",
+			wantStatus: "success",
+		},
+		{
+			name:       "this is bound to globalThis",
+			script:     "return this === globalThis ? 0 : 1;",
+			wantStatus: "success",
+		},
+		{
+			name:        "line number preserved on syntax error",
+			script:      "const a = 1;\nconst b = ;",
+			wantStatus:  "failed",
+			wantMsgPart: "2:",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			task := store.Task{
+				Name:      tc.name,
+				TaskType:  "js",
+				ProfileID: p.ID,
+				Script:    tc.script,
+			}
+			if err := st.CreateTask(&task); err != nil {
+				t.Fatalf("CreateTask: %v", err)
+			}
+			logEntry, err := r.RunTask(context.Background(), task.ID, "test")
+			if err != nil {
+				t.Fatalf("RunTask: %v", err)
+			}
+			if logEntry.Status != tc.wantStatus {
+				t.Fatalf("got status %q (msg=%q), want %q", logEntry.Status, logEntry.Message, tc.wantStatus)
+			}
+			if tc.wantMsgPart != "" && !strings.Contains(logEntry.Message, tc.wantMsgPart) {
+				t.Fatalf("expected message %q to contain %q", logEntry.Message, tc.wantMsgPart)
+			}
+		})
+	}
+}

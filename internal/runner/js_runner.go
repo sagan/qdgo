@@ -17,6 +17,8 @@ import (
 	"github.com/bogdanfinn/fhttp/cookiejar"
 	tls_client "github.com/bogdanfinn/tls-client"
 	"github.com/dop251/goja"
+	"github.com/dop251/goja/ast"
+	"github.com/dop251/goja/parser"
 
 	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/store"
@@ -734,8 +736,8 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 		return res
 	}
 
-	// Execute the script
-	val, err := vm.RunString(task.Script)
+	// Execute the script (wrapped in an async IIFE to allow top-level await & return)
+	val, err := vm.RunString(wrapAsyncJSScript(task.Script))
 	if err != nil {
 		return finish(jsRunResult{
 			Success:     false,
@@ -822,6 +824,88 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 		Snippet:     snippet,
 		DebugLog:    debugBuf.String(),
 	})
+}
+
+// wrapAsyncJSScript wraps a user JS task script in an async IIFE bound to globalThis
+// so top-level await and top-level return work naturally without shifting line numbers.
+// If the last statement is an ExpressionStatement, it is rewritten to return (...)
+// to preserve completion-value semantics for existing scripts.
+func wrapAsyncJSScript(script string) string {
+	if strings.TrimSpace(script) == "" {
+		return script
+	}
+	// Keep the opening prefix on line 1 (no trailing newline) to preserve 1:1 line numbers.
+	// Put a newline before the closing suffix so trailing `//` comments do not comment it out.
+	const prefix = "(async function() {"
+	wrapped := prefix + script + "\n}).call(globalThis)"
+	prog, err := parser.ParseFile(nil, "", wrapped, 0)
+	if err != nil || len(prog.Body) != 1 {
+		return script
+	}
+	topStmt, ok := prog.Body[0].(*ast.ExpressionStatement)
+	if !ok {
+		return script
+	}
+	callExpr, ok := topStmt.Expression.(*ast.CallExpression)
+	if !ok {
+		return script
+	}
+	dotExpr, ok := callExpr.Callee.(*ast.DotExpression)
+	if !ok {
+		return script
+	}
+	fnLit, ok := dotExpr.Left.(*ast.FunctionLiteral)
+	if !ok || fnLit.Body == nil || len(fnLit.Body.List) == 0 {
+		return wrapped
+	}
+	lastIdx := len(fnLit.Body.List) - 1
+	lastStmt := fnLit.Body.List[lastIdx]
+	exprStmt, ok := lastStmt.(*ast.ExpressionStatement)
+	if !ok || exprStmt.Expression == nil {
+		return wrapped
+	}
+	startBound := len(prefix)
+	if lastIdx > 0 {
+		startBound = int(fnLit.Body.List[lastIdx-1].Idx1()) - 1
+	}
+	exprStart := int(exprStmt.Idx0()) - 1
+	if startBound < 0 || exprStart < startBound || exprStart > len(wrapped) {
+		return wrapped
+	}
+	pos := skipTriviaAndSemicolons(wrapped, startBound, exprStart)
+	return wrapped[:pos] + "return " + wrapped[pos:]
+}
+
+func skipTriviaAndSemicolons(s string, start, limit int) int {
+	i := start
+	for i < limit {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n', ';':
+			i++
+		case '/':
+			if i+1 < limit && s[i+1] == '/' {
+				i += 2
+				for i < limit && s[i] != '\n' {
+					i++
+				}
+			} else if i+1 < limit && s[i+1] == '*' {
+				i += 2
+				for i+1 < limit && !(s[i] == '*' && s[i+1] == '/') {
+					i++
+				}
+				if i+1 < limit {
+					i += 2
+				} else {
+					return limit
+				}
+			} else {
+				return i
+			}
+		default:
+			return i
+		}
+	}
+	return i
 }
 
 func evalJSReturnValue(val goja.Value) (bool, string) {

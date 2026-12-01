@@ -246,14 +246,14 @@ export default function Templates() {
             </FormControl>
             <TextFieldWithCopy
               label="JavaScript Code *"
-              placeholder={`(async () => {\n  const res = await fetch(env.URL, { method: "POST" });\n  console.log("status:", res.status);\n  return res.ok ? 0 : 1;\n})()`}
+              placeholder={`(async () => {\n  const res = await fetch(globalThis.env?.URL, { method: "POST" });\n  console.log("status:", res.status);\n  return res.ok ? 0 : 1;\n})()`}
               value={form.script}
               onChange={(e) => setForm({ ...form, script: e.target.value })}
               multiline
               minRows={10}
               fullWidth
               InputProps={{ sx: { fontFamily: "monospace", fontSize: "0.875rem" } }}
-              helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Tasks using this template can pass task-specific URL via env.URL and variables via Task Env."
+              helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Prefer globalThis.env?.URL and globalThis.env?.VAR over bare env.* for compatibility. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended."
             />
             <TextFieldWithCopy
               label="Note (Optional)"
