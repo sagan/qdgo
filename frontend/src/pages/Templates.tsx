@@ -274,7 +274,7 @@ export default function Templates() {
               minRows={10}
               fullWidth
               slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-              helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Prefer globalThis.env?.URL and globalThis.env?.VAR over bare env.* for compatibility. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended."
+              helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, and Promises. Prefer globalThis.env?.URL and globalThis.env?.VAR over bare env.* for compatibility. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended."
             />
             <TextFieldWithCopy
               label="Note (Optional)"

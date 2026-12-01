@@ -303,6 +303,13 @@ var reservedJSGlobals = map[string]bool{
 	"Error":           true,
 	"Map":             true,
 	"Set":             true,
+	"crypto":          true,
+	"Crypto":          true,
+	"SubtleCrypto":    true,
+	"CryptoKey":       true,
+	"DOMException":    true,
+	"TextEncoder":     true,
+	"TextDecoder":     true,
 }
 
 func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.Profile, envVars map[string]string, debugEnabled bool) jsRunResult {
@@ -1101,6 +1108,8 @@ func buildJSResponse(
 }
 
 func installWebGlobals(vm *goja.Runtime) {
+	installCryptoGlobals(vm)
+	installEncodingGlobals(vm)
 	// URLSearchParams & Headers in lightweight JS
 	_, _ = vm.RunString(`
 		class Headers {
