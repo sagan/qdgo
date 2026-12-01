@@ -115,6 +115,23 @@ func (s *Scheduler) Stop() {
 	}
 }
 
+// CancelTask cancels any active scheduled/retry loop and all running Runner instances for taskID.
+func (s *Scheduler) CancelTask(taskID int64) {
+	if taskID <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if cancelRun, ok := s.activeRuns[taskID]; ok {
+		cancelRun()
+		delete(s.activeRuns, taskID)
+	}
+	s.mu.Unlock()
+
+	if s.runner != nil {
+		s.runner.CancelTask(taskID)
+	}
+}
+
 func (s *Scheduler) Reload() error {
 	tasks, err := s.store.ListTasks()
 	if err != nil {

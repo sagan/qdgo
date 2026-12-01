@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Box,
@@ -9,11 +9,8 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControl,
   IconButton,
-  InputLabel,
-  MenuItem,
-  Select,
+  Snackbar,
   Stack,
   Table,
   TableBody,
@@ -21,43 +18,74 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TableSortLabel,
   Tooltip,
   Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
-import { api, formatSaveError, Template } from "../api/client";
-import { useDirtyFormDialog } from "../utils/dirtyDialog";
-import TextFieldWithCopy from "../components/TextFieldWithCopy";
+import FileUploadIcon from "@mui/icons-material/FileUpload";
+import { api, Assertion, Profile, QDImportResult, Task, Template } from "../api/client";
+import ImportQDModal from "../components/ImportQDModal";
+import TaskFormDialog, { emptyTaskForm, TaskForm } from "../components/TaskFormDialog";
+import TemplateFormDialog, { emptyTemplateForm, TemplateForm, templateToForm } from "../components/TemplateFormDialog";
 
-interface TemplateForm {
-  id?: number;
-  name: string;
-  type: "js";
-  script: string;
-  note: string;
-  updated_at?: string;
+type SortKey = "id" | "name" | "type" | "note" | "task_count";
+type SortDir = "asc" | "desc";
+
+const VALID_SORT_KEYS: SortKey[] = ["id", "name", "type", "note", "task_count"];
+
+function parseQueryState(search: string) {
+  const normalized = search.startsWith("?") ? search : `?${search}`;
+  const params = new URLSearchParams(normalized);
+  const rawSort = params.get("sort") as SortKey | null;
+  const sortBy: SortKey = rawSort && VALID_SORT_KEYS.includes(rawSort) ? rawSort : "id";
+  const rawOrder = params.get("order");
+  const sortDir: SortDir = rawOrder === "asc" || rawOrder === "desc" ? rawOrder : sortBy === "id" ? "desc" : "asc";
+  return { sortBy, sortDir };
 }
 
-const emptyTemplate: TemplateForm = {
-  name: "",
-  type: "js",
-  script: "",
-  note: "",
-};
+function buildQueryString(sortBy: SortKey, sortDir: SortDir) {
+  const params = new URLSearchParams();
+  if (sortBy !== "id" || sortDir !== "desc") {
+    params.set("sort", sortBy);
+    params.set("order", sortDir);
+  }
+  return params.toString();
+}
 
-export default function Templates() {
+export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: number) => void }) {
+  const [initialQuery] = useState(() => parseQueryState(window.location.search));
   const [templates, setTemplates] = useState<Template[]>([]);
-  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<TemplateForm>(emptyTemplate);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [assertions, setAssertions] = useState<Assertion[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [sortBy, setSortBy] = useState<SortKey>(initialQuery.sortBy);
+  const [sortDir, setSortDir] = useState<SortDir>(initialQuery.sortDir);
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [templateInitialForm, setTemplateInitialForm] = useState<TemplateForm>(() => emptyTemplateForm());
   const [deleteTarget, setDeleteTarget] = useState<Template | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importNotice, setImportNotice] = useState<QDImportResult | null>(null);
+  const [taskDialogOpen, setTaskDialogOpen] = useState(false);
+  const [taskInitialForm, setTaskInitialForm] = useState<TaskForm>(() => emptyTaskForm());
+  const [toast, setToast] = useState<{ severity: "success" | "error"; text: string } | null>(null);
   const [error, setError] = useState("");
-  const [saveError, setSaveError] = useState("");
 
   const load = async () => {
     try {
-      setTemplates(await api.listTemplates());
+      const [tpls, profs, asserts, taskList] = await Promise.all([
+        api.listTemplates(),
+        api.listProfiles(),
+        api.listAssertions(),
+        api.listTasks(),
+      ]);
+      setTemplates(tpls);
+      setProfiles(profs);
+      setAssertions(asserts);
+      setTasks(taskList);
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -68,26 +96,67 @@ export default function Templates() {
     load();
   }, []);
 
-  const handleSave = async () => {
-    setSaveError("");
-    try {
-      const payload: Partial<Template> = {
-        name: form.name.trim(),
-        type: form.type,
-        script: form.script,
-        note: form.note,
-        ...(form.id ? { updated_at: form.updated_at } : {}),
-      };
-      if (form.id) {
-        await api.updateTemplate(form.id, payload);
-      } else {
-        await api.createTemplate(payload);
-      }
-      setOpen(false);
-      await load();
-    } catch (e: unknown) {
-      setSaveError(formatSaveError(e));
+  useEffect(() => {
+    const qs = buildQueryString(sortBy, sortDir);
+    const target = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (window.location.pathname + window.location.search !== target) {
+      window.history.replaceState({}, "", target);
     }
+  }, [sortBy, sortDir]);
+
+  const handleSort = (key: SortKey) => {
+    if (sortBy === key) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(key);
+      setSortDir(key === "id" ? "desc" : "asc");
+    }
+  };
+
+  const sortedTemplates = useMemo(() => {
+    const dir = sortDir === "asc" ? 1 : -1;
+    const items = [...templates];
+    items.sort((a, b) => {
+      let cmp = 0;
+      switch (sortBy) {
+        case "id":
+          cmp = a.id - b.id;
+          break;
+        case "name":
+          cmp = (a.name || "").localeCompare(b.name || "");
+          break;
+        case "type":
+          cmp = (a.type || "js").localeCompare(b.type || "js");
+          break;
+        case "note":
+          cmp = (a.note || "").localeCompare(b.note || "");
+          break;
+        case "task_count":
+          cmp = (a.task_count ?? 0) - (b.task_count ?? 0);
+          break;
+      }
+      if (cmp !== 0) {
+        return cmp * dir;
+      }
+      return (a.id - b.id) * dir;
+    });
+    return items;
+  }, [templates, sortBy, sortDir]);
+
+  const allTags = useMemo(
+    () => Array.from(new Set(tasks.flatMap((t) => t.tags || []))).sort((a, b) => a.localeCompare(b)),
+    [tasks],
+  );
+
+  const openCreateTask = (tpl: Template) => {
+    setTaskInitialForm(
+      emptyTaskForm(profiles[0]?.id ?? "", {
+        task_type: "js",
+        template_id: tpl.id,
+        name: tpl.name,
+      }),
+    );
+    setTaskDialogOpen(true);
   };
 
   const handleDelete = async () => {
@@ -113,31 +182,43 @@ export default function Templates() {
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5
-        }}>
+          gap: 1.5,
+        }}
+      >
         <Box>
-          <Typography variant="h5" sx={{
-            fontWeight: 700
-          }}>
+          <Typography
+            variant="h5"
+            sx={{
+              fontWeight: 700,
+            }}
+          >
             Templates
           </Typography>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+            }}
+          >
             Reusable task property units. Currently supports JavaScript task scripts shared across tasks.
           </Typography>
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<AddIcon />}
-          onClick={() => {
-            setSaveError("");
-            openWith({ ...emptyTemplate });
-          }}
-          sx={{ flexShrink: 0 }}
-        >
-          Add Template
-        </Button>
+        <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+          <Button variant="outlined" startIcon={<FileUploadIcon />} onClick={() => setImportOpen(true)}>
+            Import QD Template
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={() => {
+              setImportNotice(null);
+              setTemplateInitialForm(emptyTemplateForm());
+              setTemplateDialogOpen(true);
+            }}
+          >
+            Add Template
+          </Button>
+        </Stack>
       </Box>
 
       {error && (
@@ -151,15 +232,56 @@ export default function Templates() {
           <Table size="small" sx={{ minWidth: 640 }}>
             <TableHead>
               <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
-                <TableCell>Name</TableCell>
-                <TableCell>Type</TableCell>
-                <TableCell>Note</TableCell>
-                <TableCell align="center">Tasks</TableCell>
+                <TableCell sx={{ width: 80 }}>
+                  <TableSortLabel
+                    active={sortBy === "id"}
+                    direction={sortBy === "id" ? sortDir : "asc"}
+                    onClick={() => handleSort("id")}
+                  >
+                    ID
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell>
+                  <TableSortLabel
+                    active={sortBy === "name"}
+                    direction={sortBy === "name" ? sortDir : "asc"}
+                    onClick={() => handleSort("name")}
+                  >
+                    Name
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell>
+                  <TableSortLabel
+                    active={sortBy === "type"}
+                    direction={sortBy === "type" ? sortDir : "asc"}
+                    onClick={() => handleSort("type")}
+                  >
+                    Type
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell>
+                  <TableSortLabel
+                    active={sortBy === "note"}
+                    direction={sortBy === "note" ? sortDir : "asc"}
+                    onClick={() => handleSort("note")}
+                  >
+                    Note
+                  </TableSortLabel>
+                </TableCell>
+                <TableCell align="center">
+                  <TableSortLabel
+                    active={sortBy === "task_count"}
+                    direction={sortBy === "task_count" ? sortDir : "asc"}
+                    onClick={() => handleSort("task_count")}
+                  >
+                    Tasks
+                  </TableSortLabel>
+                </TableCell>
                 <TableCell align="right">Actions</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
-              {templates.map((tpl) => {
+              {sortedTemplates.map((tpl) => {
                 const taskCount = tpl.task_count ?? 0;
                 const deleteDisabled = taskCount > 0;
                 const deleteTooltip = deleteDisabled
@@ -168,9 +290,24 @@ export default function Templates() {
                 return (
                   <TableRow key={tpl.id} hover>
                     <TableCell>
-                      <Typography variant="body2" sx={{
-                        fontWeight: 600
-                      }}>
+                      <Typography
+                        variant="body2"
+                        sx={{
+                          fontWeight: 600,
+                          fontFamily: "monospace",
+                          color: "text.secondary",
+                        }}
+                      >
+                        #{tpl.id}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <Typography
+                        variant="body2"
+                        sx={{
+                          fontWeight: 600,
+                        }}
+                      >
                         {tpl.name}
                       </Typography>
                     </TableCell>
@@ -183,28 +320,41 @@ export default function Templates() {
                         noWrap
                         sx={{
                           color: "text.secondary",
-                          maxWidth: 320
-                        }}>
+                          maxWidth: 320,
+                        }}
+                      >
                         {tpl.note || "-"}
                       </Typography>
                     </TableCell>
                     <TableCell align="center">
-                      <Chip size="small" label={taskCount} />
+                      {taskCount > 0 ? (
+                        <Tooltip title="View tasks using this template">
+                          <Chip
+                            size="small"
+                            label={taskCount}
+                            clickable
+                            color="primary"
+                            variant="outlined"
+                            onClick={() => onViewTasks?.(tpl.id)}
+                          />
+                        </Tooltip>
+                      ) : (
+                        <Chip size="small" label={0} />
+                      )}
                     </TableCell>
-                    <TableCell align="right">
+                    <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
+                      <Tooltip title="Create Task From this template">
+                        <IconButton size="small" onClick={() => openCreateTask(tpl)}>
+                          <AddIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
                       <Tooltip title="Edit">
                         <IconButton
                           size="small"
                           onClick={() => {
-                            setSaveError("");
-                            openWith({
-                              id: tpl.id,
-                              name: tpl.name,
-                              type: "js",
-                              script: tpl.script,
-                              note: tpl.note || "",
-                              updated_at: tpl.updated_at,
-                            });
+                            setImportNotice(null);
+                            setTemplateInitialForm(templateToForm(tpl));
+                            setTemplateDialogOpen(true);
                           }}
                         >
                           <EditIcon fontSize="small" />
@@ -226,12 +376,14 @@ export default function Templates() {
                   </TableRow>
                 );
               })}
-              {templates.length === 0 && (
+              {sortedTemplates.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
-                    <Typography sx={{
-                      color: "text.secondary"
-                    }}>
+                  <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
+                    <Typography
+                      sx={{
+                        color: "text.secondary",
+                      }}
+                    >
                       No templates yet. Create a JavaScript template to reuse across tasks.
                     </Typography>
                   </TableCell>
@@ -242,65 +394,16 @@ export default function Templates() {
         </TableContainer>
       </Card>
 
-      <Dialog {...dialogProps} maxWidth="md" fullWidth>
-        <DialogTitle>{form.id ? "Edit Template" : "Add Template"}</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
-            <TextFieldWithCopy
-              label="Name *"
-              placeholder="e.g. Daily JSON Check-in"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              fullWidth
-              autoFocus
-            />
-            <FormControl fullWidth>
-              <InputLabel>Type</InputLabel>
-              <Select
-                label="Type"
-                value={form.type}
-                disabled
-                onChange={(e) => setForm({ ...form, type: e.target.value as "js" })}
-              >
-                <MenuItem value="js">JavaScript (js)</MenuItem>
-              </Select>
-            </FormControl>
-            <TextFieldWithCopy
-              label="JavaScript Code *"
-              placeholder={`(async () => {\n  const res = await fetch(globalThis.env?.URL, { method: "POST" });\n  console.log("status:", res.status);\n  return res.ok ? 0 : 1;\n})()`}
-              value={form.script}
-              onChange={(e) => setForm({ ...form, script: e.target.value })}
-              multiline
-              minRows={10}
-              fullWidth
-              slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-              helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, and Promises. Prefer globalThis.env?.URL and globalThis.env?.VAR over bare env.* for compatibility. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended."
-            />
-            <TextFieldWithCopy
-              label="Note (Optional)"
-              placeholder="Optional description or usage notes"
-              value={form.note}
-              onChange={(e) => setForm({ ...form, note: e.target.value })}
-              multiline
-              maxRows={4}
-              fullWidth
-            />
-          </Stack>
-        </DialogContent>
-        {saveError && (
-          <Box sx={{ px: 3, pb: 1 }}>
-            <Alert severity="error" onClose={() => setSaveError("")}>
-              {saveError}
-            </Alert>
-          </Box>
-        )}
-        <DialogActions>
-          <Button onClick={() => setOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={handleSave} disabled={!form.name.trim() || !form.script.trim()}>
-            Save
-          </Button>
-        </DialogActions>
-      </Dialog>
+      <TemplateFormDialog
+        open={templateDialogOpen}
+        initialForm={templateInitialForm}
+        importNotice={importNotice}
+        onClose={() => setTemplateDialogOpen(false)}
+        onSaved={async (message) => {
+          await load();
+          setToast({ severity: "success", text: message });
+        }}
+      />
 
       <Dialog open={Boolean(deleteTarget)} onClose={() => !deleting && setDeleteTarget(null)} maxWidth="xs" fullWidth>
         <DialogTitle>Delete Template</DialogTitle>
@@ -324,6 +427,47 @@ export default function Templates() {
           </Button>
         </DialogActions>
       </Dialog>
+      <ImportQDModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={(res) => {
+          setImportNotice(res);
+          setTemplateInitialForm(
+            emptyTemplateForm({
+              name: res.name,
+              type: "js",
+              script: res.script,
+              note: res.note,
+            }),
+          );
+          setTemplateDialogOpen(true);
+        }}
+      />
+      <TaskFormDialog
+        open={taskDialogOpen}
+        initialForm={taskInitialForm}
+        profiles={profiles}
+        assertions={assertions}
+        templates={templates}
+        allTags={allTags}
+        onClose={() => setTaskDialogOpen(false)}
+        onSaved={async (message) => {
+          await load();
+          setToast({ severity: "success", text: message });
+        }}
+      />
+      <Snackbar
+        open={toast !== null}
+        autoHideDuration={5000}
+        onClose={() => setToast(null)}
+        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+      >
+        {toast ? (
+          <Alert severity={toast.severity} variant="filled" onClose={() => setToast(null)}>
+            {toast.text}
+          </Alert>
+        ) : undefined}
+      </Snackbar>
     </Stack>
   );
 }

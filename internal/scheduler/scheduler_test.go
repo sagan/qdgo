@@ -134,3 +134,68 @@ func TestRunWithRetryStopsAtNextCronBoundary(t *testing.T) {
 		t.Fatalf("expected 1 attempt when next retry exceeds next cron, got %d", hits.Load())
 	}
 }
+
+func TestCancelTaskStopsRetryAndRunner(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer targetSrv.Close()
+	defer close(release)
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	task := store.Task{
+		Name:           "sched-cancel",
+		URL:            targetSrv.URL,
+		ProfileID:      profiles[0].ID,
+		CronExpr:       "~ 8 * * *",
+		TimeoutSeconds: 30,
+		Enabled:        true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := runner.NewRunner(st, nil)
+	sched := New(st, r, log.New(io.Discard, "", 0))
+	if err := sched.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sched.Stop()
+
+	done := make(chan struct{})
+	go func() {
+		sched.triggerScheduled(task.ID, task.Name, "0 8 * * *")
+		close(done)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for scheduled task to start")
+	}
+
+	sched.CancelTask(task.ID)
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("scheduled task did not stop after CancelTask")
+	}
+}

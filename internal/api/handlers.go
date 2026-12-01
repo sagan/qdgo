@@ -19,6 +19,7 @@ import (
 	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/mcpserver"
 	"github.com/sagan/qdgo/internal/notify"
+	"github.com/sagan/qdgo/internal/qdimport"
 	"github.com/sagan/qdgo/internal/runner"
 	"github.com/sagan/qdgo/internal/scheduler"
 	"github.com/sagan/qdgo/internal/store"
@@ -120,6 +121,8 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/v1/templates", s.handleCreateTemplate)
 	apiMux.HandleFunc("PUT /api/v1/templates/{id}", s.handleUpdateTemplate)
 	apiMux.HandleFunc("DELETE /api/v1/templates/{id}", s.handleDeleteTemplate)
+	apiMux.HandleFunc("POST /api/v1/templates/import-qd", s.handleImportQDTemplate)
+	apiMux.HandleFunc("GET /api/v1/templates/qd-repo", s.handleListQDRepo)
 
 	apiMux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	apiMux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
@@ -1128,6 +1131,170 @@ func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
+type importQDRequest struct {
+	SourceType string `json:"source_type"` // "content" | "url" | "repo_item"
+	Content    string `json:"content"`
+	URL        string `json:"url"`
+	RepoURL    string `json:"repo_url"`
+	ItemKey    string `json:"item_key"`
+	Name       string `json:"name"`
+	Author     string `json:"author"`
+	Comments   string `json:"comments"`
+	CommentURL string `json:"commenturl"`
+}
+
+func (s *Server) handleImportQDTemplate(w http.ResponseWriter, r *http.Request) {
+	var req importQDRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+
+	opts := qdimport.ConvertOptions{
+		Name:       strings.TrimSpace(req.Name),
+		Author:     strings.TrimSpace(req.Author),
+		Comments:   strings.TrimSpace(req.Comments),
+		URL:        strings.TrimSpace(req.URL),
+		CommentURL: strings.TrimSpace(req.CommentURL),
+	}
+
+	var rawBytes []byte
+	sourceType := strings.ToLower(strings.TrimSpace(req.SourceType))
+	if sourceType == "" {
+		if strings.TrimSpace(req.Content) != "" {
+			sourceType = "content"
+		} else if strings.TrimSpace(req.URL) != "" {
+			sourceType = "url"
+		}
+	}
+
+	switch sourceType {
+	case "repo_item":
+		if strings.TrimSpace(req.ItemKey) == "" {
+			writeError(w, http.StatusBadRequest, "item_key is required for repo_item import")
+			return
+		}
+		repoURL := strings.TrimSpace(req.RepoURL)
+		if repoURL == "" {
+			repoURL = qdimport.DefaultRepoURL
+		}
+		hist, rawBase, err := qdimport.FetchRepoHistory(r.Context(), repoURL)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "failed to fetch repository: "+err.Error())
+			return
+		}
+		item, ok := hist.Har[req.ItemKey]
+		if !ok {
+			writeError(w, http.StatusNotFound, "template not found in repository: "+req.ItemKey)
+			return
+		}
+		if opts.Name == "" {
+			if item.Name != "" {
+				opts.Name = item.Name
+			} else {
+				opts.Name = req.ItemKey
+			}
+		}
+		if opts.Author == "" {
+			opts.Author = item.Author
+		}
+		if opts.Comments == "" {
+			opts.Comments = item.Comments
+		}
+		if opts.URL == "" {
+			opts.URL = item.URL
+		}
+		if opts.CommentURL == "" {
+			opts.CommentURL = item.CommentURL
+		}
+
+		if strings.TrimSpace(item.Content) != "" {
+			rawBytes = []byte(item.Content)
+		} else {
+			targetURL := strings.TrimSpace(item.URL)
+			if targetURL == "" && item.Filename != "" && rawBase != "" {
+				targetURL = rawBase + url.PathEscape(item.Filename)
+			}
+			if targetURL == "" {
+				writeError(w, http.StatusBadRequest, "repository item has neither content nor downloadable URL")
+				return
+			}
+			fetched, _, err := qdimport.FetchHARFromURL(r.Context(), targetURL)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "failed to fetch HAR from repository: "+err.Error())
+				return
+			}
+			rawBytes = fetched
+		}
+
+	case "url":
+		fetched, resolvedURL, err := qdimport.FetchHARFromURL(r.Context(), req.URL)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "failed to fetch HAR from URL: "+err.Error())
+			return
+		}
+		rawBytes = fetched
+		opts.URL = resolvedURL
+		if opts.Name == "" {
+			opts.Name = deriveNameFromURL(resolvedURL)
+		}
+
+	case "content":
+		rawBytes = []byte(req.Content)
+
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported source_type: "+req.SourceType)
+		return
+	}
+
+	entries, err := qdimport.ParseHAR(rawBytes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	result, err := qdimport.ConvertHAR(entries, opts)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleListQDRepo(w http.ResponseWriter, r *http.Request) {
+	repoURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	if repoURL == "" {
+		repoURL = qdimport.DefaultRepoURL
+	}
+	hist, rawBase, err := qdimport.FetchRepoHistory(r.Context(), repoURL)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to fetch repository: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":  hist.Version,
+		"repo_url": repoURL,
+		"raw_base": rawBase,
+		"items":    qdimport.SummarizeRepoHistory(hist),
+	})
+}
+
+func deriveNameFromURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if idx := strings.LastIndex(p, "/"); idx >= 0 {
+		p = p[idx+1:]
+	}
+	if unesc, err := url.PathUnescape(p); err == nil {
+		p = unesc
+	}
+	p = strings.TrimSuffix(p, ".har")
+	p = strings.TrimSuffix(p, ".json")
+	return strings.TrimSpace(p)
+}
+
 // --- Tasks ---
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
@@ -1208,6 +1375,9 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	if s.scheduler != nil {
 		_ = s.scheduler.Reload()
 	}
+	if !existing.Enabled {
+		s.cancelTaskRuns(id)
+	}
 	writeJSON(w, http.StatusOK, existing)
 }
 
@@ -1228,7 +1398,19 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	if s.scheduler != nil {
 		_ = s.scheduler.Reload()
 	}
+	s.cancelTaskRuns(id)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) cancelTaskRuns(taskIDs ...int64) {
+	for _, id := range taskIDs {
+		if s.scheduler != nil {
+			s.scheduler.CancelTask(id)
+		}
+		if s.runner != nil {
+			s.runner.CancelTask(id)
+		}
+	}
 }
 
 func (s *Server) handleGetTaskCachedCookie(w http.ResponseWriter, r *http.Request) {
@@ -1363,8 +1545,11 @@ func (s *Server) handleBatchTasks(w http.ResponseWriter, r *http.Request) {
 		}
 	case "disable":
 		updated, err = s.store.BatchSetTasksEnabled(req.TaskIDs, false)
-		if err == nil && s.scheduler != nil {
-			_ = s.scheduler.Reload()
+		if err == nil {
+			if s.scheduler != nil {
+				_ = s.scheduler.Reload()
+			}
+			s.cancelTaskRuns(req.TaskIDs...)
 		}
 	case "add_tag":
 		updated, err = s.store.BatchUpdateTaskTag(req.TaskIDs, req.Tag, true)

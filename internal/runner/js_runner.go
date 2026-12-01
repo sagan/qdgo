@@ -629,7 +629,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 				if hasBody && method != http.MethodGet && method != http.MethodHead {
 					bodyReader = strings.NewReader(bodyStr)
 				}
-				req, err := http.NewRequest(method, targetURL, bodyReader)
+				req, err := http.NewRequestWithContext(runCtx, method, targetURL, bodyReader)
 				if err != nil {
 					reqErr = fmt.Errorf("build request error: %w", err)
 					return

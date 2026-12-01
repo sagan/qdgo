@@ -37,7 +37,24 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
    - In "js" tasks, variables are exposed via the global env object; prefer globalThis.env?.MY_KEY / globalThis.env?.URL over bare env.URL for better compatibility across runtimes.
 3. **Profiles** (required for tasks): Define the HTTP client identity—TLS/HTTP2 fingerprint (see list_tls_profiles), User-Agent, Accept-Language, optional proxy_url, cookie_source_id, and env_id.
 4. **Assertions** (optional, reusable): Validate HTTP responses via status_codes (e.g. "200-299" or "200,302"), body_regex, body_not_regex, and header_regex.
-5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note).
+5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note). Declare template required variables in header JSDoc block "@param" directive. E.g.
+
+>>>
+/**
+ * Sample Site Checkin Task
+ *
+ * @param {string} pass - The password
+ * @param {string} user - The username
+ */
+
+(async () => {
+  const pass = globalThis.env?.pass ?? "";
+  const user = globalThis.env?.user ?? "";
+  //...
+  return 0;
+})();
+<<<
+
 6. **Tasks**:
    - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id.
    - "js" tasks: execute a JavaScript workflow (script, or template_id to reuse a JS template) with fetch() (using the profile's TLS/HTTP2 fingerprint, default request headers, proxy, and cookies), URL, URLSearchParams, Headers, crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; return 0 (or resolve) for success, non-zero (or reject/throw) for failure. Top-level await and return work via an automatic async IIFE wrapper workaround, though writing an explicit async IIFE ((async () => { ... })()) is still recommended for portability. Each JS task run uses an isolated per-execution in-memory CookieJar seeded from the profile's Cookie Source; Set-Cookie headers from fetch() responses automatically update this CookieJar for subsequent fetch() calls in the same run (unless a fetch() explicitly sets a Cookie header), and the CookieJar is discarded when the run finishes.
@@ -661,6 +678,14 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		if deps.Scheduler != nil {
 			_ = deps.Scheduler.Reload()
 		}
+		if !t.Enabled {
+			if deps.Scheduler != nil {
+				deps.Scheduler.CancelTask(id)
+			}
+			if deps.Runner != nil {
+				deps.Runner.CancelTask(id)
+			}
+		}
 		return jsonResult(t)
 	})
 
@@ -674,6 +699,10 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if deps.Scheduler != nil {
 			_ = deps.Scheduler.Reload()
+			deps.Scheduler.CancelTask(id)
+		}
+		if deps.Runner != nil {
+			deps.Runner.CancelTask(id)
 		}
 		return jsonResult(map[string]any{"deleted": true, "id": id})
 	})

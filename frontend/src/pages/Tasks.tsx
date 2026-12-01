@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Accordion,
-  AccordionDetails,
-  AccordionSummary,
   Alert,
   Autocomplete,
   Box,
@@ -16,7 +13,6 @@ import {
   DialogTitle,
   Divider,
   FormControl,
-  FormControlLabel,
   IconButton,
   InputAdornment,
   InputLabel,
@@ -47,7 +43,6 @@ import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import BugReportIcon from "@mui/icons-material/BugReport";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
-import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import SearchIcon from "@mui/icons-material/Search";
 import HistoryIcon from "@mui/icons-material/History";
 import RefreshIcon from "@mui/icons-material/Refresh";
@@ -57,6 +52,7 @@ import StarBorderIcon from "@mui/icons-material/StarBorder";
 import ArrowDropDownIcon from "@mui/icons-material/ArrowDropDown";
 import CookieIcon from "@mui/icons-material/Cookie";
 import MoreHorizIcon from "@mui/icons-material/MoreHoriz";
+import LayersIcon from "@mui/icons-material/Layers";
 import {
   api,
   Assertion,
@@ -69,9 +65,10 @@ import {
   TaskLog,
   Template,
 } from "../api/client";
-import { makeDirtyDialogProps, useDirtyFormDialog } from "../utils/dirtyDialog";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
+import TaskFormDialog, { emptyTaskForm, TaskForm, taskToForm } from "../components/TaskFormDialog";
+import TemplateFormDialog, { emptyTemplateForm, TemplateForm, templateToForm } from "../components/TemplateFormDialog";
 
 function toPlainCookieArray(
   cookiesByDomain: NonNullable<TaskCachedCookie["payload"]>["cookies"] | undefined,
@@ -100,58 +97,6 @@ function toPlainCookieArray(
   }
   return out;
 }
-
-interface TaskForm {
-  id?: number;
-  task_type: "url" | "js";
-  template_id: number | "";
-  url: string;
-  script: string;
-  env: string;
-  name: string;
-  note: string;
-  tags: string[];
-  profile_id: number | "";
-  assertion_id: number | "";
-  method: string;
-  headersText: string;
-  body: string;
-  cron_expr: string;
-  timeout_seconds: number;
-  follow_redirects: boolean;
-  max_retries: number;
-  notify_policy: "inherit" | "always" | "on_failure" | "never";
-  enabled: boolean;
-  debug_mode: boolean;
-  cache_cookie: boolean;
-  real_browser: boolean;
-  updated_at?: string;
-}
-
-const emptyForm = (defaultProfileId: number | "" = ""): TaskForm => ({
-  task_type: "url",
-  template_id: "",
-  url: "",
-  script: "",
-  env: "",
-  name: "",
-  note: "",
-  tags: [],
-  profile_id: defaultProfileId,
-  assertion_id: "",
-  method: "GET",
-  headersText: "{}",
-  body: "",
-  cron_expr: "~ 8 * * *",
-  timeout_seconds: 30,
-  follow_redirects: true,
-  max_retries: -1,
-  notify_policy: "inherit",
-  enabled: true,
-  debug_mode: false,
-  cache_cookie: true,
-  real_browser: false,
-});
 
 type StatusFilter = "all" | "success" | "failed" | "pending";
 type EnableFilter = "all" | "enabled" | "disabled";
@@ -192,11 +137,14 @@ function parseQueryState(search: string) {
         ),
       )
     : [];
+  const rawTemplate = params.get("template");
+  const parsedTemplate = rawTemplate ? Number(rawTemplate) : 0;
+  const templateId = Number.isFinite(parsedTemplate) && parsedTemplate > 0 ? Math.trunc(parsedTemplate) : 0;
   const rawSort = params.get("sort") as SortKey | null;
   const sortBy: SortKey = rawSort && VALID_SORT_KEYS.includes(rawSort) ? rawSort : "id";
   const rawOrder = params.get("order");
   const sortDir: SortDir = rawOrder === "asc" || rawOrder === "desc" ? rawOrder : sortBy === "id" ? "desc" : "asc";
-  return { q, profile, status, enable, tags, sortBy, sortDir };
+  return { q, profile, status, enable, tags, templateId, sortBy, sortDir };
 }
 
 function buildQueryString(state: {
@@ -205,6 +153,7 @@ function buildQueryString(state: {
   status: StatusFilter;
   enable: EnableFilter;
   tags: string[];
+  templateId: number;
   sortBy: SortKey;
   sortDir: SortDir;
 }) {
@@ -223,6 +172,9 @@ function buildQueryString(state: {
   }
   if (state.tags.length > 0) {
     params.set("tags", state.tags.join(","));
+  }
+  if (state.templateId > 0) {
+    params.set("template", String(state.templateId));
   }
   if (state.sortBy !== "id" || state.sortDir !== "desc") {
     params.set("sort", state.sortBy);
@@ -246,6 +198,7 @@ interface TasksCacheData {
   statusFilter: StatusFilter;
   enableFilter: EnableFilter;
   selectedTags: string[];
+  templateId: number;
   sortBy: SortKey;
   sortDir: SortDir;
 }
@@ -261,16 +214,10 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [assertions, setAssertions] = useState<Assertion[]>(() => initialCached?.assertions ?? []);
   const [templates, setTemplates] = useState<Template[]>(() => initialCached?.templates ?? []);
   const hasLoadedRef = useRef(Boolean(initialCached));
-  const {
-    open,
-    setOpen,
-    form,
-    setForm,
-    openWith,
-    close: closeFormDialog,
-    isDirty: isFormFieldsDirty,
-  } = useDirtyFormDialog<TaskForm>(emptyForm());
-  const [tagInput, setTagInput] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [initialForm, setInitialForm] = useState<TaskForm>(() => emptyTaskForm());
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [templateInitialForm, setTemplateInitialForm] = useState<TemplateForm>(() => emptyTemplateForm());
   const [searchQuery, setSearchQuery] = useState(() => initialCached?.searchQuery ?? initialQuery.q);
   const [profileFilter, setProfileFilter] = useState(() => initialCached?.profileFilter ?? initialQuery.profile);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(
@@ -280,10 +227,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     () => initialCached?.enableFilter ?? initialQuery.enable,
   );
   const [selectedTags, setSelectedTags] = useState<string[]>(() => initialCached?.selectedTags ?? initialQuery.tags);
+  const [templateFilter, setTemplateFilter] = useState<number>(
+    () => initialCached?.templateId ?? initialQuery.templateId,
+  );
   const [sortBy, setSortBy] = useState<SortKey>(() => initialCached?.sortBy ?? initialQuery.sortBy);
   const [sortDir, setSortDir] = useState<SortDir>(() => initialCached?.sortDir ?? initialQuery.sortDir);
   const [error, setError] = useState("");
-  const [saveError, setSaveError] = useState("");
   const [toast, setToast] = useState<{
     severity: "success" | "error";
     text: string;
@@ -353,6 +302,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         setStatusFilter(cached.statusFilter);
         setEnableFilter(cached.enableFilter);
         setSelectedTags(cached.selectedTags);
+        setTemplateFilter(cached.templateId ?? 0);
         setSortBy(cached.sortBy);
         setSortDir(cached.sortDir);
         hasLoadedRef.current = true;
@@ -381,10 +331,11 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         status: statusFilter,
         enable: enableFilter,
         tags: selectedTags,
+        templateId: templateFilter,
         sortBy,
         sortDir,
       }),
-    [searchQuery, profileFilter, statusFilter, enableFilter, selectedTags, sortBy, sortDir],
+    [searchQuery, profileFilter, statusFilter, enableFilter, selectedTags, templateFilter, sortBy, sortDir],
   );
 
   useEffect(() => {
@@ -404,6 +355,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         statusFilter,
         enableFilter,
         selectedTags,
+        templateId: templateFilter,
         sortBy,
         sortDir,
       });
@@ -420,6 +372,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     statusFilter,
     enableFilter,
     selectedTags,
+    templateFilter,
     sortBy,
     sortDir,
   ]);
@@ -443,87 +396,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   }, [batchStatus.pending, batchStatus.running]);
 
   const openCreate = () => {
-    setSaveError("");
-    setTagInput("");
-    openWith(emptyForm(profiles[0]?.id ?? ""));
+    setInitialForm(emptyTaskForm(profiles[0]?.id ?? ""));
+    setFormOpen(true);
   };
 
   const openEdit = (t: Task) => {
-    setSaveError("");
-    setTagInput("");
-    openWith({
-      id: t.id,
-      task_type: t.task_type === "js" ? "js" : "url",
-      template_id: t.template_id ?? "",
-      url: t.url,
-      script: t.script || "",
-      env: t.env || "",
-      name: t.name,
-      note: t.note || "",
-      tags: t.tags || [],
-      profile_id: t.profile_id,
-      assertion_id: t.assertion_id ?? "",
-      method: t.method,
-      headersText: JSON.stringify(t.headers || {}, null, 2),
-      body: t.body,
-      cron_expr: t.cron_expr,
-      timeout_seconds: t.timeout_seconds,
-      follow_redirects: t.follow_redirects,
-      max_retries: t.max_retries ?? -1,
-      notify_policy: t.notify_policy,
-      enabled: t.enabled,
-      debug_mode: Boolean(t.debug_mode),
-      cache_cookie: t.cache_cookie ?? true,
-      real_browser: Boolean(t.real_browser),
-      updated_at: t.updated_at,
-    });
-  };
-
-  const handleSave = async () => {
-    setSaveError("");
-    try {
-      let headers: Record<string, string> = {};
-      if (form.headersText.trim()) {
-        headers = JSON.parse(form.headersText);
-      }
-      const pendingTag = tagInput.trim();
-      const tags = pendingTag && !form.tags.includes(pendingTag) ? [...form.tags, pendingTag] : form.tags;
-      const payload: Partial<Task> = {
-        task_type: form.task_type,
-        template_id: form.task_type === "js" && form.template_id !== "" ? Number(form.template_id) : null,
-        url: form.url.trim(),
-        script: form.task_type === "js" && form.template_id !== "" ? "" : form.script,
-        env: form.env,
-        name: form.name.trim(),
-        note: form.note,
-        tags,
-        profile_id: Number(form.profile_id),
-        assertion_id: form.assertion_id === "" ? null : Number(form.assertion_id),
-        method: form.method,
-        headers,
-        body: form.body,
-        cron_expr: form.cron_expr.trim() || "~ 8 * * *",
-        timeout_seconds: Number(form.timeout_seconds) || 30,
-        follow_redirects: form.follow_redirects,
-        max_retries: Number(form.max_retries),
-        notify_policy: form.notify_policy,
-        enabled: form.enabled,
-        debug_mode: form.debug_mode,
-        cache_cookie: form.cache_cookie,
-        real_browser: form.task_type === "url" ? form.real_browser : false,
-        ...(form.id ? { updated_at: form.updated_at } : {}),
-      };
-      if (form.id) {
-        await api.updateTask(form.id, payload);
-      } else {
-        await api.createTask(payload);
-      }
-      setOpen(false);
-      await load();
-      setToast({ severity: "success", text: form.id ? "Task updated." : "Task created." });
-    } catch (e: unknown) {
-      setSaveError(formatSaveError(e));
-    }
+    setInitialForm(taskToForm(t));
+    setFormOpen(true);
   };
 
   const confirmDelete = async () => {
@@ -687,6 +566,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     setStatusFilter(parsed.status);
     setEnableFilter(parsed.enable);
     setSelectedTags(parsed.tags);
+    setTemplateFilter(parsed.templateId);
     setSortBy(parsed.sortBy);
     setSortDir(parsed.sortDir);
   };
@@ -812,6 +692,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         return false;
       }
     }
+    if (templateFilter > 0 && t.template_id !== templateFilter) {
+      return false;
+    }
     return true;
   });
   const hasActiveFilter =
@@ -819,7 +702,14 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     profileFilter !== "all" ||
     statusFilter !== "all" ||
     enableFilter !== "all" ||
-    selectedTags.length > 0;
+    selectedTags.length > 0 ||
+    templateFilter > 0;
+
+  const templateFilterLabel = useMemo(() => {
+    if (templateFilter <= 0) return "";
+    const tpl = templates.find((t) => t.id === templateFilter);
+    return tpl ? tpl.name : `#${templateFilter}`;
+  }, [templateFilter, templates]);
 
   const handleSort = (key: SortKey) => {
     if (sortBy === key) {
@@ -902,14 +792,20 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         }}
       >
         <Box>
-          <Typography variant="h5" sx={{
-            fontWeight: 700
-          }}>
+          <Typography
+            variant="h5"
+            sx={{
+              fontWeight: 700,
+            }}
+          >
             Tasks
           </Typography>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+            }}
+          >
             Add a new url / js task
           </Typography>
         </Box>
@@ -919,8 +815,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           useFlexGap
           sx={{
             flexWrap: "wrap",
-            alignItems: "center"
-          }}>
+            alignItems: "center",
+          }}
+        >
           <Button
             variant="outlined"
             color="secondary"
@@ -956,9 +853,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
       <Card variant="outlined" sx={{ p: 2 }}>
         <Stack spacing={1.5}>
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{
-            alignItems: { sm: "center" }
-          }}>
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            spacing={1.5}
+            sx={{
+              alignItems: { sm: "center" },
+            }}
+          >
             <TextField
               size="small"
               fullWidth
@@ -1001,6 +902,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 setStatusFilter("all");
                 setEnableFilter("all");
                 setSelectedTags([]);
+                setTemplateFilter(0);
               }}
               disabled={!hasActiveFilter}
               sx={{ flexShrink: 0 }}
@@ -1027,14 +929,16 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             useFlexGap
             sx={{
               flexWrap: "wrap",
-              alignItems: "center"
-            }}>
+              alignItems: "center",
+            }}
+          >
             <Typography
               variant="caption"
               sx={{
                 color: "text.secondary",
-                mr: 0.5
-              }}>
+                mr: 0.5,
+              }}
+            >
               Status:
             </Typography>
             {(
@@ -1059,8 +963,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               sx={{
                 color: "text.secondary",
                 ml: 1.5,
-                mr: 0.5
-              }}>
+                mr: 0.5,
+              }}
+            >
               Enable:
             </Typography>
             {(
@@ -1079,6 +984,15 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 onClick={() => setEnableFilter((prev) => (prev === opt.value ? "all" : opt.value))}
               />
             ))}
+            {templateFilter > 0 && (
+              <Chip
+                size="small"
+                label={`template: ${templateFilterLabel}`}
+                color="primary"
+                onDelete={() => setTemplateFilter(0)}
+                sx={{ ml: 1.5 }}
+              />
+            )}
           </Stack>
 
           {allTags.length > 0 && (
@@ -1088,14 +1002,16 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               useFlexGap
               sx={{
                 flexWrap: "wrap",
-                alignItems: "center"
-              }}>
+                alignItems: "center",
+              }}
+            >
               <Typography
                 variant="caption"
                 sx={{
                   color: "text.secondary",
-                  mr: 0.5
-                }}>
+                  mr: 0.5,
+                }}
+              >
                 Tags:
               </Typography>
               {allTags.map((tag) => {
@@ -1122,14 +1038,16 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               useFlexGap
               sx={{
                 flexWrap: "wrap",
-                alignItems: "center"
-              }}>
+                alignItems: "center",
+              }}
+            >
               <Typography
                 variant="caption"
                 sx={{
                   color: "text.secondary",
-                  mr: 0.5
-                }}>
+                  mr: 0.5,
+                }}
+              >
                 Saved:
               </Typography>
               {savedFilters.map((sf) => {
@@ -1249,11 +1167,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               {sortedTasks.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={10} align="center" sx={{ py: 4 }}>
-                    <Typography sx={{
-                      color: "text.secondary"
-                    }}>
+                    <Typography
+                      sx={{
+                        color: "text.secondary",
+                      }}
+                    >
                       {tasks.length === 0
-                        ? 'No check-in tasks yet. Click "Add Task" to get started.'
+                        ? 'No tasks yet. Click "Add Task" to get started.'
                         : "No tasks match the current filter."}
                     </Typography>
                   </TableCell>
@@ -1302,8 +1222,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                                 ? "success.main"
                                 : t.last_status === "failed"
                                   ? "error.main"
-                                  : "text.secondary"
-                          }}>
+                                  : "text.secondary",
+                          }}
+                        >
                           #{t.id}
                         </Typography>
                         <Typography
@@ -1312,8 +1233,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           sx={{
                             color: "text.secondary",
                             display: "block",
-                            lineHeight: "20px"
-                          }}>
+                            lineHeight: "20px",
+                          }}
+                        >
                           {t.task_type === "js" ? "JS" : t.method}
                           {t.real_browser ? " · CDP" : ""}
                           {t.debug_mode ? " · DBG" : ""}
@@ -1334,8 +1256,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                                 ? "success.main"
                                 : t.last_status === "failed"
                                   ? "error.main"
-                                  : "text.secondary"
-                          }}>
+                                  : "text.secondary",
+                          }}
+                        >
                           {t.name}
                         </Typography>
                         <Typography
@@ -1345,8 +1268,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           title={t.tags && t.tags.length > 0 ? t.tags.join(", ") : ""}
                           sx={{
                             display: "block",
-                            lineHeight: "20px"
-                          }}>
+                            lineHeight: "20px",
+                          }}
+                        >
                           {t.tags && t.tags.length > 0 ? t.tags.join(", ") : "-"}
                         </Typography>
                       </TableCell>
@@ -1370,9 +1294,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                               {t.url}
                             </a>
                           ) : (
-                            <Typography component="span" variant="caption" sx={{
-                              color: "text.disabled"
-                            }}>
+                            <Typography
+                              component="span"
+                              variant="caption"
+                              sx={{
+                                color: "text.disabled",
+                              }}
+                            >
                               -
                             </Typography>
                           )}
@@ -1394,8 +1322,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           sx={{
                             color: "text.disabled",
                             display: "block",
-                            lineHeight: "20px"
-                          }}>
+                            lineHeight: "20px",
+                          }}
+                        >
                           #{t.profile_id}
                         </Typography>
                       </TableCell>
@@ -1416,8 +1345,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           sx={{
                             color: "text.disabled",
                             display: "block",
-                            lineHeight: "20px"
-                          }}>
+                            lineHeight: "20px",
+                          }}
+                        >
                           {t.task_type === "js" || t.assertion_id ? "Custom" : "Default"}
                         </Typography>
                       </TableCell>
@@ -1438,8 +1368,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           sx={{
                             color: "text.secondary",
                             display: "block",
-                            lineHeight: "20px"
-                          }}>
+                            lineHeight: "20px",
+                          }}
+                        >
                           {nextRunText}
                         </Typography>
                       </TableCell>
@@ -1491,8 +1422,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           sx={{
                             color: "text.secondary",
                             display: "block",
-                            lineHeight: "20px"
-                          }}>
+                            lineHeight: "20px",
+                          }}
+                        >
                           {t.last_message || "-"}
                         </Typography>
                       </TableCell>
@@ -1507,9 +1439,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       </TableCell>
 
                       <TableCell align="right" sx={{ py: 1, verticalAlign: "middle" }}>
-                        <Stack direction="row" spacing={0.25} sx={{
-                          justifyContent: "flex-end"
-                        }}>
+                        <Stack
+                          direction="row"
+                          spacing={0.25}
+                          sx={{
+                            justifyContent: "flex-end",
+                          }}
+                        >
                           <IconButton
                             size="small"
                             color={fav ? "warning" : "default"}
@@ -1608,6 +1544,28 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             </ListItemIcon>
             <ListItemText>View logs</ListItemText>
           </MenuItem>,
+          ...(actionMenu.task.task_type === "js" && actionMenu.task.template_id
+            ? [
+                <MenuItem
+                  key="edit-template"
+                  onClick={() => {
+                    const tpl = templates.find((item) => item.id === actionMenu.task.template_id);
+                    setActionMenu(null);
+                    if (!tpl) {
+                      setToast({ severity: "error", text: `Template #${actionMenu.task.template_id} not found.` });
+                      return;
+                    }
+                    setTemplateInitialForm(templateToForm(tpl));
+                    setTemplateDialogOpen(true);
+                  }}
+                >
+                  <ListItemIcon>
+                    <LayersIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Edit Template</ListItemText>
+                </MenuItem>,
+              ]
+            : []),
           <MenuItem
             key="cookies"
             onClick={() => {
@@ -1654,341 +1612,29 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         ]}
       </Menu>
 
-      <Dialog
-        open={open}
-        {...makeDirtyDialogProps(isFormFieldsDirty || tagInput !== "", closeFormDialog)}
-        maxWidth="sm"
-        fullWidth
-      >
-        <DialogTitle>{form.id ? "Edit Check-in Task" : "Add Check-in Task"}</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
-            <FormControl fullWidth>
-              <InputLabel>Task Type</InputLabel>
-              <Select
-                label="Task Type"
-                value={form.task_type}
-                onChange={(e) => {
-                  const nextType = e.target.value as "url" | "js";
-                  setForm({
-                    ...form,
-                    task_type: nextType,
-                    template_id: nextType === "js" ? form.template_id : "",
-                  });
-                }}
-              >
-                <MenuItem value="url">URL Request (url)</MenuItem>
-                <MenuItem value="js">JavaScript (js)</MenuItem>
-              </Select>
-            </FormControl>
+      <TaskFormDialog
+        open={formOpen}
+        initialForm={initialForm}
+        profiles={profiles}
+        assertions={assertions}
+        templates={templates}
+        allTags={allTags}
+        onClose={() => setFormOpen(false)}
+        onSaved={async (message) => {
+          await load();
+          setToast({ severity: "success", text: message });
+        }}
+      />
 
-            <FormControl fullWidth>
-              <InputLabel>Profile *</InputLabel>
-              <Select
-                label="Profile *"
-                value={form.profile_id}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    profile_id: String(e.target.value) === "" ? "" : Number(e.target.value),
-                  })
-                }
-              >
-                {profiles.map((p) => (
-                  <MenuItem key={p.id} value={p.id}>
-                    {p.name} ({p.tls_profile})
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-
-            {form.task_type === "js" && (
-              <FormControl fullWidth>
-                <InputLabel>Template (Optional)</InputLabel>
-                <Select
-                  label="Template (Optional)"
-                  value={form.template_id}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      template_id: String(e.target.value) === "" ? "" : Number(e.target.value),
-                    })
-                  }
-                >
-                  <MenuItem value="">None (Custom Script)</MenuItem>
-                  {templates.map((tpl) => (
-                    <MenuItem key={tpl.id} value={tpl.id}>
-                      {tpl.name} ({tpl.type})
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            )}
-
-            {form.task_type === "js" && form.template_id === "" && (
-              <TextFieldWithCopy
-                label="JavaScript Code *"
-                placeholder={`(async () => {\n  const res = await fetch("https://example.com/api/checkin", { method: "POST" });\n  console.log("status:", res.status);\n  return res.ok ? 0 : 1;\n})()`}
-                value={form.script}
-                onChange={(e) => setForm({ ...form, script: e.target.value })}
-                multiline
-                minRows={8}
-                fullWidth
-                autoFocus
-                slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-                helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, discarded after run), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and env globals (prefer globalThis.env?.VAR over bare env.VAR for compatibility). Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure."
-              />
-            )}
-
-            <TextFieldWithCopy
-              label={form.task_type === "url" ? "Check-in URL *" : "URL (Optional)"}
-              placeholder="https://example.com/api/checkin"
-              value={form.url}
-              onChange={(e) => setForm({ ...form, url: e.target.value })}
-              fullWidth
-              autoFocus={form.task_type === "url"}
-              helperText={
-                form.task_type === "js"
-                  ? "Optional. Supports ${VAR} substitution and is exposed as globalThis.env?.URL."
-                  : "Supports ${VAR} substitution and is also exposed as globalThis.env?.URL."
-              }
-            />
-
-            {form.task_type === "url" && (
-              <FormControl fullWidth>
-                <InputLabel>Assertion</InputLabel>
-                <Select
-                  label="Assertion"
-                  value={form.assertion_id}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      assertion_id: String(e.target.value) === "" ? "" : Number(e.target.value),
-                    })
-                  }
-                >
-                  <MenuItem value="">Default (HTTP 200-299)</MenuItem>
-                  {assertions.map((a) => (
-                    <MenuItem key={a.id} value={a.id}>
-                      {a.name} ({a.status_codes || "any"})
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            )}
-
-            <TextFieldWithCopy
-              label="Task Name (Optional)"
-              placeholder="Auto-derived from URL if empty"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              helperText="Optional. Auto-derived from URL if left blank."
-              fullWidth
-            />
-
-            <TextFieldWithCopy
-              label="Note (Optional)"
-              placeholder="Optional custom note"
-              value={form.note}
-              onChange={(e) => setForm({ ...form, note: e.target.value })}
-              multiline
-              maxRows={3}
-              fullWidth
-            />
-
-            <Autocomplete
-              multiple
-              freeSolo
-              options={allTags}
-              value={form.tags}
-              inputValue={tagInput}
-              onInputChange={(_, newInput) => setTagInput(newInput)}
-              onChange={(_, newValue) =>
-                setForm({
-                  ...form,
-                  tags: Array.from(new Set(newValue.map((v) => v.trim()).filter(Boolean))),
-                })
-              }
-              renderValue={(value, getItemProps) =>
-                value.map((option, index) => (
-                  <Chip size="small" label={option} {...getItemProps({ index })} key={option} />
-                ))
-              }
-              renderInput={(params) => (
-                <TextField
-                  {...params}
-                  label="Tags (Optional)"
-                  placeholder="Type a tag and press Enter"
-                  helperText="Press Enter to add a tag, or select from existing tags."
-                />
-              )}
-            />
-
-            <TextFieldWithCopy
-              label="Env (.env format, Optional)"
-              placeholder={`HOST=example.com\nTOKEN=secret123`}
-              value={form.env}
-              onChange={(e) => setForm({ ...form, env: e.target.value })}
-              multiline
-              minRows={3}
-              maxRows={8}
-              fullWidth
-              slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-              helperText="Task-scope .env variables (KEY=VALUE). Merged with Profile Env (task overrides profile); task URL is auto-written to URL."
-            />
-
-            <TextFieldWithCopy
-              label="Schedule (Cron)"
-              value={form.cron_expr}
-              onChange={(e) => setForm({ ...form, cron_expr: e.target.value })}
-              helperText="Supports standard cron (0 8 * * *), OpenBSD random (~ 8 * * *, 0~3~ 8 * * *), and Jenkins hash (H 8 * * *)"
-              fullWidth
-            />
-
-            <Accordion variant="outlined">
-              <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-                <Typography variant="body2" sx={{
-                  fontWeight: 600
-                }}>
-                  Advanced Options (Optional)
-                </Typography>
-              </AccordionSummary>
-              <AccordionDetails>
-                <Stack spacing={2}>
-                  <TextFieldWithCopy
-                    label="Max Retries (-1 = unlimited until next cron, 0 = disabled)"
-                    type="number"
-                    value={form.max_retries}
-                    onChange={(e) => setForm({ ...form, max_retries: Number(e.target.value) })}
-                    fullWidth
-                  />
-                  {form.task_type === "url" && (
-                    <>
-                      <FormControl fullWidth>
-                        <InputLabel>HTTP Method</InputLabel>
-                        <Select
-                          label="HTTP Method"
-                          value={form.method}
-                          onChange={(e) => setForm({ ...form, method: e.target.value })}
-                        >
-                          {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => (
-                            <MenuItem key={m} value={m}>
-                              {m}
-                            </MenuItem>
-                          ))}
-                        </Select>
-                      </FormControl>
-                      <TextFieldWithCopy
-                        label="Custom Headers (JSON)"
-                        value={form.headersText}
-                        onChange={(e) => setForm({ ...form, headersText: e.target.value })}
-                        multiline
-                        minRows={2}
-                        fullWidth
-                      />
-                      <TextFieldWithCopy
-                        label="Request Body"
-                        value={form.body}
-                        onChange={(e) => setForm({ ...form, body: e.target.value })}
-                        multiline
-                        minRows={2}
-                        fullWidth
-                      />
-                    </>
-                  )}
-                  <FormControl fullWidth>
-                    <InputLabel>Telegram Notify Policy</InputLabel>
-                    <Select
-                      label="Telegram Notify Policy"
-                      value={form.notify_policy}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          notify_policy: e.target.value as TaskForm["notify_policy"],
-                        })
-                      }
-                    >
-                      <MenuItem value="inherit">Inherit Global Setting</MenuItem>
-                      <MenuItem value="on_failure">On Failure Only</MenuItem>
-                      <MenuItem value="always">Always</MenuItem>
-                      <MenuItem value="never">Never</MenuItem>
-                    </Select>
-                  </FormControl>
-                  {form.task_type === "url" && (
-                    <FormControlLabel
-                      control={
-                        <Switch
-                          checked={form.follow_redirects}
-                          onChange={(e) => setForm({ ...form, follow_redirects: e.target.checked })}
-                        />
-                      }
-                      label="Follow Redirects"
-                    />
-                  )}
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={form.cache_cookie}
-                        onChange={(e) => setForm({ ...form, cache_cookie: e.target.checked })}
-                      />
-                    }
-                    label="Cache cookie (CloudCookie only; clears on HTTP failure)"
-                  />
-                  {form.task_type === "url" && (
-                    <FormControlLabel
-                      control={
-                        <Switch
-                          checked={form.real_browser}
-                          onChange={(e) => setForm({ ...form, real_browser: e.target.checked })}
-                        />
-                      }
-                      label="Real Browser (use CDP headless browser; waits for load & matches DOM innerHTML)"
-                    />
-                  )}
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={form.debug_mode}
-                        onChange={(e) => setForm({ ...form, debug_mode: e.target.checked })}
-                      />
-                    }
-                    label="Debug Mode (log full HTTP request/response)"
-                  />
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={form.enabled}
-                        onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-                      />
-                    }
-                    label="Enabled"
-                  />
-                </Stack>
-              </AccordionDetails>
-            </Accordion>
-          </Stack>
-        </DialogContent>
-        {saveError && (
-          <Box sx={{ px: 3, pb: 1 }}>
-            <Alert severity="error" onClose={() => setSaveError("")}>
-              {saveError}
-            </Alert>
-          </Box>
-        )}
-        <DialogActions>
-          <Button onClick={() => setOpen(false)}>Cancel</Button>
-          <Button
-            variant="contained"
-            onClick={handleSave}
-            disabled={
-              form.profile_id === "" ||
-              (form.task_type === "js" ? form.template_id === "" && !form.script.trim() : !form.url.trim())
-            }
-          >
-            Save
-          </Button>
-        </DialogActions>
-      </Dialog>
+      <TemplateFormDialog
+        open={templateDialogOpen}
+        initialForm={templateInitialForm}
+        onClose={() => setTemplateDialogOpen(false)}
+        onSaved={async (message) => {
+          await load();
+          setToast({ severity: "success", text: message });
+        }}
+      />
 
       <Dialog open={!!debugLogDialog} onClose={() => setDebugLogDialog(null)} maxWidth="md" fullWidth>
         <DialogTitle>
@@ -2034,8 +1680,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               sx={{
                 display: "flex",
                 justifyContent: "center",
-                py: 4
-              }}>
+                py: 4,
+              }}
+            >
               <CircularProgress size={28} />
             </Box>
           )}
@@ -2067,16 +1714,18 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     sx={{
                       flexWrap: "wrap",
                       alignItems: "center",
-                      justifyContent: "space-between"
-                    }}>
+                      justifyContent: "space-between",
+                    }}
+                  >
                     <Stack
                       direction="row"
                       spacing={1}
                       useFlexGap
                       sx={{
                         flexWrap: "wrap",
-                        alignItems: "center"
-                      }}>
+                        alignItems: "center",
+                      }}
+                    >
                       <Chip
                         size="small"
                         label={d.cache_cookie ? "Cache Cookie: Enabled" : "Cache Cookie: Disabled"}
@@ -2144,8 +1793,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       variant="body2"
                       sx={{
                         color: "text.secondary",
-                        py: 2
-                      }}>
+                        py: 2,
+                      }}
+                    >
                       No cached cookies stored for this task.
                     </Typography>
                   )}
@@ -2246,8 +1896,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               variant="caption"
               sx={{
                 color: "text.secondary",
-                wordBreak: "break-all"
-              }}>
+                wordBreak: "break-all",
+              }}
+            >
               Query: {currentQueryString ? `?${currentQueryString}` : "(default / all tasks)"}
             </Typography>
           </Stack>

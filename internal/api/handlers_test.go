@@ -16,6 +16,7 @@ import (
 	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/notify"
 	"github.com/sagan/qdgo/internal/runner"
+	"github.com/sagan/qdgo/internal/scheduler"
 	"github.com/sagan/qdgo/internal/store"
 )
 
@@ -382,6 +383,27 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 when deleting unused template, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Test POST /api/v1/templates/import-qd
+	importBody := `{"source_type":"content","name":"my-qd","content":"[{\"request\":{\"method\":\"GET\",\"url\":\"{{url}}/checkin\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"{{cookie}}\"}]}}]"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/templates/import-qd", bytes.NewBufferString(importBody))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/templates/import-qd status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var importRes struct {
+		Name      string   `json:"name"`
+		Script    string   `json:"script"`
+		Variables []string `json:"variables"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &importRes); err != nil {
+		t.Fatalf("unmarshal import-qd: %v", err)
+	}
+	if importRes.Name != "my-qd" || len(importRes.Variables) != 1 || importRes.Variables[0] != "url" {
+		t.Fatalf("unexpected import-qd result: %+v", importRes)
 	}
 
 	// Test GET /api/v1/tasks/{id}/cached-cookie
@@ -816,4 +838,139 @@ func TestAPICASOptimisticLocking(t *testing.T) {
 		func(u string) string { return fmt.Sprintf(`{"enabled":false,"updated_at":%q}`, u) },
 		`{"enabled":true}`,
 	)
+}
+
+func TestDisableOrDeleteTaskCancelsRunningInstances(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	profID := profiles[0].ID
+
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer targetSrv.Close()
+	defer close(release)
+
+	authMgr, _, err := auth.NewManager(st)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if err := authMgr.SetAdminToken("test-token"); err != nil {
+		t.Fatalf("SetAdminToken: %v", err)
+	}
+	r := runner.NewRunner(st, nil)
+	sched := scheduler.New(st, r, nil)
+	if err := sched.Start(context.Background()); err != nil {
+		t.Fatalf("scheduler Start: %v", err)
+	}
+	defer sched.Stop()
+
+	srv := NewServer(st, authMgr, r, sched, nil, nil, "test")
+	defer srv.batchQueue.Close()
+	handler := srv.Handler()
+
+	createTask := func(name string) store.Task {
+		task := store.Task{
+			Name:           name,
+			TaskType:       "url",
+			ProfileID:      profID,
+			URL:            targetSrv.URL,
+			CronExpr:       "0 8 * * *",
+			TimeoutSeconds: 30,
+			Enabled:        true,
+		}
+		if err := st.CreateTask(&task); err != nil {
+			t.Fatalf("CreateTask %s: %v", name, err)
+		}
+		return task
+	}
+
+	startManualRun := func(taskID int64) <-chan int {
+		done := make(chan int, 1)
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d/run", taskID), nil)
+			req.Header.Set("Authorization", "Bearer test-token")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			done <- rec.Code
+		}()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("task #%d did not reach target server", taskID)
+		}
+		return done
+	}
+
+	// 1. Disable via PUT /api/v1/tasks/{id}
+	t1 := createTask("disable-single")
+	done1 := startManualRun(t1.ID)
+
+	disableBody := fmt.Sprintf(`{"enabled":false,"updated_at":%q}`, t1.UpdatedAt.Format(time.RFC3339Nano))
+	req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/tasks/%d", t1.ID), bytes.NewBufferString(disableBody))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable task status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	select {
+	case code := <-done1:
+		if code != http.StatusOK {
+			t.Fatalf("expected 200 log response after cancel, got %d", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("running task was not stopped on single disable")
+	}
+
+	// 2. Disable via POST /api/v1/tasks/batch
+	t2 := createTask("disable-batch")
+	done2 := startManualRun(t2.ID)
+
+	batchBody := fmt.Sprintf(`{"task_ids":[%d],"action":"disable"}`, t2.ID)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(batchBody))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch disable status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-done2:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("running task was not stopped on batch disable")
+	}
+
+	// 3. Delete via DELETE /api/v1/tasks/{id}
+	t3 := createTask("delete-running")
+	done3 := startManualRun(t3.ID)
+
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/tasks/%d", t3.ID), nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete task status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-done3:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("running task was not stopped on delete")
+	}
 }

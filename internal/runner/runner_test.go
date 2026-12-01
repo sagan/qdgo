@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 
@@ -872,5 +873,78 @@ func TestCloudCookieAllSlotsRotation(t *testing.T) {
 	}
 	if len(seenCookies) != 2 || seenCookies[0] != "sid=slot1" || seenCookies[1] != "sid=slot2" {
 		t.Fatalf("js task cookies: expected [sid=slot1 sid=slot2], got %v", seenCookies)
+	}
+}
+
+func TestCancelTaskStopsAllConcurrentInstances(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	task := store.Task{
+		Name:           "cancel-concurrent",
+		TaskType:       "url",
+		ProfileID:      profiles[0].ID,
+		URL:            srv.URL,
+		TimeoutSeconds: 30,
+		Enabled:        true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	done1 := make(chan store.TaskLog, 1)
+	done2 := make(chan store.TaskLog, 1)
+
+	go func() {
+		l, _ := r.RunTask(context.Background(), task.ID, "manual")
+		done1 <- l
+	}()
+	go func() {
+		l, _ := r.RunTask(context.Background(), task.ID, "cron")
+		done2 <- l
+	}()
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for concurrent runs to start")
+		}
+	}
+
+	r.CancelTask(task.ID)
+
+	for i, ch := range []chan store.TaskLog{done1, done2} {
+		select {
+		case l := <-ch:
+			if l.Status != "failed" {
+				t.Fatalf("run %d expected failed status after cancel, got %+v", i+1, l)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("run %d did not stop after CancelTask", i+1)
+		}
 	}
 }

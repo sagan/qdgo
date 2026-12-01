@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	http "github.com/bogdanfinn/fhttp"
@@ -138,12 +139,68 @@ func lookupTLSPreset(id string) tlsPreset {
 type Runner struct {
 	store    *store.Store
 	notifier *notify.TelegramNotifier
+
+	mu         sync.Mutex
+	nextRunID  uint64
+	activeRuns map[int64]map[uint64]context.CancelFunc
 }
 
 func NewRunner(st *store.Store, notifier *notify.TelegramNotifier) *Runner {
 	return &Runner{
-		store:    st,
-		notifier: notifier,
+		store:      st,
+		notifier:   notifier,
+		activeRuns: make(map[int64]map[uint64]context.CancelFunc),
+	}
+}
+
+func (r *Runner) registerActiveRun(ctx context.Context, taskID int64) (context.Context, context.CancelFunc) {
+	runCtx, cancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	if r.activeRuns == nil {
+		r.activeRuns = make(map[int64]map[uint64]context.CancelFunc)
+	}
+	r.nextRunID++
+	runID := r.nextRunID
+	runs := r.activeRuns[taskID]
+	if runs == nil {
+		runs = make(map[uint64]context.CancelFunc)
+		r.activeRuns[taskID] = runs
+	}
+	runs[runID] = cancel
+	r.mu.Unlock()
+
+	return runCtx, func() {
+		cancel()
+		r.mu.Lock()
+		if runs := r.activeRuns[taskID]; runs != nil {
+			delete(runs, runID)
+			if len(runs) == 0 {
+				delete(r.activeRuns, taskID)
+			}
+		}
+		r.mu.Unlock()
+	}
+}
+
+// CancelTask cancels all currently running instances of taskID regardless of trigger source.
+func (r *Runner) CancelTask(taskID int64) {
+	if taskID <= 0 {
+		return
+	}
+	r.mu.Lock()
+	runs := r.activeRuns[taskID]
+	if len(runs) == 0 {
+		r.mu.Unlock()
+		return
+	}
+	cancels := make([]context.CancelFunc, 0, len(runs))
+	for _, cancel := range runs {
+		cancels = append(cancels, cancel)
+	}
+	r.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
 	}
 }
 
@@ -166,6 +223,9 @@ func (r *Runner) RunTaskWithDebug(ctx context.Context, taskID int64, triggeredBy
 
 func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredBy string, opts RunOptions) (store.TaskLog, error) {
 	started := time.Now()
+	runCtx, runCancel := r.registerActiveRun(ctx, taskID)
+	defer runCancel()
+	ctx = runCtx
 
 	task, err := r.store.GetTask(taskID)
 	if err != nil {
@@ -348,7 +408,7 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 		if resolvedTask.Body != "" && method != http.MethodGet && method != http.MethodHead {
 			bodyReader = strings.NewReader(resolvedTask.Body)
 		}
-		req, err := http.NewRequest(method, resolvedTask.URL, bodyReader)
+		req, err := http.NewRequestWithContext(ctx, method, resolvedTask.URL, bodyReader)
 		if err != nil {
 			return finalize("failed", 0, cookiesUsed, fmt.Sprintf("build request error: %v", err), "", "")
 		}

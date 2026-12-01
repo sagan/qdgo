@@ -93,6 +93,36 @@ export interface Template {
   updated_at: string;
 }
 
+export interface QDImportResult {
+  name: string;
+  type: string;
+  script: string;
+  note: string;
+  variables: string[];
+  broken: boolean;
+  unsupported_apis: string[];
+}
+
+export interface QDRepoItem {
+  key: string;
+  name: string;
+  author: string;
+  url: string;
+  comments: string;
+  filename: string;
+  has_content: boolean;
+  date: string;
+  version: string;
+  commenturl: string;
+}
+
+export interface QDRepoResponse {
+  version: string;
+  repo_url: string;
+  raw_base: string;
+  items: QDRepoItem[];
+}
+
 export interface Task {
   id: number;
   name: string;
@@ -353,6 +383,22 @@ export const api = {
   updateTemplate: (id: number, tpl: Partial<Template>) =>
     request<Template>(`/api/v1/templates/${id}`, { method: "PUT", body: JSON.stringify(tpl) }),
   deleteTemplate: (id: number) => request<{ deleted: boolean }>(`/api/v1/templates/${id}`, { method: "DELETE" }),
+  importQDTemplate: (payload: {
+    source_type: "content" | "url" | "repo_item";
+    content?: string;
+    url?: string;
+    repo_url?: string;
+    item_key?: string;
+    name?: string;
+  }) =>
+    request<QDImportResult>("/api/v1/templates/import-qd", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listQDRepo: (repoUrl?: string) => {
+    const qs = repoUrl ? `?url=${encodeURIComponent(repoUrl)}` : "";
+    return request<QDRepoResponse>(`/api/v1/templates/qd-repo${qs}`);
+  },
 
   listLogs: (taskId?: number, limit = 100) => {
     const params = new URLSearchParams({ limit: String(limit) });

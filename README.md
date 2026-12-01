@@ -4,12 +4,13 @@ A self-hosted scheduled HTTP automation/check-in runner with an embedded web UI,
 
 ## Features
 
-- **Scheduled Tasks**: Cron-based task scheduler (`robfig/cron`) with manual trigger support and execution logs.
-- **HTTP & JS Runner**: Execute HTTP requests with customizable TLS fingerprints (`tls-client`) or custom JavaScript workflows (`goja`), plus reusable assertions and environment variables.
-- **Cookie & Profile Management**: Manage request profiles, built-in cookie stores (with header import), and CookieCloud sources.
+- **Scheduled Tasks**: Cron-based task scheduler (`robfig/cron`) with manual/batch triggers, retry support, active task cancellation on disable/delete, saved filters, and execution logs.
+- **HTTP & JS Runner**: Execute HTTP requests with customizable TLS fingerprints (`tls-client`), or run custom JavaScript workflows (`goja`) featuring top-level `await`, `fetch` with a per-run cookie jar, Web Crypto API (`crypto.subtle`, `crypto.getRandomValues`, `crypto.randomUUID`), `TextEncoder`/`TextDecoder`, `URL`, and timers.
+- **Templates & QD HAR Import**: Reusable HTTP/JS templates with JSDoc `@param` extraction for task parameters, plus a built-in importer to convert QD HAR / HAR 1.2 templates (from file, pasted content, URL, or `qd-today/templates` repositories) into JS templates.
+- **Cookie & Profile Management**: Manage request profiles, built-in cookie stores (with header import and per-task cookie caching), CookieCloud sources (with multi-slot support), and reusable assertions and environment variables.
 - **Notifications**: Telegram bot notifications with test support.
-- **Embedded Web UI**: React + Material UI single-page application embedded directly into the Go binary.
-- **Built-in MCP Server**: Expose tasks, profiles, cookie sources, environment variables, assertions, logs, and settings over HTTP (`/mcp`).
+- **Embedded Web UI (PWA)**: React + Material UI single-page application embedded directly into the Go binary, with PWA support and dark mode.
+- **Built-in MCP Server**: Expose tasks, templates, profiles, cookie sources, environment variables, assertions, logs, and settings over Streamable HTTP (`/mcp`).
 - **Single Static Binary**: Pure-Go SQLite (`modernc.org/sqlite`), requiring no CGO or external database.
 
 ## Quick Start
@@ -22,7 +23,7 @@ Download `qdgo-linux-amd64` or `qdgo-linux-arm64` from [GitHub Releases](https:/
 ./qdgo
 ```
 
-By default, the web UI listens on `http://127.0.0.1:8171` (The docker image qdgo listens on `0.0.0.0:8181`). If no admin token is configured in SQLite, an ephemeral admin token is printed to `stderr` on startup.
+By default, the web UI listens on `http://127.0.0.1:8171` (the Docker image listens on `0.0.0.0:8171`). If no admin token is configured in SQLite, an ephemeral admin token is printed to `stderr` on startup.
 
 ### Docker
 
@@ -32,7 +33,7 @@ Docker compose (with Traefik reverse proxy labels):
 
 ```yaml
 services:
-  cloudcookie:
+  qdgo:
     image: ghcr.io/sagan/qdgo:latest
     container_name: qdgo
     restart: unless-stopped

@@ -57,6 +57,7 @@ import Logs from "./pages/Logs";
 import SettingsPage from "./pages/Settings";
 
 const drawerWidth = 250;
+const DEFAULT_TITLE = "qdgo — Check-in Automation";
 
 type NavKey = "tasks" | "templates" | "profiles" | "cookies" | "envs" | "assertions" | "logs" | "settings";
 
@@ -130,6 +131,15 @@ export default function App() {
     setNavMeta((prev) => ({ isPopState: false, navSeq: prev.navSeq + 1 }));
     setMobileOpen(false);
   }, []);
+
+  useEffect(() => {
+    if (nav === "tasks") {
+      document.title = DEFAULT_TITLE;
+      return;
+    }
+    const label = NAV_ITEMS.find((item) => item.key === nav)?.label;
+    document.title = label ? `${label} · qdgo` : DEFAULT_TITLE;
+  }, [nav]);
 
   useEffect(() => {
     if ("scrollRestoration" in window.history) {
@@ -491,7 +501,9 @@ export default function App() {
           >
             <NavigationCacheContext.Provider value={navCacheValue}>
               {nav === "tasks" && <Tasks onViewLogs={(taskId) => navigate("logs", `task_id=${taskId}`)} />}
-              {nav === "templates" && <Templates />}
+              {nav === "templates" && (
+                <Templates onViewTasks={(templateId) => navigate("tasks", `template=${templateId}`)} />
+              )}
               {nav === "profiles" && <Profiles />}
               {nav === "cookies" && <CookieSources />}
               {nav === "envs" && <Envs />}
