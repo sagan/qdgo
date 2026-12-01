@@ -205,11 +205,27 @@ export default function Logs() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
-        <Typography variant="h5" fontWeight={700}>
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1.5
+        }}>
+        <Typography variant="h5" sx={{
+          fontWeight: 700
+        }}>
           Execution Logs
         </Typography>
-        <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+        <Stack
+          direction="row"
+          spacing={1.5}
+          useFlexGap
+          sx={{
+            alignItems: "center",
+            flexWrap: "wrap"
+          }}>
           <Autocomplete
             size="small"
             autoHighlight
@@ -268,7 +284,9 @@ export default function Logs() {
               {logs.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
-                    <Typography color="text.secondary">No execution logs recorded yet.</Typography>
+                    <Typography sx={{
+                      color: "text.secondary"
+                    }}>No execution logs recorded yet.</Typography>
                   </TableCell>
                 </TableRow>
               ) : (
@@ -280,9 +298,11 @@ export default function Logs() {
                         <Typography
                           component="span"
                           variant="caption"
-                          color="text.secondary"
-                          sx={{ mr: 0.75, fontFamily: "monospace" }}
-                        >
+                          sx={{
+                            color: "text.secondary",
+                            mr: 0.75,
+                            fontFamily: "monospace"
+                          }}>
                           #{l.task_id}
                         </Typography>
                         {l.task_name}
@@ -315,14 +335,18 @@ export default function Logs() {
           <>
             <Divider />
             <Box
-              display="flex"
-              justifyContent="space-between"
-              alignItems="center"
-              flexWrap="wrap"
-              gap={1.5}
-              sx={{ px: 2, py: 1.5 }}
-            >
-              <Typography variant="body2" color="text.secondary">
+              sx={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 1.5,
+                px: 2,
+                py: 1.5
+              }}>
+              <Typography variant="body2" sx={{
+                color: "text.secondary"
+              }}>
                 Showing {rangeStart}–{rangeEnd} of {total} logs
               </Typography>
               <Pagination
@@ -366,7 +390,12 @@ export default function Logs() {
               </Box>
               {(loadingDetail || selected.debug_log) && (
                 <>
-                  <Box display="flex" justifyContent="space-between" alignItems="center">
+                  <Box
+                    sx={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center"
+                    }}>
                     <Typography variant="subtitle2">Debug Log (HTTP Request &amp; Response):</Typography>
                     {selected.debug_log && (
                       <Button

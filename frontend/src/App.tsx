@@ -27,7 +27,7 @@ import {
   useMediaQuery,
 } from "@mui/material";
 import TaskAltIcon from "@mui/icons-material/TaskAlt";
-import PersonOutlineIcon from "@mui/icons-material/PersonOutline";
+import PersonOutlineIcon from "@mui/icons-material/PersonOutlineOutlined";
 import CookieIcon from "@mui/icons-material/Cookie";
 import DataObjectIcon from "@mui/icons-material/DataObject";
 import RuleIcon from "@mui/icons-material/Rule";
@@ -215,7 +215,9 @@ export default function App() {
   const drawerContent = (
     <Box sx={{ p: 1.5, display: "flex", flexDirection: "column", height: "100%" }}>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", px: 0.5, pb: 1 }}>
-        <Typography variant="h6" fontWeight={700} noWrap>
+        <Typography variant="h6" noWrap sx={{
+          fontWeight: 700
+        }}>
           qdgo v{VERSION}
         </Typography>
         <IconButton size="small" onClick={() => setMobileOpen(false)} aria-label="close navigation">
@@ -253,7 +255,7 @@ export default function App() {
               <ListItemIcon sx={{ minWidth: 36, color: isActive ? "primary.main" : "text.secondary" }}>
                 {item.icon}
               </ListItemIcon>
-              <ListItemText primary={item.label} primaryTypographyProps={{ fontSize: "0.9rem", fontWeight: 500 }} />
+              <ListItemText primary={item.label} slotProps={{ primary: { sx: { fontSize: "0.9rem", fontWeight: 500 } } }} />
             </ListItemButton>
           );
         })}
@@ -274,25 +276,39 @@ export default function App() {
         }}
       />
       {auth === null ? (
-        <Box display="flex" justifyContent="center" alignItems="center" minHeight="100vh">
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            minHeight: "100vh"
+          }}>
           <CircularProgress />
         </Box>
       ) : !auth.authenticated ? (
         <Box
-          display="flex"
-          justifyContent="center"
-          alignItems="center"
-          minHeight="100vh"
-          bgcolor="background.default"
-          p={2}
-        >
+          sx={{
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            minHeight: "100vh",
+            bgcolor: "background.default",
+            p: 2
+          }}>
           <Card sx={{ maxWidth: 420, width: "100%" }}>
             <CardContent sx={{ p: 4 }}>
               <form onSubmit={handleLogin}>
                 <Stack spacing={2.5}>
-                  <Box display="flex" alignItems="center" gap={1}>
+                  <Box
+                    sx={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 1
+                    }}>
                     <LockOutlinedIcon color="primary" />
-                    <Typography variant="h5" fontWeight={700}>
+                    <Typography variant="h5" sx={{
+                      fontWeight: 700
+                    }}>
                       qdgo v{VERSION} Sign In
                     </Typography>
                   </Box>
@@ -325,16 +341,24 @@ export default function App() {
                   >
                     {flushing ? "Flushing..." : "Flush cache & service worker"}
                   </Button>
-                  <Box display="flex" justifyContent="center" pt={0.5}>
+                  <Box
+                    sx={{
+                      display: "flex",
+                      justifyContent: "center",
+                      pt: 0.5
+                    }}>
                     <Link
                       href="https://github.com/sagan/qdgo"
                       target="_blank"
                       rel="noopener noreferrer"
                       underline="hover"
                       variant="body2"
-                      color="text.secondary"
-                      sx={{ display: "inline-flex", alignItems: "center", gap: 0.75 }}
-                    >
+                      sx={{
+                        color: "text.secondary",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 0.75
+                      }}>
                       <GitHubIcon fontSize="small" />
                       github.com/sagan/qdgo
                     </Link>
@@ -372,11 +396,13 @@ export default function App() {
                 )}
                 <Typography
                   variant="subtitle1"
-                  fontWeight={700}
                   noWrap
                   onClick={() => navigate("tasks")}
-                  sx={{ cursor: "pointer", userSelect: "none" }}
-                >
+                  sx={{
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    userSelect: "none"
+                  }}>
                   qdgo v{VERSION}
                 </Typography>
 

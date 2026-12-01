@@ -154,7 +154,9 @@ export default function SettingsPage() {
 
   return (
     <Stack spacing={3}>
-      <Typography variant="h5" fontWeight={700}>
+      <Typography variant="h5" sx={{
+        fontWeight: 700
+      }}>
         Settings &amp; AI / MCP Integration
       </Typography>
 
@@ -167,7 +169,9 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" sx={{
+              fontWeight: 600
+            }}>
               Telegram Bot Notifications
             </Typography>
             <TextFieldWithCopy
@@ -199,7 +203,11 @@ export default function SettingsPage() {
                 <MenuItem value="never">Never</MenuItem>
               </Select>
             </FormControl>
-            <Box display="flex" gap={2}>
+            <Box
+              sx={{
+                display: "flex",
+                gap: 2
+              }}>
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
               </Button>
@@ -214,10 +222,14 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" sx={{
+              fontWeight: 600
+            }}>
               Real Browser Mode (CDP)
             </Typography>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Optional: connect to your own headless Chrome/Chromium instance via Chrome DevTools Protocol (CDP) for
               tasks with Real Browser enabled.
             </Typography>
@@ -229,7 +241,11 @@ export default function SettingsPage() {
               onChange={(e) => setCfg({ ...cfg, browser_cdp_url: e.target.value })}
               fullWidth
             />
-            <Box display="flex" gap={2}>
+            <Box
+              sx={{
+                display: "flex",
+                gap: 2
+              }}>
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
               </Button>
@@ -241,17 +257,21 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" sx={{
+              fontWeight: 600
+            }}>
               Execution Log Retention
             </Typography>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Automatically delete task execution logs older than the configured number of days. Default is 31 days.
               Set to 0 or -1 to retain logs permanently.
             </Typography>
             <TextField
               label="Log Retention Days"
               type="number"
-              inputProps={{ min: -1, step: 1 }}
+              slotProps={{ htmlInput: { min: -1, step: 1 } }}
               value={cfg.log_retention_days}
               onChange={(e) => {
                 const raw = e.target.value;
@@ -271,7 +291,11 @@ export default function SettingsPage() {
               }
               fullWidth
             />
-            <Box display="flex" gap={2}>
+            <Box
+              sx={{
+                display: "flex",
+                gap: 2
+              }}>
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
               </Button>
@@ -283,18 +307,32 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" sx={{
+              fontWeight: 600
+            }}>
               Authentication &amp; Security Tokens
             </Typography>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Token hashes are stored in SQLite. Changing the Admin Token invalidates previous browser cookies.
             </Typography>
-            <Box display="flex" justifyContent="space-between" alignItems="center" gap={2}>
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 2
+              }}>
               <Box>
-                <Typography variant="subtitle2" fontWeight={600}>
+                <Typography variant="subtitle2" sx={{
+                  fontWeight: 600
+                }}>
                   Admin Token
                 </Typography>
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{
+                  color: "text.secondary"
+                }}>
                   {authStatus?.admin_configured
                     ? "Already configured (hash stored in SQLite)."
                     : "Not configured yet (currently using an ephemeral token for this run)."}
@@ -311,7 +349,14 @@ export default function SettingsPage() {
             </Box>
             {generatedAdmin && (
               <Alert severity="warning" onClose={() => setGeneratedAdmin("")}>
-                <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Stack
+                  direction="row"
+                  spacing={1.5}
+                  useFlexGap
+                  sx={{
+                    alignItems: "center",
+                    flexWrap: "wrap"
+                  }}>
                   <Box>
                     Copy your new Admin Token now (it will not be shown again): <code>{generatedAdmin}</code>
                   </Box>
@@ -328,12 +373,22 @@ export default function SettingsPage() {
               </Alert>
             )}
 
-            <Box display="flex" justifyContent="space-between" alignItems="center" gap={2}>
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 2
+              }}>
               <Box>
-                <Typography variant="subtitle2" fontWeight={600}>
+                <Typography variant="subtitle2" sx={{
+                  fontWeight: 600
+                }}>
                   MCP Bearer Token
                 </Typography>
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{
+                  color: "text.secondary"
+                }}>
                   {authStatus?.mcp_configured ? "Already configured (hash stored in SQLite)." : "Not configured yet."}
                 </Typography>
               </Box>
@@ -349,7 +404,14 @@ export default function SettingsPage() {
             </Box>
             {generatedMCP && (
               <Alert severity="warning" onClose={() => setGeneratedMCP("")}>
-                <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Stack
+                  direction="row"
+                  spacing={1.5}
+                  useFlexGap
+                  sx={{
+                    alignItems: "center",
+                    flexWrap: "wrap"
+                  }}>
                   <Box>
                     Copy your new MCP Bearer Token now (it will not be shown again): <code>{generatedMCP}</code>
                   </Box>
@@ -372,10 +434,14 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={1.5}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" sx={{
+              fontWeight: 600
+            }}>
               Built-in MCP Server (AI Native)
             </Typography>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               AI agents can manage profiles, cookie sources, tasks, logs, and trigger check-ins via Streamable HTTP
               (requires <code>Authorization: Bearer &lt;mcp_token&gt;</code>):
             </Typography>
@@ -390,13 +456,21 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" sx={{
+              fontWeight: 600
+            }}>
               Cache &amp; Service Worker
             </Typography>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Unregister the active service worker, clear all browser caches, and reload the page.
             </Typography>
-            <Box display="flex" gap={2}>
+            <Box
+              sx={{
+                display: "flex",
+                gap: 2
+              }}>
               <Button
                 variant="outlined"
                 color="warning"
@@ -414,10 +488,17 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={1.5}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" sx={{
+              fontWeight: 600
+            }}>
               About
             </Typography>
-            <Box display="flex" alignItems="center" gap={1}>
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: 1
+              }}>
               <GitHubIcon fontSize="small" color="action" />
               <Link
                 href="https://github.com/sagan/qdgo"
@@ -437,7 +518,9 @@ export default function SettingsPage() {
         <DialogTitle>{resetTarget === "admin" ? "Reset Admin Token" : "Reset MCP Bearer Token"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Please enter your current Admin Token to verify this action.
             </Typography>
             {resetError && <Alert severity="error">{resetError}</Alert>}

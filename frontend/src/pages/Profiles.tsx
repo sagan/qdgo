@@ -135,12 +135,23 @@ export default function Profiles() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1.5
+        }}>
         <Box>
-          <Typography variant="h5" fontWeight={700}>
+          <Typography variant="h5" sx={{
+            fontWeight: 700
+          }}>
             Profiles
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             Manage separate self-use identities with distinct TLS/HTTP2 fingerprints, User-Agents, proxies, and cookies.
           </Typography>
         </Box>
@@ -184,31 +195,53 @@ export default function Profiles() {
                 return (
                   <TableRow key={p.id}>
                     <TableCell>
-                      <Typography fontWeight={600}>{p.name}</Typography>
+                      <Typography sx={{
+                        fontWeight: 600
+                      }}>{p.name}</Typography>
                       {p.description && (
-                        <Typography variant="caption" display="block" color="text.secondary">
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            display: "block",
+                            color: "text.secondary"
+                          }}>
                           {p.description}
                         </Typography>
                       )}
-                      <Typography variant="caption" display="block" color="text.secondary">
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          display: "block",
+                          color: "text.secondary"
+                        }}>
                         Tasks: {taskCount}
                       </Typography>
                     </TableCell>
                     <TableCell>
                       <Chip size="small" label={p.tls_profile} color="primary" variant="outlined" />
-                      <Typography variant="caption" display="block" color="text.secondary" sx={{ mt: 0.5 }}>
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          display: "block",
+                          color: "text.secondary",
+                          mt: 0.5
+                        }}>
                         {p.user_agent ? p.user_agent : "Auto Win11 x86_64 Chrome UA"}
                       </Typography>
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">{sourceName(p.cookie_source_id)}</Typography>
-                      <Typography variant="caption" color="text.secondary">
+                      <Typography variant="caption" sx={{
+                        color: "text.secondary"
+                      }}>
                         Env: {envName(p.env_id)}
                       </Typography>
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">{p.accept_language}</Typography>
-                      <Typography variant="caption" color="text.secondary">
+                      <Typography variant="caption" sx={{
+                        color: "text.secondary"
+                      }}>
                         Proxy: {p.proxy_url || "None"}
                       </Typography>
                     </TableCell>
@@ -286,7 +319,7 @@ export default function Profiles() {
                 onChange={(e) =>
                   setForm({
                     ...form,
-                    cookie_source_id: e.target.value === "" ? "" : Number(e.target.value),
+                    cookie_source_id: String(e.target.value) === "" ? "" : Number(e.target.value),
                   })
                 }
               >
@@ -306,7 +339,7 @@ export default function Profiles() {
                 onChange={(e) =>
                   setForm({
                     ...form,
-                    env_id: e.target.value === "" ? "" : Number(e.target.value),
+                    env_id: String(e.target.value) === "" ? "" : Number(e.target.value),
                   })
                 }
               >

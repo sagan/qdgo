@@ -107,12 +107,23 @@ export default function Templates() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1.5
+        }}>
         <Box>
-          <Typography variant="h5" fontWeight={700}>
+          <Typography variant="h5" sx={{
+            fontWeight: 700
+          }}>
             Templates
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             Reusable task property units. Currently supports JavaScript task scripts shared across tasks.
           </Typography>
         </Box>
@@ -157,7 +168,9 @@ export default function Templates() {
                 return (
                   <TableRow key={tpl.id} hover>
                     <TableCell>
-                      <Typography fontWeight={600} variant="body2">
+                      <Typography variant="body2" sx={{
+                        fontWeight: 600
+                      }}>
                         {tpl.name}
                       </Typography>
                     </TableCell>
@@ -165,7 +178,13 @@ export default function Templates() {
                       <Chip size="small" label={tpl.type || "js"} variant="outlined" />
                     </TableCell>
                     <TableCell>
-                      <Typography variant="body2" color="text.secondary" noWrap sx={{ maxWidth: 320 }}>
+                      <Typography
+                        variant="body2"
+                        noWrap
+                        sx={{
+                          color: "text.secondary",
+                          maxWidth: 320
+                        }}>
                         {tpl.note || "-"}
                       </Typography>
                     </TableCell>
@@ -210,7 +229,9 @@ export default function Templates() {
               {templates.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
-                    <Typography color="text.secondary">
+                    <Typography sx={{
+                      color: "text.secondary"
+                    }}>
                       No templates yet. Create a JavaScript template to reuse across tasks.
                     </Typography>
                   </TableCell>
@@ -252,7 +273,7 @@ export default function Templates() {
               multiline
               minRows={10}
               fullWidth
-              InputProps={{ sx: { fontFamily: "monospace", fontSize: "0.875rem" } }}
+              slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
               helperText="Reusable JS script (per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, not persisted after run). Prefer globalThis.env?.URL and globalThis.env?.VAR over bare env.* for compatibility. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended."
             />
             <TextFieldWithCopy

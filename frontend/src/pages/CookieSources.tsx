@@ -326,12 +326,23 @@ export default function CookieSources() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1.5
+        }}>
         <Box>
-          <Typography variant="h5" fontWeight={700}>
+          <Typography variant="h5" sx={{
+            fontWeight: 700
+          }}>
             Cookies
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             Use CloudCookie for zero-knowledge browser sync, or a built-in domain-scoped Cookie Store.
           </Typography>
         </Box>
@@ -351,7 +362,9 @@ export default function CookieSources() {
       {error && <Alert severity="error">{error}</Alert>}
       {testResult && (
         <Alert severity="success" onClose={() => setTestResult(null)}>
-          <Typography fontWeight={600}>
+          <Typography sx={{
+            fontWeight: 600
+          }}>
             Connected to {testResult.name} (client_id: {testResult.client_id?.slice(0, 16)}...)
           </Typography>
           {testResult.slots && testResult.slots.length > 0 ? (
@@ -380,7 +393,9 @@ export default function CookieSources() {
               {sources.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
-                    <Typography color="text.secondary">
+                    <Typography sx={{
+                      color: "text.secondary"
+                    }}>
                       No cookie sources configured yet. Add a CloudCookie or Built-in Cookie Store.
                     </Typography>
                   </TableCell>
@@ -395,13 +410,25 @@ export default function CookieSources() {
                   return (
                     <TableRow key={cs.id}>
                       <TableCell>
-                        <Typography fontWeight={600}>{cs.name}</Typography>
+                        <Typography sx={{
+                          fontWeight: 600
+                        }}>{cs.name}</Typography>
                         {cs.description && (
-                          <Typography variant="caption" display="block" color="text.secondary">
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              display: "block",
+                              color: "text.secondary"
+                            }}>
                             {cs.description}
                           </Typography>
                         )}
-                        <Typography variant="caption" display="block" color="text.secondary">
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            display: "block",
+                            color: "text.secondary"
+                          }}>
                           Profiles: {profileCount}
                         </Typography>
                       </TableCell>
@@ -420,10 +447,12 @@ export default function CookieSources() {
                             {cs.client_id && (
                               <Typography
                                 variant="caption"
-                                display="block"
-                                color="text.secondary"
-                                sx={{ fontFamily: "monospace", wordBreak: "break-all" }}
-                              >
+                                sx={{
+                                  display: "block",
+                                  color: "text.secondary",
+                                  fontFamily: "monospace",
+                                  wordBreak: "break-all"
+                                }}>
                                 client_id: {cs.client_id}
                               </Typography>
                             )}
@@ -571,8 +600,16 @@ export default function CookieSources() {
         <DialogContent>
           <Stack spacing={2.5} sx={{ mt: 1 }}>
             <Box>
-              <Box display="flex" justifyContent="space-between" alignItems="center" mb={1}>
-                <Typography variant="subtitle2" fontWeight={700}>
+              <Box
+                sx={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  mb: 1
+                }}>
+                <Typography variant="subtitle2" sx={{
+                  fontWeight: 700
+                }}>
                   Import Cookies (Auto-detect JSON / Netscape / Cookie Header)
                 </Typography>
                 {detectedFormat && (
@@ -604,9 +641,15 @@ export default function CookieSources() {
                   }
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
-                  InputProps={{ sx: { fontFamily: "monospace", fontSize: "0.825rem" } }}
+                  slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.825rem" } } }}
                 />
-                <Box display="flex" gap={1.5} alignItems="center" flexWrap="wrap">
+                <Box
+                  sx={{
+                    display: "flex",
+                    gap: 1.5,
+                    alignItems: "center",
+                    flexWrap: "wrap"
+                  }}>
                   {(detectedFormat === "header" || !detectedFormat) && (
                     <TextFieldWithCopy
                       size="small"
@@ -634,18 +677,21 @@ export default function CookieSources() {
 
             <Accordion variant="outlined" disableGutters>
               <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-                <Typography variant="subtitle2" fontWeight={600}>
+                <Typography variant="subtitle2" sx={{
+                  fontWeight: 600
+                }}>
                   Add Single Cookie Manually
                 </Typography>
               </AccordionSummary>
               <AccordionDetails>
                 <Stack spacing={1.5}>
                   <Box
-                    display="grid"
-                    gridTemplateColumns={{ xs: "1fr", sm: "2fr 1fr 1.5fr 2fr auto" }}
-                    gap={1.5}
-                    alignItems="center"
-                  >
+                    sx={{
+                      display: "grid",
+                      gridTemplateColumns: { xs: "1fr", sm: "2fr 1fr 1.5fr 2fr auto" },
+                      gap: 1.5,
+                      alignItems: "center"
+                    }}>
                     <TextFieldWithCopy
                       size="small"
                       label="Domain or URL *"
@@ -705,7 +751,9 @@ export default function CookieSources() {
                   {domainGroups.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={3} align="center" sx={{ py: 3 }}>
-                        <Typography variant="body2" color="text.secondary">
+                        <Typography variant="body2" sx={{
+                          color: "text.secondary"
+                        }}>
                           No cookies in this store yet.
                         </Typography>
                       </TableCell>
@@ -720,7 +768,13 @@ export default function CookieSources() {
                           <Chip size="small" label={group.entries.length} />
                         </TableCell>
                         <TableCell align="right">
-                          <Stack direction="row" spacing={0.75} justifyContent="flex-end" alignItems="center">
+                          <Stack
+                            direction="row"
+                            spacing={0.75}
+                            sx={{
+                              justifyContent: "flex-end",
+                              alignItems: "center"
+                            }}>
                             <Tooltip title="Copy as JSON">
                               <Button
                                 size="small"

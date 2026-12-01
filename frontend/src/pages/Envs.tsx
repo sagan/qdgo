@@ -158,12 +158,23 @@ export default function Envs() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1.5
+        }}>
         <Box>
-          <Typography variant="h5" fontWeight={700}>
+          <Typography variant="h5" sx={{
+            fontWeight: 700
+          }}>
             Envs
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             Key-value variable stores (e.g. API tokens, non-cookie secrets) attached to Profiles and expanded in URL
             tasks via <code>{"${VAR}"}</code> or <code>{"${VAR:-default}"}</code>.
           </Typography>
@@ -189,7 +200,9 @@ export default function Envs() {
               {envs.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={3} align="center" sx={{ py: 4 }}>
-                    <Typography color="text.secondary">
+                    <Typography sx={{
+                      color: "text.secondary"
+                    }}>
                       No Envs yet. Create an Env to store tokens or variables for your Profiles.
                     </Typography>
                   </TableCell>
@@ -205,18 +218,29 @@ export default function Envs() {
                   return (
                     <TableRow key={env.id}>
                       <TableCell>
-                        <Typography fontWeight={600}>{env.name}</Typography>
+                        <Typography sx={{
+                          fontWeight: 600
+                        }}>{env.name}</Typography>
                         {env.description && (
-                          <Typography variant="caption" color="text.secondary">
+                          <Typography variant="caption" sx={{
+                            color: "text.secondary"
+                          }}>
                             {env.description}
                           </Typography>
                         )}
-                        <Typography variant="caption" display="block" color="text.secondary">
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            display: "block",
+                            color: "text.secondary"
+                          }}>
                           Profiles: {profileCount}
                         </Typography>
                       </TableCell>
                       <TableCell>
-                        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                        <Stack direction="row" spacing={0.5} useFlexGap sx={{
+                          flexWrap: "wrap"
+                        }}>
                           <Chip
                             size="small"
                             label={`${keys.length} var${keys.length === 1 ? "" : "s"}`}
@@ -271,15 +295,20 @@ export default function Envs() {
             <Divider />
             <Stack
               direction={{ xs: "column", sm: "row" }}
-              justifyContent="space-between"
-              alignItems={{ xs: "stretch", sm: "center" }}
               spacing={1.5}
-            >
+              sx={{
+                justifyContent: "space-between",
+                alignItems: { xs: "stretch", sm: "center" }
+              }}>
               <Box>
-                <Typography variant="subtitle2" fontWeight={700}>
+                <Typography variant="subtitle2" sx={{
+                  fontWeight: 700
+                }}>
                   Variables (Key / Value)
                 </Typography>
-                <Typography variant="caption" color="text.secondary">
+                <Typography variant="caption" sx={{
+                  color: "text.secondary"
+                }}>
                   Use <code>{"${VAR}"}</code> or <code>{"${VAR:-default}"}</code> in URL, Headers, or Body of url tasks.
                 </Typography>
               </Box>
@@ -326,7 +355,7 @@ export default function Envs() {
                     onChange={(e) => handleRowChange(idx, "key", e.target.value)}
                     fullWidth
                     sx={{ gridColumn: { xs: "1 / 2", sm: "auto" } }}
-                    inputProps={{ style: { fontFamily: "monospace" } }}
+                    slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
                   />
                   <TextFieldWithCopy
                     size="small"

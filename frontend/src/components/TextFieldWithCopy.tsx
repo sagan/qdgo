@@ -4,13 +4,19 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 export default function TextFieldWithCopy({
   value,
   copyDisabled,
+  slotProps,
   ...restProps
-}: Omit<TextFieldProps, "slotProps"> & { copyDisabled?: boolean }) {
+}: TextFieldProps & { copyDisabled?: boolean }) {
+  const inputSlotProps =
+    typeof slotProps?.input === "object" && slotProps.input !== null ? slotProps.input : undefined;
+
   return (
     <TextField
       value={value}
       slotProps={{
+        ...slotProps,
         input: {
+          ...inputSlotProps,
           endAdornment: (
             <InputAdornment position="end">
               <IconButton

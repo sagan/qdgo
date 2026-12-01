@@ -902,14 +902,25 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         }}
       >
         <Box>
-          <Typography variant="h5" fontWeight={700}>
+          <Typography variant="h5" sx={{
+            fontWeight: 700
+          }}>
             Tasks
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             Add a new url / js task
           </Typography>
         </Box>
-        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+        <Stack
+          direction="row"
+          spacing={1}
+          useFlexGap
+          sx={{
+            flexWrap: "wrap",
+            alignItems: "center"
+          }}>
           <Button
             variant="outlined"
             color="secondary"
@@ -945,26 +956,30 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
       <Card variant="outlined" sx={{ p: 2 }}>
         <Stack spacing={1.5}>
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ sm: "center" }}>
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{
+            alignItems: { sm: "center" }
+          }}>
             <TextField
               size="small"
               fullWidth
               placeholder="Filter tasks by name, URL, or note..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              InputProps={{
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <SearchIcon fontSize="small" color="action" />
-                  </InputAdornment>
-                ),
-                endAdornment: searchQuery ? (
-                  <InputAdornment position="end">
-                    <IconButton size="small" aria-label="Clear search" onClick={() => setSearchQuery("")}>
-                      <ClearIcon fontSize="small" />
-                    </IconButton>
-                  </InputAdornment>
-                ) : null,
+              slotProps={{
+                input: {
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon fontSize="small" color="action" />
+                    </InputAdornment>
+                  ),
+                  endAdornment: searchQuery ? (
+                    <InputAdornment position="end">
+                      <IconButton size="small" aria-label="Clear search" onClick={() => setSearchQuery("")}>
+                        <ClearIcon fontSize="small" />
+                      </IconButton>
+                    </InputAdornment>
+                  ) : null,
+                },
               }}
             />
             <FormControl size="small" sx={{ minWidth: { sm: 220 }, flexShrink: 0 }}>
@@ -1006,8 +1021,20 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             </Button>
           </Stack>
 
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
-            <Typography variant="caption" color="text.secondary" sx={{ mr: 0.5 }}>
+          <Stack
+            direction="row"
+            spacing={1}
+            useFlexGap
+            sx={{
+              flexWrap: "wrap",
+              alignItems: "center"
+            }}>
+            <Typography
+              variant="caption"
+              sx={{
+                color: "text.secondary",
+                mr: 0.5
+              }}>
               Status:
             </Typography>
             {(
@@ -1027,7 +1054,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 onClick={() => setStatusFilter((prev) => (prev === opt.value ? "all" : opt.value))}
               />
             ))}
-            <Typography variant="caption" color="text.secondary" sx={{ ml: 1.5, mr: 0.5 }}>
+            <Typography
+              variant="caption"
+              sx={{
+                color: "text.secondary",
+                ml: 1.5,
+                mr: 0.5
+              }}>
               Enable:
             </Typography>
             {(
@@ -1049,8 +1082,20 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           </Stack>
 
           {allTags.length > 0 && (
-            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
-              <Typography variant="caption" color="text.secondary" sx={{ mr: 0.5 }}>
+            <Stack
+              direction="row"
+              spacing={1}
+              useFlexGap
+              sx={{
+                flexWrap: "wrap",
+                alignItems: "center"
+              }}>
+              <Typography
+                variant="caption"
+                sx={{
+                  color: "text.secondary",
+                  mr: 0.5
+                }}>
                 Tags:
               </Typography>
               {allTags.map((tag) => {
@@ -1071,8 +1116,20 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           )}
 
           {savedFilters.length > 0 && (
-            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
-              <Typography variant="caption" color="text.secondary" sx={{ mr: 0.5 }}>
+            <Stack
+              direction="row"
+              spacing={1}
+              useFlexGap
+              sx={{
+                flexWrap: "wrap",
+                alignItems: "center"
+              }}>
+              <Typography
+                variant="caption"
+                sx={{
+                  color: "text.secondary",
+                  mr: 0.5
+                }}>
                 Saved:
               </Typography>
               {savedFilters.map((sf) => {
@@ -1192,7 +1249,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               {sortedTasks.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={10} align="center" sx={{ py: 4 }}>
-                    <Typography color="text.secondary">
+                    <Typography sx={{
+                      color: "text.secondary"
+                    }}>
                       {tasks.length === 0
                         ? 'No check-in tasks yet. Click "Add Task" to get started.'
                         : "No tasks match the current filter."}
@@ -1232,30 +1291,29 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       <TableCell sx={{ py: 1, verticalAlign: "middle" }}>
                         <Typography
                           variant="body2"
-                          fontWeight={600}
+                          noWrap
                           sx={{
+                            fontWeight: 600,
                             fontFamily: "monospace",
                             lineHeight: "20px",
+
                             color:
                               t.last_status === "success"
                                 ? "success.main"
                                 : t.last_status === "failed"
                                   ? "error.main"
-                                  : "text.secondary",
-                          }}
-                          noWrap
-                        >
+                                  : "text.secondary"
+                          }}>
                           #{t.id}
                         </Typography>
                         <Typography
                           variant="caption"
-                          color="text.secondary"
-                          display="block"
-                          sx={{
-                            lineHeight: "20px",
-                          }}
                           noWrap
-                        >
+                          sx={{
+                            color: "text.secondary",
+                            display: "block",
+                            lineHeight: "20px"
+                          }}>
                           {t.task_type === "js" ? "JS" : t.method}
                           {t.real_browser ? " · CDP" : ""}
                           {t.debug_mode ? " · DBG" : ""}
@@ -1265,29 +1323,30 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       <TableCell sx={{ py: 1, verticalAlign: "middle" }}>
                         <Typography
                           variant="body2"
-                          fontWeight={600}
+                          noWrap
+                          title={t.name}
                           sx={{
+                            fontWeight: 600,
                             lineHeight: "20px",
+
                             color:
                               t.last_status === "success"
                                 ? "success.main"
                                 : t.last_status === "failed"
                                   ? "error.main"
-                                  : "text.secondary",
-                          }}
-                          noWrap
-                          title={t.name}
-                        >
+                                  : "text.secondary"
+                          }}>
                           {t.name}
                         </Typography>
                         <Typography
                           variant="caption"
                           color={t.tags && t.tags.length > 0 ? "text.secondary" : "text.disabled"}
-                          display="block"
-                          sx={{ lineHeight: "20px" }}
                           noWrap
                           title={t.tags && t.tags.length > 0 ? t.tags.join(", ") : ""}
-                        >
+                          sx={{
+                            display: "block",
+                            lineHeight: "20px"
+                          }}>
                           {t.tags && t.tags.length > 0 ? t.tags.join(", ") : "-"}
                         </Typography>
                       </TableCell>
@@ -1311,7 +1370,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                               {t.url}
                             </a>
                           ) : (
-                            <Typography component="span" variant="caption" color="text.disabled">
+                            <Typography component="span" variant="caption" sx={{
+                              color: "text.disabled"
+                            }}>
                               -
                             </Typography>
                           )}
@@ -1329,11 +1390,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                         </Typography>
                         <Typography
                           variant="caption"
-                          color="text.disabled"
-                          display="block"
-                          sx={{ lineHeight: "20px" }}
                           noWrap
-                        >
+                          sx={{
+                            color: "text.disabled",
+                            display: "block",
+                            lineHeight: "20px"
+                          }}>
                           #{t.profile_id}
                         </Typography>
                       </TableCell>
@@ -1350,11 +1412,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                         </Typography>
                         <Typography
                           variant="caption"
-                          color="text.disabled"
-                          display="block"
-                          sx={{ lineHeight: "20px" }}
                           noWrap
-                        >
+                          sx={{
+                            color: "text.disabled",
+                            display: "block",
+                            lineHeight: "20px"
+                          }}>
                           {t.task_type === "js" || t.assertion_id ? "Custom" : "Default"}
                         </Typography>
                       </TableCell>
@@ -1370,12 +1433,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                         </Typography>
                         <Typography
                           variant="caption"
-                          color="text.secondary"
-                          display="block"
-                          sx={{ lineHeight: "20px" }}
                           noWrap
                           title={nextRunText}
-                        >
+                          sx={{
+                            color: "text.secondary",
+                            display: "block",
+                            lineHeight: "20px"
+                          }}>
                           {nextRunText}
                         </Typography>
                       </TableCell>
@@ -1422,12 +1486,13 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                         )}
                         <Typography
                           variant="caption"
-                          color="text.secondary"
-                          display="block"
-                          sx={{ lineHeight: "20px" }}
                           noWrap
                           title={t.last_message || ""}
-                        >
+                          sx={{
+                            color: "text.secondary",
+                            display: "block",
+                            lineHeight: "20px"
+                          }}>
                           {t.last_message || "-"}
                         </Typography>
                       </TableCell>
@@ -1442,7 +1507,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       </TableCell>
 
                       <TableCell align="right" sx={{ py: 1, verticalAlign: "middle" }}>
-                        <Stack direction="row" justifyContent="flex-end" spacing={0.25}>
+                        <Stack direction="row" spacing={0.25} sx={{
+                          justifyContent: "flex-end"
+                        }}>
                           <IconButton
                             size="small"
                             color={fav ? "warning" : "default"}
@@ -1623,7 +1690,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 onChange={(e) =>
                   setForm({
                     ...form,
-                    profile_id: e.target.value === "" ? "" : Number(e.target.value),
+                    profile_id: String(e.target.value) === "" ? "" : Number(e.target.value),
                   })
                 }
               >
@@ -1644,7 +1711,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                   onChange={(e) =>
                     setForm({
                       ...form,
-                      template_id: e.target.value === "" ? "" : Number(e.target.value),
+                      template_id: String(e.target.value) === "" ? "" : Number(e.target.value),
                     })
                   }
                 >
@@ -1668,7 +1735,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 minRows={8}
                 fullWidth
                 autoFocus
-                InputProps={{ sx: { fontFamily: "monospace", fontSize: "0.875rem" } }}
+                slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
                 helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, discarded after run), console, setTimeout, Promises, and env globals (prefer globalThis.env?.VAR over bare env.VAR for compatibility). Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure."
               />
             )}
@@ -1696,7 +1763,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                   onChange={(e) =>
                     setForm({
                       ...form,
-                      assertion_id: e.target.value === "" ? "" : Number(e.target.value),
+                      assertion_id: String(e.target.value) === "" ? "" : Number(e.target.value),
                     })
                   }
                 >
@@ -1742,9 +1809,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                   tags: Array.from(new Set(newValue.map((v) => v.trim()).filter(Boolean))),
                 })
               }
-              renderTags={(value, getTagProps) =>
+              renderValue={(value, getItemProps) =>
                 value.map((option, index) => (
-                  <Chip size="small" label={option} {...getTagProps({ index })} key={option} />
+                  <Chip size="small" label={option} {...getItemProps({ index })} key={option} />
                 ))
               }
               renderInput={(params) => (
@@ -1766,7 +1833,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               minRows={3}
               maxRows={8}
               fullWidth
-              InputProps={{ sx: { fontFamily: "monospace", fontSize: "0.875rem" } }}
+              slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
               helperText="Task-scope .env variables (KEY=VALUE). Merged with Profile Env (task overrides profile); task URL is auto-written to URL."
             />
 
@@ -1780,7 +1847,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
             <Accordion variant="outlined">
               <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-                <Typography variant="body2" fontWeight={600}>
+                <Typography variant="body2" sx={{
+                  fontWeight: 600
+                }}>
                   Advanced Options (Optional)
                 </Typography>
               </AccordionSummary>
@@ -1961,7 +2030,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         <DialogTitle>Cached Cookies — {cachedCookieDialog?.task.name}</DialogTitle>
         <DialogContent>
           {cachedCookieDialog?.loading && (
-            <Box display="flex" justifyContent="center" py={4}>
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "center",
+                py: 4
+              }}>
               <CircularProgress size={28} />
             </Box>
           )}
@@ -1989,12 +2063,20 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                   <Stack
                     direction="row"
                     spacing={1}
-                    flexWrap="wrap"
                     useFlexGap
-                    alignItems="center"
-                    justifyContent="space-between"
-                  >
-                    <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+                    sx={{
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between"
+                    }}>
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      useFlexGap
+                      sx={{
+                        flexWrap: "wrap",
+                        alignItems: "center"
+                      }}>
                       <Chip
                         size="small"
                         label={d.cache_cookie ? "Cache Cookie: Enabled" : "Cache Cookie: Disabled"}
@@ -2058,7 +2140,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                       {formattedJson}
                     </Box>
                   ) : (
-                    <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
+                    <Typography
+                      variant="body2"
+                      sx={{
+                        color: "text.secondary",
+                        py: 2
+                      }}>
                       No cached cookies stored for this task.
                     </Typography>
                   )}
@@ -2155,7 +2242,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 }
               }}
             />
-            <Typography variant="caption" color="text.secondary" sx={{ wordBreak: "break-all" }}>
+            <Typography
+              variant="caption"
+              sx={{
+                color: "text.secondary",
+                wordBreak: "break-all"
+              }}>
               Query: {currentQueryString ? `?${currentQueryString}` : "(default / all tasks)"}
             </Typography>
           </Stack>

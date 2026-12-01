@@ -94,12 +94,23 @@ export default function Assertions() {
 
   return (
     <Stack spacing={2.5}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1.5}>
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1.5
+        }}>
         <Box>
-          <Typography variant="h5" fontWeight={700}>
+          <Typography variant="h5" sx={{
+            fontWeight: 700
+          }}>
             Assertions
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             Reusable HTTP status &amp; response regex rules to verify whether check-in requests actually succeeded.
           </Typography>
         </Box>
@@ -135,7 +146,9 @@ export default function Assertions() {
               {assertions.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
-                    <Typography color="text.secondary">
+                    <Typography sx={{
+                      color: "text.secondary"
+                    }}>
                       No reusable assertions yet. Create one to share assertion rules across tasks.
                     </Typography>
                   </TableCell>
@@ -150,13 +163,22 @@ export default function Assertions() {
                   return (
                     <TableRow key={a.id}>
                       <TableCell>
-                        <Typography fontWeight={600}>{a.name}</Typography>
+                        <Typography sx={{
+                          fontWeight: 600
+                        }}>{a.name}</Typography>
                         {a.description && (
-                          <Typography variant="caption" color="text.secondary">
+                          <Typography variant="caption" sx={{
+                            color: "text.secondary"
+                          }}>
                             {a.description}
                           </Typography>
                         )}
-                        <Typography variant="caption" display="block" color="text.secondary">
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            display: "block",
+                            color: "text.secondary"
+                          }}>
                           Tasks: {taskCount}
                         </Typography>
                       </TableCell>
