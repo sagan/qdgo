@@ -115,7 +115,7 @@ func TestConvertHAR_VariablesHeadersAndDelay(t *testing.T) {
 		t.Errorf("expected Broken=false, got true")
 	}
 
-	// Verify JSDoc header title, @param annotations, and globalThis.env
+	// Verify JSDoc header title, @param annotations, and process.env
 	if !strings.Contains(res.Script, "* Test Site\n") {
 		t.Errorf("expected real template name in JSDoc header:\n%s", res.Script)
 	}
@@ -131,8 +131,8 @@ func TestConvertHAR_VariablesHeadersAndDelay(t *testing.T) {
 	if strings.Contains(res.Script, "@param {string} formhash") {
 		t.Errorf("extracted variable formhash should not be in @param:\n%s", res.Script)
 	}
-	if !strings.Contains(res.Script, `const url = globalThis.env?.url ?? "";`) {
-		t.Errorf("missing globalThis.env?.url:\n%s", res.Script)
+	if !strings.Contains(res.Script, `const url = process.env.url ?? "";`) {
+		t.Errorf("missing process.env.url:\n%s", res.Script)
 	}
 
 	// Verify standard headers and {{cookie}} dropped, custom variable headers kept

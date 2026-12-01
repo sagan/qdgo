@@ -440,12 +440,12 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 	for k, v := range envVars {
 		envObj.Set(k, v)
 	}
-	envObj.Set("PROFILE_ID", string(profile.ID))
+	envObj.Set("PROFILE_ID", fmt.Sprintf("%d", profile.ID))
 	envObj.Set("PROFILE_NAME", profile.Name)
 	envObj.Set("PROFILE_TLS", profile.TLSProfile)
 	envObj.Set("PROFILE_USER_AGENT", profile.UserAgent)
 	envObj.Set("PROFILE_ACCEPT_LANGUAGE", profile.AcceptLanguage)
-	envObj.Set("TASK_ID", string(task.ID))
+	envObj.Set("TASK_ID", fmt.Sprintf("%d", task.ID))
 	envObj.Set("TASK_NAME", task.Name)
 	envObj.Set("TASK_URL", task.URL)
 	processObj.Set("env", envObj)

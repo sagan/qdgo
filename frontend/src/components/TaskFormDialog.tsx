@@ -330,8 +330,8 @@ export default function TaskFormDialog({
             autoFocus={form.task_type === "url"}
             helperText={
               form.task_type === "js"
-                ? "Optional. Supports ${VAR} substitution and is exposed as globalThis.env?.URL."
-                : "Supports ${VAR} substitution and is also exposed as globalThis.env?.URL."
+                ? "Optional. Supports ${VAR} substitution and is exposed as process.env.URL."
+                : "Supports ${VAR} substitution and is also exposed as process.env.URL."
             }
           />
 

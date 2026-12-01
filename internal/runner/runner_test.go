@@ -543,11 +543,11 @@ func TestTaskEnvMergeURLOnceAndJSTemplate(t *testing.T) {
 		Type: "js",
 		Script: `
 (async () => {
-  if (!env.URL) throw new Error("missing env.URL");
-  const res = await fetch(env.URL, {
+  if (!process.env.URL) throw new Error("missing process.env.URL");
+  const res = await fetch(process.env.URL, {
     method: "POST",
-    headers: { "X-Target-URL": env.URL },
-    body: "token=" + env.TOKEN + "&url=" + env.URL
+    headers: { "X-Target-URL": process.env.URL },
+    body: "token=" + process.env.TOKEN + "&url=" + process.env.URL
   });
   if (!res.ok) throw new Error("status " + res.status);
   return 0;

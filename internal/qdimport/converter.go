@@ -16,37 +16,37 @@ import (
 // standardBrowserHeaders are automatically managed by qdgo's TLS fetch client
 // and are dropped during HAR import unless they contain Jinja variables.
 var standardBrowserHeaders = map[string]bool{
-	"host":                      true,
-	"connection":                true,
-	"keep-alive":                true,
-	"proxy-connection":          true,
-	"content-length":            true,
-	"transfer-encoding":         true,
-	"upgrade-insecure-requests": true,
-	"user-agent":                true,
-	"accept":                    true,
-	"accept-encoding":           true,
-	"accept-language":           true,
-	"accept-charset":            true,
-	"sec-ch-ua":                 true,
-	"sec-ch-ua-mobile":          true,
-	"sec-ch-ua-platform":        true,
-	"sec-ch-ua-arch":            true,
-	"sec-ch-ua-bitness":         true,
-	"sec-ch-ua-full-version":    true,
+	"host":                        true,
+	"connection":                  true,
+	"keep-alive":                  true,
+	"proxy-connection":            true,
+	"content-length":              true,
+	"transfer-encoding":           true,
+	"upgrade-insecure-requests":   true,
+	"user-agent":                  true,
+	"accept":                      true,
+	"accept-encoding":             true,
+	"accept-language":             true,
+	"accept-charset":              true,
+	"sec-ch-ua":                   true,
+	"sec-ch-ua-mobile":            true,
+	"sec-ch-ua-platform":          true,
+	"sec-ch-ua-arch":              true,
+	"sec-ch-ua-bitness":           true,
+	"sec-ch-ua-full-version":      true,
 	"sec-ch-ua-full-version-list": true,
-	"sec-ch-ua-model":           true,
-	"sec-ch-ua-platform-version": true,
-	"sec-fetch-site":            true,
-	"sec-fetch-mode":            true,
-	"sec-fetch-user":            true,
-	"sec-fetch-dest":            true,
-	"cache-control":             true,
-	"pragma":                    true,
-	"dnt":                       true,
-	"te":                        true,
-	"priority":                  true,
-	"sec-purpose":               true,
+	"sec-ch-ua-model":             true,
+	"sec-ch-ua-platform-version":  true,
+	"sec-fetch-site":              true,
+	"sec-fetch-mode":              true,
+	"sec-fetch-user":              true,
+	"sec-fetch-dest":              true,
+	"cache-control":               true,
+	"pragma":                      true,
+	"dnt":                         true,
+	"te":                          true,
+	"priority":                    true,
+	"sec-purpose":                 true,
 }
 
 // ParseHAR parses either QD's array-based HAR format or standard HAR 1.2 JSON (or base64-encoded JSON).
@@ -113,7 +113,7 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 	ctx := newTranspileCtx()
 
 	// Pass 1: Pre-register all extracted variables and loop variables so they are not
-	// misclassified as user-provided globalThis.env variables.
+	// misclassified as user-provided process.env variables.
 	for _, entry := range entries {
 		if entry.Checked != nil && !*entry.Checked {
 			continue
@@ -283,7 +283,7 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 
 	// User env variables
 	for _, v := range userVars {
-		inner.WriteString(fmt.Sprintf("const %s = globalThis.env?.%s ?? \"\";\n", v, v))
+		inner.WriteString(fmt.Sprintf("const %s = process.env.%s ?? \"\";\n", v, v))
 	}
 	if len(userVars) > 0 {
 		inner.WriteString("\n")
@@ -335,6 +335,8 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 	inner.WriteString(strings.Join(bodyLines, "\n"))
 
 	out.WriteString("(async () => {\n")
+	out.WriteString("  globalThis.process = globalThis.process || {};\n")
+	out.WriteString("  process.env = process.env || {};\n")
 	for _, line := range strings.Split(strings.TrimRight(inner.String(), "\n"), "\n") {
 		if line == "" {
 			out.WriteString("\n")

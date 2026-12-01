@@ -117,7 +117,7 @@ export default function TemplateFormDialog({
           )}
           {importNotice && !importNotice.broken && importNotice.variables.length > 0 && (
             <Alert severity="info">
-              Detected environment variables (<code>globalThis.env</code>):{" "}
+              Detected environment variables (<code>process.env</code>):{" "}
               <strong>{importNotice.variables.join(", ")}</strong>
             </Alert>
           )}

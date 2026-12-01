@@ -191,11 +191,11 @@ func TestJSTaskFetchCookiesEnvAndFingerprint(t *testing.T) {
 		ProfileID: p.ID,
 		Script: `
 			(async () => {
-				const res = await fetch(API_BASE + "/checkin", {
+				const res = await fetch(process.env.API_BASE + "/checkin", {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						"Authorization": "Bearer " + API_TOKEN
+						"Authorization": "Bearer " + process.env.API_TOKEN
 					},
 					body: JSON.stringify({ action: "sign" })
 				});
@@ -241,7 +241,7 @@ func TestJSTaskFetchCookiesEnvAndFingerprint(t *testing.T) {
 		ProfileID: p.ID,
 		Script: `
 			(async () => {
-				const res = await fetch(API_BASE + "/checkin", {
+				const res = await fetch(process.env.API_BASE + "/checkin", {
 					headers: { "Cookie": "sid=manual_override" }
 				});
 				return res.ok ? 0 : 1;
