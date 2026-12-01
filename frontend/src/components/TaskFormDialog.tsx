@@ -317,7 +317,7 @@ export default function TaskFormDialog({
               fullWidth
               autoFocus
               slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-              helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from Cookie Source and auto-updated by Set-Cookie, discarded after run), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure."
+              helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean } to update task env / persist CookieJar cookies."
             />
           )}
 
@@ -580,12 +580,6 @@ export default function TaskFormDialog({
                   }
                   label="Debug Mode (log full HTTP request/response)"
                 />
-                <FormControlLabel
-                  control={
-                    <Switch checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
-                  }
-                  label="Enabled"
-                />
               </Stack>
             </AccordionDetails>
           </Accordion>
@@ -598,18 +592,27 @@ export default function TaskFormDialog({
           </Alert>
         </Box>
       )}
-      <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button
-          variant="contained"
-          onClick={handleSave}
-          disabled={
-            form.profile_id === "" ||
-            (form.task_type === "js" ? form.template_id === "" && !form.script.trim() : !form.url.trim())
+      <DialogActions sx={{ justifyContent: "space-between", px: 3, pb: 2 }}>
+        <FormControlLabel
+          control={
+            <Switch checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           }
-        >
-          Save
-        </Button>
+          label="Enabled"
+          sx={{ ml: 0 }}
+        />
+        <Box sx={{ display: "flex", gap: 1 }}>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="contained"
+            onClick={handleSave}
+            disabled={
+              form.profile_id === "" ||
+              (form.task_type === "js" ? form.template_id === "" && !form.script.trim() : !form.url.trim())
+            }
+          >
+            Save
+          </Button>
+        </Box>
       </DialogActions>
     </Dialog>
   );

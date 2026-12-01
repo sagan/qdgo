@@ -753,7 +753,12 @@ func (r *Runner) resolveCookies(ctx context.Context, task store.Task, rawURL str
 		if err != nil {
 			return resolvedCookies{}, err
 		}
-		matched, err := cloudcookie.MatchCookiesForURL(payload, rawURL)
+		var matched []cloudcookie.SerializedCookie
+		if fromCache {
+			matched, err = cloudcookie.MatchCookiesForURLIgnoreExpiration(payload, rawURL)
+		} else {
+			matched, err = cloudcookie.MatchCookiesForURL(payload, rawURL)
+		}
 		if err != nil {
 			return resolvedCookies{}, err
 		}

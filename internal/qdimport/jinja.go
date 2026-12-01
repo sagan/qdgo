@@ -15,6 +15,7 @@ type transpileCtx struct {
 	userVars        map[string]bool
 	usedHelpers     map[string]bool
 	unsupportedAPIs map[string]string // functionName -> apiOrFuncName
+	notepadSlots    map[string]string // raw id_notepad -> "0", "1", ...
 	usesLoopMeta    bool
 }
 
@@ -25,7 +26,18 @@ func newTranspileCtx() *transpileCtx {
 		userVars:        make(map[string]bool),
 		usedHelpers:     make(map[string]bool),
 		unsupportedAPIs: make(map[string]string),
+		notepadSlots:    make(map[string]string),
 	}
+}
+
+func (c *transpileCtx) allocNotepadSlot(rawID string) string {
+	key := strings.TrimSpace(rawID)
+	if slot, ok := c.notepadSlots[key]; ok {
+		return slot
+	}
+	slot := strconv.Itoa(len(c.notepadSlots))
+	c.notepadSlots[key] = slot
+	return slot
 }
 
 func (c *transpileCtx) markUnsupported(fnName, rawName string) {

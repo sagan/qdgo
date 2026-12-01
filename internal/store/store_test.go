@@ -764,3 +764,94 @@ func TestStoreCASOptimisticLocking(t *testing.T) {
 		t.Fatalf("expected ErrConflict for stale task, got %v", err)
 	}
 }
+
+func TestFormatDotEnvMergeTaskEnvAndSelfCookieCache(t *testing.T) {
+	input := map[string]string{
+		"PLAIN":     "abc123",
+		"EMPTY":     "",
+		"SPACES":    "hello world",
+		"HASH":      "val # not comment",
+		"MULTILINE": "line1\nline2\"q\\s",
+	}
+	formatted := FormatDotEnv(input)
+	parsed, err := ParseDotEnv(formatted)
+	if err != nil {
+		t.Fatalf("ParseDotEnv(FormatDotEnv): %v\nformatted:\n%s", err, formatted)
+	}
+	for k, want := range input {
+		if parsed[k] != want {
+			t.Fatalf("round-trip mismatch for %s: got %q, want %q", k, parsed[k], want)
+		}
+	}
+
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	task := Task{
+		Name:      "merge-env-task",
+		TaskType:  "js",
+		ProfileID: profiles[0].ID,
+		Script:    "return 0;",
+		Env:       "# comment\nFOO=old\nKEEP=yes\n",
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	origUpdatedAt := task.UpdatedAt
+
+	time.Sleep(5 * time.Millisecond)
+	if err := st.MergeTaskEnv(task.ID, map[string]string{
+		"FOO": "new",
+		"BAR": "hello world",
+	}); err != nil {
+		t.Fatalf("MergeTaskEnv: %v", err)
+	}
+
+	got, err := st.GetTask(task.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if !got.UpdatedAt.After(origUpdatedAt) {
+		t.Fatalf("expected updated_at advanced after MergeTaskEnv (orig=%v, got=%v)", origUpdatedAt, got.UpdatedAt)
+	}
+	if err := st.UpdateTask(&task); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict when updating with pre-MergeTaskEnv updated_at, got %v", err)
+	}
+	gotEnv, err := ParseDotEnv(got.Env)
+	if err != nil {
+		t.Fatalf("ParseDotEnv(got.Env): %v", err)
+	}
+	if gotEnv["FOO"] != "new" || gotEnv["KEEP"] != "yes" || gotEnv["BAR"] != "hello world" {
+		t.Fatalf("unexpected merged env: %+v", gotEnv)
+	}
+
+	// Self-managed cookie cache (negative source ID) updates updated_at and should not be marked stale.
+	time.Sleep(5 * time.Millisecond)
+	if err := st.SetTaskCookieCache(task.ID, -1, `{"cookies":{}}`); err != nil {
+		t.Fatalf("SetTaskCookieCache(-1): %v", err)
+	}
+	gotAfterCookie, err := st.GetTask(task.ID)
+	if err != nil {
+		t.Fatalf("GetTask after cookie cache: %v", err)
+	}
+	if !gotAfterCookie.UpdatedAt.After(got.UpdatedAt) {
+		t.Fatalf("expected updated_at advanced after SetTaskCookieCache (prev=%v, got=%v)", got.UpdatedAt, gotAfterCookie.UpdatedAt)
+	}
+	if err := st.MarkTaskCookieCacheStale(task.ID); err != nil {
+		t.Fatalf("MarkTaskCookieCacheStale: %v", err)
+	}
+	csID, _, stale, err := st.GetTaskCookieCache(task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskCookieCache: %v", err)
+	}
+	if csID != -1 || stale {
+		t.Fatalf("expected csID=-1 and stale=false, got csID=%d stale=%v", csID, stale)
+	}
+}

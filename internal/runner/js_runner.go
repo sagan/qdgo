@@ -25,6 +25,7 @@ import (
 )
 
 const maxJSFetchBodyBytes = 10 * 1024 * 1024 // 10 MiB
+const selfManagedCookieSourceID int64 = -1
 
 type jsEventLoop struct {
 	mu      sync.Mutex
@@ -114,6 +115,7 @@ type cookieMatcher struct {
 	cookieSourceID   int64
 	cookieSourceSlot int32
 	fromCache        bool
+	selfCached       bool
 	payload          *cloudcookie.SlotDataPayload
 
 	mu             sync.Mutex
@@ -132,7 +134,7 @@ func (cm *cookieMatcher) collectedCookies() []cloudcookie.SerializedCookie {
 	return out
 }
 
-func seedJarFromPayload(jar http.CookieJar, payload *cloudcookie.SlotDataPayload) {
+func seedJarFromPayload(jar http.CookieJar, payload *cloudcookie.SlotDataPayload, ignoreExpiration bool) {
 	if jar == nil || payload == nil {
 		return
 	}
@@ -142,7 +144,7 @@ func seedJarFromPayload(jar http.CookieJar, payload *cloudcookie.SlotDataPayload
 			if c.Name == "" || c.Domain == "" {
 				continue
 			}
-			if !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 && *c.ExpirationDate <= nowUnix {
+			if !ignoreExpiration && !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 && *c.ExpirationDate <= nowUnix {
 				continue
 			}
 			host := cloudcookie.NormalizeDomain(c.Domain)
@@ -173,7 +175,7 @@ func seedJarFromPayload(jar http.CookieJar, payload *cloudcookie.SlotDataPayload
 			if !c.HostOnly && net.ParseIP(host) == nil {
 				hc.Domain = host
 			}
-			if !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
+			if !ignoreExpiration && !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
 				sec := int64(*c.ExpirationDate)
 				nsec := int64((*c.ExpirationDate - float64(sec)) * 1e9)
 				hc.Expires = time.Unix(sec, nsec)
@@ -185,6 +187,20 @@ func seedJarFromPayload(jar http.CookieJar, payload *cloudcookie.SlotDataPayload
 
 func (cm *cookieMatcher) ensureLoaded(ctx context.Context) error {
 	cm.once.Do(func() {
+		if cm.task.ID > 0 {
+			cachedCSID, cachedJSON, stale, err := cm.runner.store.GetTaskCookieCache(cm.task.ID)
+			if err == nil && !stale && cachedCSID < 0 && cachedJSON != "" {
+				var payload cloudcookie.SlotDataPayload
+				if json.Unmarshal([]byte(cachedJSON), &payload) == nil {
+					cm.hasCS = true
+					cm.fromCache = true
+					cm.selfCached = true
+					cm.payload = &payload
+					seedJarFromPayload(cm.jar, cm.payload, true)
+					return
+				}
+			}
+		}
 		csID := cm.profile.DefaultCookieSourceID
 		if csID == nil || *csID <= 0 {
 			return
@@ -247,7 +263,7 @@ func (cm *cookieMatcher) ensureLoaded(ctx context.Context) error {
 			cm.loadErr = fmt.Errorf("unsupported cookie source type %q", cs.Type)
 		}
 		if cm.loadErr == nil && cm.hasCS && cm.payload != nil {
-			seedJarFromPayload(cm.jar, cm.payload)
+			seedJarFromPayload(cm.jar, cm.payload, cm.fromCache)
 		}
 	})
 	return cm.loadErr
@@ -303,8 +319,25 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 		debugBuf    strings.Builder
 		lastStatus  int
 		cookiesUsed int
+		jarURLs     []*url.URL
+		jarURLSeen  = make(map[string]struct{})
 		stateMu     sync.Mutex
 	)
+
+	recordJarURL := func(u *url.URL) {
+		if u == nil || u.Host == "" {
+			return
+		}
+		key := u.Scheme + "://" + u.Host + u.Path
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		if _, ok := jarURLSeen[key]; ok {
+			return
+		}
+		jarURLSeen[key] = struct{}{}
+		uCopy := *u
+		jarURLs = append(jarURLs, &uCopy)
+	}
 
 	appendDebug := func(entry string) {
 		if !debugEnabled || entry == "" {
@@ -602,6 +635,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 						stateMu.Unlock()
 					}
 				}
+				recordJarURL(req.URL)
 
 				applyFetchBrowserHeaders(req, preset, profile, targetURL, "", userHeaders)
 
@@ -664,6 +698,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 				if resp.Request != nil && resp.Request.URL != nil {
 					finalURL = resp.Request.URL.String()
 					redirected = finalURL != targetURL
+					recordJarURL(resp.Request.URL)
 				} else {
 					finalURL = targetURL
 				}
@@ -766,8 +801,41 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 		}
 	}
 
-	ok, msg := evalJSReturnValue(val)
-	if ok {
+	ret := evalJSReturnValue(val)
+	if len(ret.UpdateEnv) > 0 && task.ID > 0 {
+		if err := r.store.MergeTaskEnv(task.ID, ret.UpdateEnv); err != nil {
+			ret.Message = fmt.Sprintf("%s (update_env error: %v)", ret.Message, err)
+		}
+	}
+	if ret.UpdateCookies && task.ID > 0 {
+		_ = cm.ensureLoaded(runCtx)
+		if cm.selfCached && cm.payload != nil {
+			for _, list := range cm.payload.Cookies {
+				for _, c := range list {
+					host := cloudcookie.NormalizeDomain(c.Domain)
+					if host == "" {
+						continue
+					}
+					scheme := "http"
+					if c.Secure {
+						scheme = "https"
+					}
+					p := c.Path
+					if p == "" {
+						p = "/"
+					}
+					recordJarURL(&url.URL{Scheme: scheme, Host: host, Path: p})
+				}
+			}
+		}
+		stateMu.Lock()
+		urlsSnap := append([]*url.URL(nil), jarURLs...)
+		stateMu.Unlock()
+		payload := buildJarCookiePayload(jar, urlsSnap)
+		if b, err := json.Marshal(payload); err == nil {
+			_ = r.store.SetTaskCookieCache(task.ID, selfManagedCookieSourceID, string(b))
+		}
+	} else if ret.Success {
 		if task.CacheCookie && cm.isCloudCookie && !cm.fromCache && cm.payload != nil {
 			r.saveTaskCookieCache(task.ID, cm.cookieSourceID, cm.payload, cm.collectedCookies())
 		}
@@ -779,10 +847,10 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 		snippet = fmt.Sprintf("last HTTP status: %d", lastStatus)
 	}
 	return finish(jsRunResult{
-		Success:     ok,
+		Success:     ret.Success,
 		HTTPStatus:  lastStatus,
 		CookiesUsed: cookiesUsed,
-		Message:     msg,
+		Message:     ret.Message,
 		Snippet:     snippet,
 		DebugLog:    debugBuf.String(),
 	})
@@ -870,10 +938,50 @@ func skipTriviaAndSemicolons(s string, start, limit int) int {
 	return i
 }
 
-func evalJSReturnValue(val goja.Value) (bool, string) {
+type jsReturnEval struct {
+	Success       bool
+	Message       string
+	UpdateEnv     map[string]string
+	UpdateCookies bool
+}
+
+func evalJSReturnValue(val goja.Value) jsReturnEval {
 	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
-		return true, "JS completed"
+		return jsReturnEval{Success: true, Message: "JS completed"}
 	}
+	if obj, ok := val.(*goja.Object); ok && obj.ClassName() == "Object" {
+		res := jsReturnEval{Success: true, Message: "JS completed"}
+		if exitVal := obj.Get("exit_status"); exitVal != nil && !goja.IsUndefined(exitVal) && !goja.IsNull(exitVal) {
+			res.Success, res.Message = evalJSExitCode(exitVal)
+		}
+		if envVal := obj.Get("update_env"); envVal != nil && !goja.IsUndefined(envVal) && !goja.IsNull(envVal) {
+			if envObj, ok := envVal.(*goja.Object); ok {
+				keys := envObj.Keys()
+				if len(keys) > 0 {
+					res.UpdateEnv = make(map[string]string, len(keys))
+					for _, k := range keys {
+						v := envObj.Get(k)
+						if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+							continue
+						}
+						res.UpdateEnv[k] = v.String()
+					}
+				}
+			}
+		}
+		if cookieVal := obj.Get("update_cookies"); cookieVal != nil && !goja.IsUndefined(cookieVal) && !goja.IsNull(cookieVal) {
+			res.UpdateCookies = cookieVal.ToBoolean()
+		}
+		return res
+	}
+	ok, msg := evalJSExitCode(val)
+	if !ok || strings.HasPrefix(msg, "JS exited with") {
+		return jsReturnEval{Success: ok, Message: msg}
+	}
+	return jsReturnEval{Success: true, Message: "JS completed"}
+}
+
+func evalJSExitCode(val goja.Value) (bool, string) {
 	switch v := val.Export().(type) {
 	case int64:
 		if v == 0 {
@@ -893,6 +1001,48 @@ func evalJSReturnValue(val goja.Value) (bool, string) {
 	default:
 		return true, "JS completed"
 	}
+}
+
+func buildJarCookiePayload(jar http.CookieJar, urls []*url.URL) *cloudcookie.SlotDataPayload {
+	payload := &cloudcookie.SlotDataPayload{
+		Cookies: make(map[string][]cloudcookie.SerializedCookie),
+	}
+	type cookieKey struct {
+		domain string
+		name   string
+	}
+	seen := make(map[cookieKey]struct{})
+	count := 0
+	for _, u := range urls {
+		if u == nil {
+			continue
+		}
+		host := cloudcookie.NormalizeDomain(u.Hostname())
+		if host == "" {
+			continue
+		}
+		for _, c := range jar.Cookies(u) {
+			if c.Name == "" {
+				continue
+			}
+			k := cookieKey{domain: host, name: c.Name}
+			if _, exists := seen[k]; exists {
+				continue
+			}
+			seen[k] = struct{}{}
+			payload.Cookies[host] = append(payload.Cookies[host], cloudcookie.SerializedCookie{
+				Name:    c.Name,
+				Value:   c.Value,
+				Domain:  host,
+				Path:    "/",
+				Session: true,
+			})
+			count++
+		}
+	}
+	payload.CookieCount = count
+	payload.DomainCount = len(payload.Cookies)
+	return payload
 }
 
 func formatGojaValue(vm *goja.Runtime, v goja.Value) string {

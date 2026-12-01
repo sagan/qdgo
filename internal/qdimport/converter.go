@@ -256,7 +256,11 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 		indent--
 		emit("}")
 	}
-	emit("return 0;")
+	if ctx.usedHelpers["_qdApiNotepad"] {
+		emit("return Object.keys(_qdUpdateEnv).length > 0 ? { exit_status: 0, update_env: _qdUpdateEnv } : 0;")
+	} else {
+		emit("return 0;")
+	}
 
 	// Pass 3: Assemble final JS script
 	userVars := ctx.sortedUserVars()
@@ -307,6 +311,9 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 	// Loop metadata vars if used
 	if ctx.usesLoopMeta {
 		inner.WriteString("let loop_length = \"0\", loop_index = \"0\", loop_index0 = \"0\", loop_revindex = \"0\", loop_revindex0 = \"0\", loop_first = \"False\", loop_last = \"False\", loop_depth = \"0\", loop_depth0 = \"0\";\n\n")
+	}
+	if ctx.usedHelpers["_qdApiNotepad"] {
+		inner.WriteString("const _qdUpdateEnv = {};\n\n")
 	}
 
 	// Unsupported dummy functions
@@ -484,7 +491,12 @@ func transpileAPIStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(stri
 	}
 
 	// Build params object from query string and form-urlencoded body
-	paramsExpr := buildAPIParamsObject(ctx, rawQuery, bodyStr)
+	var paramsExpr string
+	if apiPath == "util/toolbox/notepad" {
+		paramsExpr = buildNotepadParamsObject(ctx, rawQuery, bodyStr)
+	} else {
+		paramsExpr = buildAPIParamsObject(ctx, rawQuery, bodyStr)
+	}
 
 	var helperName string
 	switch apiPath {
@@ -498,6 +510,8 @@ func transpileAPIStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(stri
 		helperName = "_qdApiStrReplace"
 	case "util/timestamp":
 		helperName = "_qdApiTimestamp"
+	case "util/toolbox/notepad":
+		helperName = "_qdApiNotepad"
 	case "util/dddd/ocr":
 		ctx.markUnsupported("ocr", "api://util/dddd/ocr")
 		emit("ocr();")
@@ -577,6 +591,37 @@ func buildAPIParamsObject(ctx *transpileCtx, rawQuery, bodyStr string) string {
 	}
 	sort.Strings(keys)
 	var pairs []string
+	for _, k := range keys {
+		pairs = append(pairs, fmt.Sprintf("%s: %s", strconv.Quote(k), ctx.transpileTemplateString(merged[k])))
+	}
+	return "{ " + strings.Join(pairs, ", ") + " }"
+}
+
+func buildNotepadParamsObject(ctx *transpileCtx, rawQuery, bodyStr string) string {
+	merged := make(map[string]string)
+	for k, v := range parseRawQueryPairs(rawQuery) {
+		if k == "email" || k == "pwd" {
+			continue
+		}
+		merged[k] = v
+	}
+	if bodyStr != "" {
+		for k, v := range parseRawQueryPairs(bodyStr) {
+			if k == "email" || k == "pwd" {
+				continue
+			}
+			merged[k] = v
+		}
+	}
+	slot := ctx.allocNotepadSlot(merged["id_notepad"])
+	delete(merged, "id_notepad")
+
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pairs := []string{fmt.Sprintf("%s: %s", strconv.Quote("id_notepad"), strconv.Quote(slot))}
 	for _, k := range keys {
 		pairs = append(pairs, fmt.Sprintf("%s: %s", strconv.Quote(k), ctx.transpileTemplateString(merged[k])))
 	}

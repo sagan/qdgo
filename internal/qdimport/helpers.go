@@ -59,6 +59,7 @@ var helperOrder = []string{
 	"_qdApiRegex",
 	"_qdApiStrReplace",
 	"_qdApiTimestamp",
+	"_qdApiNotepad",
 }
 
 var helperCode = map[string]string{
@@ -469,6 +470,21 @@ var helperCode = map[string]string{
 
 	"_qdApiTimestamp": `function _qdApiTimestamp(params) {
   return JSON.stringify({ "时间戳": _qdTimestamp("int"), "时间": _qdDateTime(1, 1, 0) });
+}`,
+
+	"_qdApiNotepad": `function _qdApiNotepad(params) {
+  const id = String(params.id_notepad ?? "0").trim() || "0";
+  const envKey = "NOTEPAD_" + id;
+  const f = String(params.f ?? "read").toLowerCase();
+  if (f === "write") {
+    const data = String(params.data ?? "");
+    _qdUpdateEnv[envKey] = data;
+    return "写入成功";
+  }
+  if (Object.prototype.hasOwnProperty.call(_qdUpdateEnv, envKey)) {
+    return _qdUpdateEnv[envKey];
+  }
+  return String(process.env[envKey] ?? "");
 }`,
 }
 

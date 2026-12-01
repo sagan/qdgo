@@ -1216,7 +1216,6 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                             fontWeight: 600,
                             fontFamily: "monospace",
                             lineHeight: "20px",
-
                             color:
                               t.last_status === "success"
                                 ? "success.main"
@@ -1250,7 +1249,6 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           sx={{
                             fontWeight: 600,
                             lineHeight: "20px",
-
                             color:
                               t.last_status === "success"
                                 ? "success.main"
@@ -1488,7 +1486,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                             fontSize: "0.8125rem",
                             lineHeight: "20px",
                             height: "40px",
-                            color: t.note ? "text.secondary" : "text.disabled",
+                            color:
+                              t.last_status === "success"
+                                ? "success.main"
+                                : t.last_status === "failed"
+                                  ? "error.main"
+                                  : "text.secondary",
                           }}
                           title={t.note || t.name || ""}
                         >

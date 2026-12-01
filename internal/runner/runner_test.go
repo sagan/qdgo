@@ -399,8 +399,8 @@ func TestRunnerTaskCookieCache(t *testing.T) {
 	}
 
 	r := NewRunner(st, nil)
-	// Seed cache for task1
-	if err := st.SetTaskCookieCache(task1.ID, cs.ID, `{"cookies":{"127.0.0.1":[{"name":"sid","value":"cached123","domain":"127.0.0.1","path":"/"}]}}`); err != nil {
+	// Seed cache for task1 with an expirationDate in the past; cached cookies must ignore expirationDate.
+	if err := st.SetTaskCookieCache(task1.ID, cs.ID, `{"cookies":{"127.0.0.1":[{"name":"sid","value":"cached123","domain":"127.0.0.1","path":"/","expirationDate":1000}]}}`); err != nil {
 		t.Fatal(err)
 	}
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sagan/qdgo/internal/store"
 )
@@ -547,5 +548,253 @@ func TestJSFetchSanitizesHeaderNewlines(t *testing.T) {
 	}
 	if gotReferer != "https://cnlang.org/forum-40-1.html" {
 		t.Fatalf("expected sanitized Referer header, got %q", gotReferer)
+	}
+}
+
+func TestJSTaskCachedCookieIgnoresExpirationAndRespectsDelete(t *testing.T) {
+	var seenCookies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenCookies = append(seenCookies, r.URL.Path+":"+r.Header.Get("Cookie"))
+		switch r.URL.Path {
+		case "/step1":
+			// Delete sid for this session via Set-Cookie Max-Age=0
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "", Path: "/", MaxAge: -1})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("step1"))
+		case "/step2":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(r.Header.Get("Cookie")))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Unreachable CloudCookie server: only succeeds if cached cookies are used.
+	cs := store.CookieSource{
+		Name:      "CloudCookie",
+		Type:      "cloudcookie",
+		ServerURL: "http://127.0.0.1:1",
+		E2EKey:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Slot:      1,
+	}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	p := profiles[0]
+	p.DefaultCookieSourceID = &cs.ID
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+
+	task := store.Task{
+		Name:        "JS Cached Cookie Expiration",
+		TaskType:    "js",
+		ProfileID:   p.ID,
+		CacheCookie: true,
+		Script: `
+			(async () => {
+				const r1 = await fetch("` + srv.URL + `/step1");
+				if (r1.status !== 200) return 1;
+				const r2 = await fetch("` + srv.URL + `/step2");
+				const b2 = await r2.text();
+				if (b2 !== "keep=yes") {
+					console.log("expected only keep=yes after Set-Cookie deletion, got:", b2);
+					return 2;
+				}
+				return 0;
+			})()
+		`,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both cached cookies have expirationDate in the past (1000).
+	cachedJSON := `{"cookies":{"127.0.0.1":[` +
+		`{"name":"sid","value":"expired_but_cached","domain":"127.0.0.1","path":"/","expirationDate":1000},` +
+		`{"name":"keep","value":"yes","domain":"127.0.0.1","path":"/","expirationDate":1000}` +
+		`]}}`
+	if err := st.SetTaskCookieCache(task.ID, cs.ID, cachedJSON); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	log1, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask 1: %v", err)
+	}
+	if log1.Status != "success" {
+		t.Fatalf("expected run 1 success, got %+v (seen=%v)", log1, seenCookies)
+	}
+	if len(seenCookies) < 2 || !strings.Contains(seenCookies[0], "sid=expired_but_cached") || !strings.Contains(seenCookies[0], "keep=yes") {
+		t.Fatalf("expected step1 to receive both expired cached cookies, got %v", seenCookies)
+	}
+
+	// Second run must still seed sid from the task's cached cookies (deletion was session-scoped).
+	seenCookies = nil
+	log2, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask 2: %v", err)
+	}
+	if log2.Status != "success" {
+		t.Fatalf("expected run 2 success, got %+v (seen=%v)", log2, seenCookies)
+	}
+	if len(seenCookies) < 2 || !strings.Contains(seenCookies[0], "sid=expired_but_cached") {
+		t.Fatalf("expected run 2 step1 to still receive sid from cache, got %v", seenCookies)
+	}
+}
+
+func TestJSTaskReturnObjectUpdateEnvAndCookies(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	var (
+		mu          sync.Mutex
+		runCount    int
+		seenCookies []string
+		seenTokens  []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		runCount++
+		seenCookies = append(seenCookies, r.Header.Get("Cookie"))
+		seenTokens = append(seenTokens, r.Header.Get("X-Token"))
+
+		switch r.URL.Path {
+		case "/step1":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "v1", Path: "/", HttpOnly: true})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok1"))
+		case "/step2":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "v2", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok2"))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok3"))
+		}
+	}))
+	defer srv.Close()
+
+	p := store.Profile{
+		Name:       "js-state-profile",
+		TLSProfile: "latest",
+	}
+	if err := st.CreateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+
+	script := `
+const step = process.env.STEP || "1";
+const path = step === "1" ? "/step1" : (step === "2" ? "/step2" : "/step3");
+await fetch(process.env.URL + path, {
+  headers: { "X-Token": process.env.TOKEN || "" }
+});
+if (step === "1") {
+  return {
+    update_env: { TOKEN: "tok_2", STEP: "2" },
+    update_cookies: true
+  };
+}
+if (step === "2") {
+  return {
+    exit_status: 2,
+    update_env: { TOKEN: "tok_3", STEP: "3" },
+    update_cookies: true
+  };
+}
+return { exit_status: 0 };
+`
+	task := store.Task{
+		Name:        "js-return-object-test",
+		TaskType:    "js",
+		ProfileID:   p.ID,
+		URL:         srv.URL,
+		Script:      script,
+		Env:         "TOKEN=tok_1\nKEEP=yes\n",
+		CacheCookie: true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+	origUpdatedAt := task.UpdatedAt
+
+	r := NewRunner(st, nil)
+
+	// Run 1: exit_status omitted -> defaults to 0 (success), updates env & cookies.
+	time.Sleep(5 * time.Millisecond)
+	log1, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask 1: %v", err)
+	}
+	if log1.Status != "success" {
+		t.Fatalf("expected run 1 success, got %+v", log1)
+	}
+	csID, _, stale, err := st.GetTaskCookieCache(task.ID)
+	if err != nil || csID != -1 || stale {
+		t.Fatalf("after run 1 expected csID=-1 stale=false, got csID=%d stale=%v err=%v", csID, stale, err)
+	}
+	gotTask, err := st.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotTask.UpdatedAt.After(origUpdatedAt) {
+		t.Fatalf("expected updated_at advanced (%v -> %v)", origUpdatedAt, gotTask.UpdatedAt)
+	}
+	env1, err := store.ParseDotEnv(gotTask.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env1["TOKEN"] != "tok_2" || env1["STEP"] != "2" || env1["KEEP"] != "yes" {
+		t.Fatalf("unexpected env after run 1: %+v", env1)
+	}
+
+	// Run 2: receives sid=v1 & TOKEN=tok_2, returns exit_status=2 (failed) with update_env & update_cookies=true.
+	log2, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask 2: %v", err)
+	}
+	if log2.Status != "failed" {
+		t.Fatalf("expected run 2 failed, got %+v", log2)
+	}
+	csID, _, stale, err = st.GetTaskCookieCache(task.ID)
+	if err != nil || csID != -1 || stale {
+		t.Fatalf("after run 2 expected csID=-1 stale=false even on failure, got csID=%d stale=%v err=%v", csID, stale, err)
+	}
+
+	// Run 3: receives updated sid=v2 & TOKEN=tok_3, returns exit_status=0.
+	log3, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask 3: %v", err)
+	}
+	if log3.Status != "success" {
+		t.Fatalf("expected run 3 success, got %+v", log3)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if runCount != 3 {
+		t.Fatalf("expected 3 HTTP requests, got %d", runCount)
+	}
+	if seenTokens[0] != "tok_1" || seenTokens[1] != "tok_2" || seenTokens[2] != "tok_3" {
+		t.Fatalf("unexpected token sequence: %v", seenTokens)
+	}
+	if seenCookies[0] != "" || !strings.Contains(seenCookies[1], "sid=v1") || !strings.Contains(seenCookies[2], "sid=v2") {
+		t.Fatalf("unexpected cookie sequence: %v", seenCookies)
 	}
 }

@@ -268,3 +268,73 @@ func TestConvertHAR_SanitizesHeaderNewlines(t *testing.T) {
 		t.Fatalf("expected sanitized X-Custom header, got:\n%s", res.Script)
 	}
 }
+
+func TestConvertToolboxNotepad(t *testing.T) {
+	harJSON := `[
+		{
+			"comment": "Read Saved Refresh Token",
+			"request": {
+				"method": "POST",
+				"url": "api://util/toolbox/notepad",
+				"data": "email={{qd_email|urlencode}}&pwd={{md5(qd_pwd)|urlencode}}&id_notepad={{notepad_id}}&f=read"
+			},
+			"rule": {
+				"failed_asserts": [{"re": "记事本不存在", "from": "content"}],
+				"extract_variables": [{"name": "refresh_token", "re": "^(.+)$", "from": "content"}]
+			}
+		},
+		{
+			"comment": "Fallback",
+			"request": {
+				"method": "POST",
+				"url": "api://util/urldecode",
+				"data": "content={{refresh_token|default(init_refresh_token, true)}}"
+			},
+			"rule": {
+				"success_asserts": [{"re": "200", "from": "status"}],
+				"extract_variables": [{"name": "refresh_token", "re": "\"转换后\": \"(.*)\"", "from": "content"}]
+			}
+		},
+		{
+			"comment": "Save Rotated Refresh Token",
+			"request": {
+				"method": "POST",
+				"url": "api://util/toolbox/notepad",
+				"data": "email={{qd_email|urlencode}}&pwd={{md5(qd_pwd)|urlencode}}&id_notepad={{notepad_id}}&f=write&data={{refresh_token|urlencode}}"
+			},
+			"rule": {
+				"success_asserts": [{"re": "200", "from": "status"}]
+			}
+		},
+		{
+			"comment": "Read Second Notepad",
+			"request": {
+				"method": "POST",
+				"url": "api://util/toolbox/notepad",
+				"data": "id_notepad={{other_notepad}}&f=read"
+			}
+		}
+	]`
+	entries, err := ParseHAR([]byte(harJSON))
+	if err != nil {
+		t.Fatalf("ParseHAR failed: %v", err)
+	}
+	res, err := ConvertHAR(entries, ConvertOptions{Name: "Notepad Test"})
+	if err != nil {
+		t.Fatalf("ConvertHAR failed: %v", err)
+	}
+	if len(res.UnsupportedAPIs) != 0 {
+		t.Fatalf("expected no unsupported APIs, got %v", res.UnsupportedAPIs)
+	}
+	for _, envVar := range res.Variables {
+		if envVar == "qd_email" || envVar == "qd_pwd" || envVar == "notepad_id" || envVar == "other_notepad" {
+			t.Fatalf("expected qd_email/qd_pwd/notepad_id/other_notepad ignored, got Variables=%v", res.Variables)
+		}
+	}
+	if !strings.Contains(res.Script, `"id_notepad": "0"`) || !strings.Contains(res.Script, `"id_notepad": "1"`) {
+		t.Fatalf("expected sequential notepad IDs 0 and 1 in script:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, "_qdApiNotepad") || !strings.Contains(res.Script, "update_env: _qdUpdateEnv") {
+		t.Fatalf("expected _qdApiNotepad and update_env in script:\n%s", res.Script)
+	}
+}

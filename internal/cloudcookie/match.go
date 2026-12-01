@@ -21,6 +21,16 @@ func NormalizeDomain(domain string) string {
 
 // MatchCookiesForURL filters non-expired cookies matching the URL per RFC 6265.
 func MatchCookiesForURL(payload *SlotDataPayload, rawURL string) ([]SerializedCookie, error) {
+	return matchCookiesForURL(payload, rawURL, false)
+}
+
+// MatchCookiesForURLIgnoreExpiration filters cookies matching the URL per RFC 6265
+// without rejecting cookies whose ExpirationDate is in the past (e.g. cached cookies).
+func MatchCookiesForURLIgnoreExpiration(payload *SlotDataPayload, rawURL string) ([]SerializedCookie, error) {
+	return matchCookiesForURL(payload, rawURL, true)
+}
+
+func matchCookiesForURL(payload *SlotDataPayload, rawURL string, ignoreExpiration bool) ([]SerializedCookie, error) {
 	if payload == nil {
 		return nil, fmt.Errorf("slot payload is nil")
 	}
@@ -54,7 +64,7 @@ func MatchCookiesForURL(payload *SlotDataPayload, rawURL string) ([]SerializedCo
 			if c.Secure && scheme != "https" {
 				continue
 			}
-			if isExpired(c, nowUnix) {
+			if !ignoreExpiration && isExpired(c, nowUnix) {
 				continue
 			}
 			matched = append(matched, c)

@@ -1309,6 +1309,14 @@ func (s *Store) GetTaskCookieCache(taskID int64) (int64, string, bool, error) {
 }
 
 func (s *Store) SetTaskCookieCache(taskID int64, cookieSourceID int64, cookiesJSON string) error {
+	if cookieSourceID < 0 {
+		_, err := s.db.Exec(`
+			UPDATE tasks
+			SET cached_cookie_source_id = ?, cached_cookies_json = ?, cached_cookie_stale = 0, updated_at = ?
+			WHERE id = ?
+		`, cookieSourceID, cookiesJSON, time.Now().UTC(), taskID)
+		return err
+	}
 	_, err := s.db.Exec(`
 		UPDATE tasks
 		SET cached_cookie_source_id = ?, cached_cookies_json = ?, cached_cookie_stale = 0
@@ -1321,9 +1329,47 @@ func (s *Store) MarkTaskCookieCacheStale(taskID int64) error {
 	_, err := s.db.Exec(`
 		UPDATE tasks
 		SET cached_cookie_stale = 1
-		WHERE id = ? AND cached_cookies_json != ''
+		WHERE id = ? AND cached_cookies_json != '' AND cached_cookie_source_id >= 0
 	`, taskID)
 	return err
+}
+
+// MergeTaskEnv merges updates into a task's env field and updates updated_at.
+func (s *Store) MergeTaskEnv(taskID int64, updates map[string]string) error {
+	if taskID <= 0 || len(updates) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentEnv string
+	err = tx.QueryRow(`SELECT env FROM tasks WHERE id = ?`, taskID).Scan(&currentEnv)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	merged, err := ParseDotEnv(currentEnv)
+	if err != nil {
+		return err
+	}
+	for k, v := range updates {
+		key := strings.TrimSpace(k)
+		if key == "" || strings.ContainsAny(key, "=\r\n") {
+			continue
+		}
+		merged[key] = v
+	}
+
+	if _, err := tx.Exec(`UPDATE tasks SET env = ?, updated_at = ? WHERE id = ?`, FormatDotEnv(merged), time.Now().UTC(), taskID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ClearTaskCookieCache(taskID int64) error {
@@ -1917,4 +1963,46 @@ func ParseDotEnv(raw string) (map[string]string, error) {
 		out[key] = val
 	}
 	return out, nil
+}
+
+// FormatDotEnv serializes a key-value map into .env format deterministically.
+func FormatDotEnv(vars map[string]string) string {
+	if len(vars) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(formatDotEnvValue(vars[k]))
+	}
+	return b.String()
+}
+
+func formatDotEnvValue(val string) string {
+	if val == "" {
+		return ""
+	}
+	needsQuote := strings.TrimSpace(val) != val ||
+		strings.ContainsAny(val, " \t\r\n\"'\\#")
+	if !needsQuote {
+		return val
+	}
+	replacer := strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		"\n", `\n`,
+		"\r", `\r`,
+		"\t", `\t`,
+	)
+	return `"` + replacer.Replace(val) + `"`
 }

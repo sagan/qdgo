@@ -466,7 +466,7 @@ func (r *Runner) runRealBrowserTask(
 			} else {
 				item["domain"] = c.Domain
 			}
-			if !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
+			if !cookieRes.FromCache && !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
 				item["expires"] = *c.ExpirationDate
 			}
 			cdpCookies = append(cdpCookies, item)
