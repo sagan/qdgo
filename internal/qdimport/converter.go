@@ -602,24 +602,27 @@ func transpileHTTPStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(str
 	// Filter and classify headers
 	var keptHeaders []HARNameValue
 	for _, h := range entry.Request.Headers {
-		lowerName := strings.ToLower(strings.TrimSpace(h.Name))
+		cleanName := sanitizeHeaderField(h.Name)
+		lowerName := strings.ToLower(cleanName)
 		if lowerName == "" || strings.HasPrefix(lowerName, ":") {
 			// Skip HTTP/2 pseudo-headers (:authority, :method, :path, :scheme)
 			continue
 		}
+		cleanVal := sanitizeHeaderField(h.Value)
+		cleanHeader := HARNameValue{Name: cleanName, Value: cleanVal}
 		if lowerName == "cookie" {
-			if isOnlyCookieVar(h.Value) {
+			if isOnlyCookieVar(cleanVal) {
 				// Drop Cookie: {{cookie}} — qdgo's fetch() injects cookies automatically from CookieJar.
 				continue
 			}
-			keptHeaders = append(keptHeaders, h)
+			keptHeaders = append(keptHeaders, cleanHeader)
 			continue
 		}
-		if standardBrowserHeaders[lowerName] && !hasJinjaExpr(h.Value) {
+		if standardBrowserHeaders[lowerName] && !hasJinjaExpr(cleanVal) {
 			// Drop standard browser headers that don't reference variables.
 			continue
 		}
-		keptHeaders = append(keptHeaders, h)
+		keptHeaders = append(keptHeaders, cleanHeader)
 	}
 
 	bodyStr := extractRequestBody(entry.Request)
@@ -740,4 +743,11 @@ func emitRuleChecks(ctx *transpileCtx, rule *HARRule, statusExpr, textVar, hdrVa
 			emit("if (__log__) console.log(__log__);")
 		}
 	}
+}
+
+// sanitizeHeaderField removes CR, LF, and NUL characters and trims surrounding whitespace
+// so imported HAR headers never emit invalid HTTP header values.
+func sanitizeHeaderField(s string) string {
+	s = strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(s)
+	return strings.TrimSpace(s)
 }

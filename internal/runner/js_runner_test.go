@@ -499,3 +499,53 @@ func TestJSTaskAsyncIIFE(t *testing.T) {
 		})
 	}
 }
+
+func TestJSFetchSanitizesHeaderNewlines(t *testing.T) {
+	var gotReferer string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReferer = r.Header.Get("Referer")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	task := store.Task{
+		Name:      "Fetch Header Newline",
+		TaskType:  "js",
+		ProfileID: profiles[0].ID,
+		Script: `
+			(async () => {
+				const res = await fetch("` + srv.URL + `", {
+					method: "GET",
+					headers: { "referer": "https://cnlang.org/forum-40-1.html\n" }
+				});
+				return res.status === 200 ? 0 : 1;
+			})()
+		`,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	logEntry, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if logEntry.Status != "success" {
+		t.Fatalf("expected success, got %+v", logEntry)
+	}
+	if gotReferer != "https://cnlang.org/forum-40-1.html" {
+		t.Fatalf("expected sanitized Referer header, got %q", gotReferer)
+	}
+}

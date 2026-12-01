@@ -1490,9 +1490,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                             height: "40px",
                             color: t.note ? "text.secondary" : "text.disabled",
                           }}
-                          title={t.note || ""}
+                          title={t.note || t.name || ""}
                         >
-                          {t.note || "-"}
+                          {t.note || t.name || "-"}
                         </Box>
                       </TableCell>
                     </TableRow>

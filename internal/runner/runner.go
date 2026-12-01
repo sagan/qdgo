@@ -807,14 +807,14 @@ func applyBrowserHeaders(req *http.Request, preset tlsPreset, profile store.Prof
 
 	// Profile custom headers
 	for k, v := range profile.CustomHeaders {
-		if strings.TrimSpace(k) != "" {
-			req.Header.Set(k, v)
+		if cleanKey := sanitizeHTTPHeaderText(k); cleanKey != "" {
+			req.Header.Set(cleanKey, sanitizeHTTPHeaderText(v))
 		}
 	}
 	// Task-level header overrides
 	for k, v := range task.Headers {
-		if strings.TrimSpace(k) != "" {
-			req.Header.Set(k, v)
+		if cleanKey := sanitizeHTTPHeaderText(k); cleanKey != "" {
+			req.Header.Set(cleanKey, sanitizeHTTPHeaderText(v))
 		}
 	}
 
@@ -835,6 +835,13 @@ func applyBrowserHeaders(req *http.Request, preset tlsPreset, profile store.Prof
 		"accept-language",
 		"cookie",
 	}
+}
+
+// sanitizeHTTPHeaderText strips CR, LF, and NUL characters and trims whitespace
+// so Go's HTTP client does not reject header values imported from templates or extracted dynamically.
+func sanitizeHTTPHeaderText(s string) string {
+	s = strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(s)
+	return strings.TrimSpace(s)
 }
 
 func formatHeaders(h http.Header) string {

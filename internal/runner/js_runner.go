@@ -1016,13 +1016,13 @@ func applyFetchBrowserHeaders(
 	}
 
 	for k, v := range profile.CustomHeaders {
-		if strings.TrimSpace(k) != "" {
-			req.Header.Set(k, v)
+		if cleanKey := sanitizeHTTPHeaderText(k); cleanKey != "" {
+			req.Header.Set(cleanKey, sanitizeHTTPHeaderText(v))
 		}
 	}
 	for k, v := range userHeaders {
-		if strings.TrimSpace(k) != "" {
-			req.Header.Set(k, v)
+		if cleanKey := sanitizeHTTPHeaderText(k); cleanKey != "" {
+			req.Header.Set(cleanKey, sanitizeHTTPHeaderText(v))
 		}
 	}
 

@@ -235,3 +235,36 @@ func TestConvertHAR_LoopsAndUnicodeAPI(t *testing.T) {
 		t.Errorf("generated JS failed to parse: %v\n%s", err, res.Script)
 	}
 }
+
+func TestConvertHAR_SanitizesHeaderNewlines(t *testing.T) {
+	harJSON := `[
+		{
+			"comment": "Referer with trailing newline",
+			"request": {
+				"method": "GET",
+				"url": "https://cnlang.org/thread-1-1-1.html",
+				"headers": [
+					{"name": "referer ", "value": "https://cnlang.org/forum-40-1.html\n"},
+					{"name": "X-Custom", "value": "abc\r\ndef"}
+				]
+			}
+		}
+	]`
+	entries, err := ParseHAR([]byte(harJSON))
+	if err != nil {
+		t.Fatalf("ParseHAR failed: %v", err)
+	}
+	res, err := ConvertHAR(entries, ConvertOptions{Name: "Header Sanitize"})
+	if err != nil {
+		t.Fatalf("ConvertHAR failed: %v", err)
+	}
+	if strings.Contains(res.Script, `\n"`) || strings.Contains(res.Script, `\r`) {
+		t.Fatalf("expected header newlines to be stripped, got:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, `"referer": "https://cnlang.org/forum-40-1.html"`) {
+		t.Fatalf("expected sanitized referer header, got:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, `"X-Custom": "abcdef"`) {
+		t.Fatalf("expected sanitized X-Custom header, got:\n%s", res.Script)
+	}
+}
