@@ -11,7 +11,7 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
-  Pagination,
+  IconButton,
   Stack,
   Table,
   TableBody,
@@ -24,6 +24,10 @@ import {
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
+import FirstPageIcon from "@mui/icons-material/FirstPage";
+import NavigateBeforeIcon from "@mui/icons-material/NavigateBefore";
+import NavigateNextIcon from "@mui/icons-material/NavigateNext";
+import LastPageIcon from "@mui/icons-material/LastPage";
 import { api, Task, TaskLog } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 
@@ -266,6 +270,65 @@ export default function Logs() {
       {error && <Alert severity="error">{error}</Alert>}
 
       <Card>
+        {total > 0 && (
+          <>
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 1.5,
+                px: 2,
+                py: 1.5,
+              }}
+            >
+              <Typography
+                variant="body2"
+                sx={{
+                  color: "text.secondary",
+                }}
+              >
+                Showing {rangeStart}–{rangeEnd} of {total} logs
+              </Typography>
+              <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
+                <IconButton
+                  size="small"
+                  aria-label="Go to first page"
+                  disabled={page <= 1}
+                  onClick={() => handlePageChange(1)}
+                >
+                  <FirstPageIcon fontSize="small" />
+                </IconButton>
+                <IconButton
+                  size="small"
+                  aria-label="Go to previous page"
+                  disabled={page <= 1}
+                  onClick={() => handlePageChange(page - 1)}
+                >
+                  <NavigateBeforeIcon fontSize="small" />
+                </IconButton>
+                <IconButton
+                  size="small"
+                  aria-label="Go to next page"
+                  disabled={page >= totalPages}
+                  onClick={() => handlePageChange(page + 1)}
+                >
+                  <NavigateNextIcon fontSize="small" />
+                </IconButton>
+                <IconButton
+                  size="small"
+                  aria-label="Go to last page"
+                  disabled={page >= totalPages}
+                  onClick={() => handlePageChange(totalPages)}
+                >
+                  <LastPageIcon fontSize="small" />
+                </IconButton>
+              </Stack>
+            </Box>
+            <Divider />
+          </>
+        )}
         <TableContainer>
           <Table size="small" sx={{ minWidth: 880 }}>
             <TableHead>
@@ -331,36 +394,6 @@ export default function Logs() {
             </TableBody>
           </Table>
         </TableContainer>
-        {total > 0 && (
-          <>
-            <Divider />
-            <Box
-              sx={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: 1.5,
-                px: 2,
-                py: 1.5
-              }}>
-              <Typography variant="body2" sx={{
-                color: "text.secondary"
-              }}>
-                Showing {rangeStart}–{rangeEnd} of {total} logs
-              </Typography>
-              <Pagination
-                count={totalPages}
-                page={page}
-                onChange={(_, nextPage) => handlePageChange(nextPage)}
-                color="primary"
-                size="small"
-                showFirstButton
-                showLastButton
-              />
-            </Box>
-          </>
-        )}
       </Card>
 
       <Dialog open={!!selected} onClose={() => setSelected(null)} maxWidth="md" fullWidth>
