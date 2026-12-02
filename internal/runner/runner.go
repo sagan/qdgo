@@ -560,7 +560,72 @@ func selectCloudCookieSlot(slots []cloudcookie.SlotSummary, lastSlot uint32, rot
 	return slots[0].Slot
 }
 
-func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store.Task, cs store.CookieSource) (*cloudcookie.SlotDataPayload, bool, error) {
+func selectBestSlotForURL(ctx context.Context, cc *cloudcookie.Client, slots []cloudcookie.SlotSummary, targetURL string) (*cloudcookie.SlotDataPayload, error) {
+	if len(slots) == 0 {
+		return nil, fmt.Errorf("no active cookie slots found in CloudCookie")
+	}
+	type slotFetchResult struct {
+		payload *cloudcookie.SlotDataPayload
+		score   cloudcookie.SlotCookieScore
+		err     error
+	}
+	results := make([]slotFetchResult, len(slots))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, s := range slots {
+		wg.Add(1)
+		go func(idx int, summary cloudcookie.SlotSummary) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[idx] = slotFetchResult{err: ctx.Err()}
+				return
+			}
+			payload, _, err := cc.GetSlotData(ctx, summary.Slot, true)
+			if err != nil {
+				results[idx] = slotFetchResult{err: err}
+				return
+			}
+			if payload.Slot == 0 {
+				payload.Slot = summary.Slot
+			}
+			results[idx] = slotFetchResult{
+				payload: payload,
+				score:   cloudcookie.ScoreSlotCookiesForURL(payload, targetURL, summary.UpdatedAt),
+			}
+		}(i, s)
+	}
+	wg.Wait()
+
+	var (
+		bestPayload *cloudcookie.SlotDataPayload
+		bestScore   cloudcookie.SlotCookieScore
+		firstErr    error
+	)
+	for _, res := range results {
+		if res.err != nil {
+			if firstErr == nil {
+				firstErr = res.err
+			}
+			continue
+		}
+		if bestPayload == nil || res.score.BetterThan(bestScore) {
+			bestPayload = res.payload
+			bestScore = res.score
+		}
+	}
+	if bestPayload == nil {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, fmt.Errorf("no active cookie slots found in CloudCookie")
+	}
+	return bestPayload, nil
+}
+
+func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store.Task, cs store.CookieSource, targetURL string) (*cloudcookie.SlotDataPayload, bool, error) {
 	if cs.Slot == -1 {
 		var lastSlot uint32
 		var rotate bool
@@ -602,6 +667,16 @@ func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store
 		if len(slots) == 0 {
 			return nil, false, fmt.Errorf("no active cookie slots found in CloudCookie")
 		}
+
+		// Initial run (no remembered slot yet): pick the slot with the newest matching cookies for targetURL.
+		if lastSlot == 0 {
+			payload, err := selectBestSlotForURL(ctx, cc, slots, targetURL)
+			if err != nil {
+				return nil, false, err
+			}
+			return payload, false, nil
+		}
+
 		chosenSlot := selectCloudCookieSlot(slots, lastSlot, rotate)
 		payload, _, err := cc.GetSlotData(ctx, chosenSlot, true)
 		if err != nil {
@@ -616,6 +691,26 @@ func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store
 		return payload, false, nil
 	}
 
+	if cs.Slot == 0 {
+		cc, err := cloudcookie.NewClient(cloudcookie.Config{
+			ServerURL: cs.ServerURL,
+			E2EKey:    cs.E2EKey,
+			CacheTTL:  0, // always fresh on check-in
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		slots, err := cc.ListSlots(ctx, true)
+		if err != nil {
+			return nil, false, err
+		}
+		payload, err := selectBestSlotForURL(ctx, cc, slots, targetURL)
+		if err != nil {
+			return nil, false, err
+		}
+		return payload, false, nil
+	}
+
 	if task.CacheCookie && task.ID > 0 {
 		cachedCSID, cachedJSON, stale, err := r.store.GetTaskCookieCache(task.ID)
 		if err == nil && !stale && cachedCSID == cs.ID && cachedJSON != "" {
@@ -626,10 +721,7 @@ func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store
 		}
 	}
 
-	var defaultSlot uint32
-	if cs.Slot > 0 {
-		defaultSlot = uint32(cs.Slot)
-	}
+	defaultSlot := uint32(cs.Slot)
 	cc, err := cloudcookie.NewClient(cloudcookie.Config{
 		ServerURL:   cs.ServerURL,
 		E2EKey:      cs.E2EKey,
@@ -639,12 +731,7 @@ func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store
 	if err != nil {
 		return nil, false, err
 	}
-	var reqSlot *uint32
-	if cs.Slot > 0 {
-		s := uint32(cs.Slot)
-		reqSlot = &s
-	}
-	slotID, err := cc.ResolveSlot(ctx, reqSlot, true)
+	slotID, err := cc.ResolveSlot(ctx, &defaultSlot, true)
 	if err != nil {
 		return nil, false, err
 	}
@@ -772,7 +859,7 @@ func (r *Runner) resolveCookies(ctx context.Context, task store.Task, rawURL str
 			Matched: matched,
 		}, nil
 	case "cloudcookie":
-		payload, fromCache, err := r.loadCloudCookiePayloadWithCache(ctx, task, cs)
+		payload, fromCache, err := r.loadCloudCookiePayloadWithCache(ctx, task, cs, rawURL)
 		if err != nil {
 			return resolvedCookies{}, err
 		}

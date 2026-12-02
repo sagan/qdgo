@@ -181,13 +181,17 @@ type cdpProxySession struct {
 	pendMu         sync.Mutex
 	internalPend   map[int64]chan cdpMessage
 
-	isolatedCtxID    string
-	proxyUser        string
-	proxyPass        string
-	proxyHasAuth     bool
-	cookiesInjected  atomic.Bool
-	injectedSessions sync.Map // sessionId -> struct{}
-	knownTargets     sync.Map // targetId -> browserContextId
+	isolatedCtxID      string
+	proxyUser          string
+	proxyPass          string
+	proxyHasAuth       bool
+	cookiesInjected    atomic.Bool
+	cookiesInjectMu    sync.Mutex
+	firstTargetURLMu   sync.Mutex
+	firstTargetURL     string
+	firstPageSessionID string
+	injectedSessions   sync.Map // sessionId -> struct{}
+	knownTargets       sync.Map // targetId -> browserContextId
 
 	upstreamOutCh chan upstreamFrame
 	done          chan struct{}
@@ -338,7 +342,7 @@ func (s *cdpProxySession) initIsolatedContext(ctx context.Context) error {
 	return nil
 }
 
-func (s *cdpProxySession) configurePageSession(ctx context.Context, sessionID string) {
+func (s *cdpProxySession) configurePageSession(ctx context.Context, sessionID string, targetURL string) {
 	if sessionID == "" {
 		return
 	}
@@ -393,18 +397,15 @@ func (s *cdpProxySession) configurePageSession(ctx context.Context, sessionID st
 		_ = s.callUpstream(ctx, sessionID, "Emulation.setUserAgentOverride", uaParams, nil)
 	}
 
-	// Inject all cookies from the profile's CookieSource / task cache once per isolated BrowserContext.
-	if s.proxy.cm != nil && s.cookiesInjected.CompareAndSwap(false, true) {
-		if err := s.proxy.cm.ensureLoaded(ctx); err == nil && s.proxy.cm.payload != nil {
-			cdpCookies := buildCDPCookiesFromPayload(s.proxy.cm.payload, s.proxy.cm.fromCache)
-			if len(cdpCookies) > 0 {
-				if err := s.callUpstream(ctx, sessionID, "Network.setCookies", map[string]any{
-					"cookies": cdpCookies,
-				}, nil); err == nil {
-					s.proxy.cookiesCount.Add(int64(len(cdpCookies)))
-				}
-			}
-		}
+	// Defer cookie injection until we know the first real HTTP/HTTPS URL being opened,
+	// so CloudCookie slot selection (slot = 0 / initial slot = -1) can match against it.
+	s.firstTargetURLMu.Lock()
+	if s.firstPageSessionID == "" {
+		s.firstPageSessionID = sessionID
+	}
+	s.firstTargetURLMu.Unlock()
+	if navURL := s.pickInitialNavigationURL(targetURL); navURL != "" {
+		s.ensureCookiesInjected(ctx, sessionID, navURL)
 	}
 
 	if s.proxyHasAuth {
@@ -553,6 +554,7 @@ func (s *cdpProxySession) handleUpstreamEvent(msg cdpMessage) bool {
 			TargetInfo struct {
 				TargetID         string `json:"targetId"`
 				Type             string `json:"type"`
+				URL              string `json:"url"`
 				BrowserContextID string `json:"browserContextId"`
 			} `json:"targetInfo"`
 		}
@@ -564,7 +566,7 @@ func (s *cdpProxySession) handleUpstreamEvent(msg cdpMessage) bool {
 				return true
 			}
 			if p.SessionID != "" && (p.TargetInfo.Type == "page" || p.TargetInfo.Type == "") {
-				s.configurePageSession(s.proxy.runCtx, p.SessionID)
+				s.configurePageSession(s.proxy.runCtx, p.SessionID, p.TargetInfo.URL)
 			}
 		}
 
@@ -617,9 +619,90 @@ func (s *cdpProxySession) run() {
 			continue
 		}
 		rewritten := s.rewriteClientCommand(data)
+		s.maybeInjectCookiesForClientCommand(rewritten)
 		if err := s.writeUpstream(rewritten); err != nil {
 			return
 		}
+	}
+}
+
+func isHTTPNavigationURL(rawURL string) bool {
+	u := strings.ToLower(strings.TrimSpace(rawURL))
+	return strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")
+}
+
+func (s *cdpProxySession) setFirstTargetURL(rawURL string) {
+	if !isHTTPNavigationURL(rawURL) {
+		return
+	}
+	s.firstTargetURLMu.Lock()
+	if s.firstTargetURL == "" {
+		s.firstTargetURL = rawURL
+	}
+	s.firstTargetURLMu.Unlock()
+}
+
+func (s *cdpProxySession) pickInitialNavigationURL(targetURL string) string {
+	if isHTTPNavigationURL(targetURL) {
+		s.setFirstTargetURL(targetURL)
+		return targetURL
+	}
+	s.firstTargetURLMu.Lock()
+	defer s.firstTargetURLMu.Unlock()
+	return s.firstTargetURL
+}
+
+func (s *cdpProxySession) ensureCookiesInjected(ctx context.Context, sessionID, targetURL string) {
+	if s.proxy == nil || s.proxy.cm == nil || sessionID == "" || s.cookiesInjected.Load() {
+		return
+	}
+	s.cookiesInjectMu.Lock()
+	defer s.cookiesInjectMu.Unlock()
+	if s.cookiesInjected.Load() {
+		return
+	}
+	if err := s.proxy.cm.ensureLoaded(ctx, targetURL); err == nil && s.proxy.cm.payload != nil {
+		cdpCookies := buildCDPCookiesFromPayload(s.proxy.cm.payload, s.proxy.cm.fromCache)
+		if len(cdpCookies) > 0 {
+			if err := s.callUpstream(ctx, sessionID, "Network.setCookies", map[string]any{
+				"cookies": cdpCookies,
+			}, nil); err == nil {
+				s.proxy.cookiesCount.Add(int64(len(cdpCookies)))
+			}
+		}
+	}
+	s.cookiesInjected.Store(true)
+}
+
+func (s *cdpProxySession) maybeInjectCookiesForClientCommand(data []byte) {
+	if s.proxy == nil || s.proxy.cm == nil || s.cookiesInjected.Load() {
+		return
+	}
+	var raw map[string]any
+	if json.Unmarshal(data, &raw) != nil {
+		return
+	}
+	method, _ := raw["method"].(string)
+	if method != "Page.navigate" && method != "Target.createTarget" {
+		return
+	}
+	params, _ := raw["params"].(map[string]any)
+	if params == nil {
+		return
+	}
+	urlStr, _ := params["url"].(string)
+	if !isHTTPNavigationURL(urlStr) {
+		return
+	}
+	s.setFirstTargetURL(urlStr)
+	sessionID, _ := raw["sessionId"].(string)
+	if sessionID == "" {
+		s.firstTargetURLMu.Lock()
+		sessionID = s.firstPageSessionID
+		s.firstTargetURLMu.Unlock()
+	}
+	if sessionID != "" {
+		s.ensureCookiesInjected(s.proxy.runCtx, sessionID, urlStr)
 	}
 }
 

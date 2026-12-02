@@ -28,7 +28,7 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
 
 ## Core Data Model & Setup Order
 1. **Cookie Sources** (optional):
-   - "cloudcookie": connects to a CloudCookie server (use inspect_cloudcookie_slots to verify active slots). Supports slot: 0 = auto-discover latest active slot, >= 1 = specific slot, -1 = use all cookie slots (uses 1 slot per task execution and automatically rotates to the next slot on failure).
+   - "cloudcookie": connects to a CloudCookie server (use inspect_cloudcookie_slots to verify active slots). Supports slot: 0 = auto-select the slot with the newest matching cookies for the task URL on every run (no slot memory/rotation), >= 1 = specific slot, -1 = use all cookie slots (picks the slot with the newest matching cookies on first run, remembers it on success, and automatically rotates to the next slot on failure).
    - "cookie_store": built-in domain-scoped cookie jar (manage entries with add_cookie_store_entry / list_cookie_store_entries / delete_cookie_store_entry).
 2. **Envs** (optional): Key-value variable stores (create_env / update_env / list_envs).
    - Tasks also support a task-scope env field in .env format (KEY=VALUE lines), which is merged with and overrides the Profile's Env.
@@ -241,7 +241,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("type", mcp.Description("cloudcookie (default) or cookie_store")),
 		mcp.WithString("server_url", mcp.Description("CloudCookie server URL")),
 		mcp.WithString("e2e_key", mcp.Description("CloudCookie 64-char hex root key")),
-		mcp.WithNumber("slot", mcp.Description("CloudCookie slot (-1 = all slots rotating on failure, 0 = auto-discover latest, >= 1 = specific slot)")),
+		mcp.WithNumber("slot", mcp.Description("CloudCookie slot (-1 = all slots rotating on failure, 0 = auto-select newest cookies for URL each run, >= 1 = specific slot)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		cs := store.CookieSource{
 			Name:        req.GetString("name", ""),

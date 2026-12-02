@@ -630,7 +630,7 @@ export default function CookieSources() {
                   fullWidth
                 />
                 <TextFieldWithCopy
-                  label="Slot ID (-1 = all slots, 0 = auto-select latest active slot)"
+                  label="Slot ID (-1 = all slots rotating on failure, 0 = auto-select newest cookies for URL)"
                   type="number"
                   value={form.slot}
                   onChange={(e) => setForm({ ...form, slot: Number(e.target.value) })}

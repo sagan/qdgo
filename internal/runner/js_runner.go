@@ -185,8 +185,11 @@ func seedJarFromPayload(jar http.CookieJar, payload *cloudcookie.SlotDataPayload
 	}
 }
 
-func (cm *cookieMatcher) ensureLoaded(ctx context.Context) error {
+func (cm *cookieMatcher) ensureLoaded(ctx context.Context, targetURL string) error {
 	cm.once.Do(func() {
+		if strings.TrimSpace(targetURL) == "" {
+			targetURL = cm.task.URL
+		}
 		if cm.task.ID > 0 {
 			cachedCSID, cachedJSON, stale, err := cm.runner.store.GetTaskCookieCache(cm.task.ID)
 			if err == nil && !stale && cachedCSID < 0 && cachedJSON != "" {
@@ -248,7 +251,7 @@ func (cm *cookieMatcher) ensureLoaded(ctx context.Context) error {
 			cm.hasCS = true
 			cm.payload = payload
 		case "cloudcookie":
-			payload, fromCache, err := cm.runner.loadCloudCookiePayloadWithCache(ctx, cm.task, cs)
+			payload, fromCache, err := cm.runner.loadCloudCookiePayloadWithCache(ctx, cm.task, cs, targetURL)
 			if err != nil {
 				cm.loadErr = err
 				return
@@ -623,7 +626,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 					return
 				}
 
-				if err := cm.ensureLoaded(runCtx); err != nil {
+				if err := cm.ensureLoaded(runCtx, targetURL); err != nil {
 					reqErr = fmt.Errorf("cookie error: %w", err)
 					return
 				}
@@ -810,7 +813,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 	if ret.ClearCookies && task.ID > 0 {
 		_ = r.store.ClearTaskCookieCache(task.ID)
 	} else if ret.UpdateCookies && task.ID > 0 {
-		_ = cm.ensureLoaded(runCtx)
+		_ = cm.ensureLoaded(runCtx, "")
 		if cm.selfCached && cm.payload != nil {
 			for _, list := range cm.payload.Cookies {
 				for _, c := range list {

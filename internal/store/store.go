@@ -58,7 +58,7 @@ type CookieSource struct {
 	ServerURL    string    `json:"server_url"`
 	E2EKey       string    `json:"e2e_key"`
 	ClientID     string    `json:"client_id,omitempty"`
-	Slot         int32     `json:"slot"` // -1 = all slots (rotate on failure), 0 = auto-discover
+	Slot         int32     `json:"slot"` // -1 = all slots (rotate on failure), 0 = newest cookies for URL each run
 	ProfileCount int       `json:"profile_count"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`

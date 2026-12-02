@@ -652,9 +652,9 @@ func TestCloudCookieAllSlotsRotation(t *testing.T) {
 		SchemaVersion: 1,
 		BookmarksSlot: &bookmarksSlot,
 		Slots: map[string]cloudcookie.SlotMetaEntry{
-			"1": {Slot: 1, Name: "Account 1", Type: "cookies", UpdatedAt: 100},
+			"1": {Slot: 1, Name: "Account 1", Type: "cookies", UpdatedAt: 300},
 			"2": {Slot: 2, Name: "Account 2", Type: "cookies", UpdatedAt: 200},
-			"3": {Slot: 3, Name: "Account 3", Type: "cookies", UpdatedAt: 300},
+			"3": {Slot: 3, Name: "Account 3", Type: "cookies", UpdatedAt: 100},
 			"4": {Slot: 4, Name: "Bookmarks", Type: "bookmarks", UpdatedAt: 400},
 		},
 	}
@@ -946,5 +946,267 @@ func TestCancelTaskStopsAllConcurrentInstances(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatalf("run %d did not stop after CancelTask", i+1)
 		}
+	}
+}
+
+func TestCloudCookieSmartSlotSelection(t *testing.T) {
+	e2eKey := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	rootKey, err := cloudcookie.ParseRootKey(e2eKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := cloudcookie.DeriveKeys(rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := float64(time.Now().Unix())
+	expShort := now + 1000
+	expMid := now + 5000
+	expLong := now + 10000
+	expHugeCF := now + 90000
+
+	slot0Meta := cloudcookie.Slot0Payload{
+		SchemaVersion: 1,
+		Slots: map[string]cloudcookie.SlotMetaEntry{
+			"1": {Slot: 1, Name: "Slot 1", Type: "cookies", UpdatedAt: 300},
+			"2": {Slot: 2, Name: "Slot 2", Type: "cookies", UpdatedAt: 200},
+			"3": {Slot: 3, Name: "Slot 3", Type: "cookies", UpdatedAt: 100},
+		},
+	}
+
+	// Dynamic per-slot payloads so we can update slot 3 later to test slot = 0 re-evaluation.
+	slotPayloads := map[uint32]cloudcookie.SlotDataPayload{
+		// Slot 1 has a huge cf_clearance, but older auth cookie.
+		1: {
+			SchemaVersion: 1,
+			Slot:          1,
+			UpdatedAt:     300,
+			Cookies: map[string][]cloudcookie.SerializedCookie{
+				"127.0.0.1": {
+					{Name: "cf_clearance", Value: "cf1", Domain: "127.0.0.1", Path: "/", ExpirationDate: &expHugeCF},
+					{Name: "sid", Value: "slot1", Domain: "127.0.0.1", Path: "/", ExpirationDate: &expShort},
+				},
+			},
+		},
+		// Slot 2 has the newest non-CDN cookie initially.
+		2: {
+			SchemaVersion: 1,
+			Slot:          2,
+			UpdatedAt:     200,
+			Cookies: map[string][]cloudcookie.SerializedCookie{
+				"127.0.0.1": {
+					{Name: "sid", Value: "slot2", Domain: "127.0.0.1", Path: "/", ExpirationDate: &expMid},
+				},
+			},
+		},
+		// Slot 3 initially has cookies only for another domain.
+		3: {
+			SchemaVersion: 1,
+			Slot:          3,
+			UpdatedAt:     100,
+			Cookies: map[string][]cloudcookie.SerializedCookie{
+				"other.example.com": {
+					{Name: "sid", Value: "other", Domain: "other.example.com", Path: "/", ExpirationDate: &expLong},
+				},
+			},
+		},
+	}
+
+	ccServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req cloudcookie.SyncRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Action == "list" {
+			_ = json.NewEncoder(w).Encode(cloudcookie.SyncResponse{
+				OK:     true,
+				Action: "list",
+				Slots: []cloudcookie.ListSlotEntry{
+					{Slot: 0, Version: 1},
+					{Slot: 1, Version: 1},
+					{Slot: 2, Version: 1},
+					{Slot: 3, Version: 1},
+				},
+			})
+			return
+		}
+		slot := *req.Slot
+		var plain []byte
+		if slot == 0 {
+			plain, _ = json.Marshal(slot0Meta)
+		} else if p, ok := slotPayloads[slot]; ok {
+			plain, _ = json.Marshal(p)
+		} else {
+			http.Error(w, "unknown slot", http.StatusNotFound)
+			return
+		}
+		enc, err := cloudcookie.EncryptSlot(keys.EncKey, keys.ClientID, slot, 1, plain)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(cloudcookie.SyncResponse{
+			OK:        true,
+			Action:    "get",
+			ClientID:  keys.ClientID,
+			Slot:      &slot,
+			Version:   1,
+			Encrypted: enc,
+		})
+	}))
+	defer ccServer.Close()
+
+	var seenCookies []string
+	failNext := false
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := r.Header.Get("Cookie")
+		seenCookies = append(seenCookies, c)
+		if failNext {
+			failNext = false
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("unauthorized"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer targetSrv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatal(err)
+	}
+	p := profiles[0]
+
+	// 1) Test slot = -1: picks slot 2 on initial run (newest non-CDN cookie for URL),
+	//    and remembers slot 2 even after slot 3 gets a newer cookie.
+	csAll := store.CookieSource{
+		Name:      "Smart All",
+		Type:      "cloudcookie",
+		ServerURL: ccServer.URL,
+		E2EKey:    e2eKey,
+		Slot:      -1,
+	}
+	if err := st.CreateCookieSource(&csAll); err != nil {
+		t.Fatal(err)
+	}
+	p.DefaultCookieSourceID = &csAll.ID
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+
+	jsAllTask := store.Task{
+		Name:      "JS Smart Initial",
+		TaskType:  "js",
+		ProfileID: p.ID,
+		Script: `async function main() {
+			const res = await fetch("` + targetSrv.URL + `/api");
+			if (res.status !== 200) throw new Error("status " + res.status);
+		}
+		main();`,
+	}
+	if err := st.CreateTask(&jsAllTask); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	log1, err := r.RunTask(context.Background(), jsAllTask.ID, "manual")
+	if err != nil || log1.Status != "success" {
+		t.Fatalf("slot=-1 run 1 expected success, got %+v err=%v", log1, err)
+	}
+	if len(seenCookies) != 1 || !strings.Contains(seenCookies[0], "sid=slot2") {
+		t.Fatalf("slot=-1 run 1 expected sid=slot2, got %v", seenCookies)
+	}
+
+	// 2) Test slot = 0: always selects newest matching cookies for URL on every run,
+	//    does NOT remember previous slot or rotate on failure.
+	csZero := store.CookieSource{
+		Name:      "Smart Zero",
+		Type:      "cloudcookie",
+		ServerURL: ccServer.URL,
+		E2EKey:    e2eKey,
+		Slot:      0,
+	}
+	if err := st.CreateCookieSource(&csZero); err != nil {
+		t.Fatal(err)
+	}
+	p.DefaultCookieSourceID = &csZero.ID
+	if err := st.UpdateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+	urlZeroTask := store.Task{
+		Name:        "URL Slot 0",
+		TaskType:    "url",
+		ProfileID:   p.ID,
+		URL:         targetSrv.URL + "/check",
+		Method:      "GET",
+		CacheCookie: true,
+	}
+	if err := st.CreateTask(&urlZeroTask); err != nil {
+		t.Fatal(err)
+	}
+
+	seenCookies = nil
+	// Run 1: slot 2 is newest -> fails intentionally
+	failNext = true
+	zLog1, err := r.RunTask(context.Background(), urlZeroTask.ID, "manual")
+	if err != nil || zLog1.Status != "failed" {
+		t.Fatalf("slot=0 run 1 expected failed, got %+v err=%v", zLog1, err)
+	}
+	// Run 2: slot=0 does NOT rotate away from slot 2 on failure; still picks slot 2
+	zLog2, err := r.RunTask(context.Background(), urlZeroTask.ID, "manual")
+	if err != nil || zLog2.Status != "success" {
+		t.Fatalf("slot=0 run 2 expected success, got %+v err=%v", zLog2, err)
+	}
+	// Update slot 3 to have the newest cookie for 127.0.0.1
+	slotPayloads[3] = cloudcookie.SlotDataPayload{
+		SchemaVersion: 1,
+		Slot:          3,
+		UpdatedAt:     500,
+		Cookies: map[string][]cloudcookie.SerializedCookie{
+			"127.0.0.1": {
+				{Name: "sid", Value: "slot3", Domain: "127.0.0.1", Path: "/", ExpirationDate: &expLong},
+			},
+		},
+	}
+	// Run 3: slot=0 immediately switches to slot 3 without any failure/rotation
+	zLog3, err := r.RunTask(context.Background(), urlZeroTask.ID, "manual")
+	if err != nil || zLog3.Status != "success" {
+		t.Fatalf("slot=0 run 3 expected success, got %+v err=%v", zLog3, err)
+	}
+	wantZero := []string{"sid=slot2", "sid=slot2", "sid=slot3"}
+	if len(seenCookies) != len(wantZero) {
+		t.Fatalf("slot=0 expected %d requests, got %d (%v)", len(wantZero), len(seenCookies), seenCookies)
+	}
+	for i, w := range wantZero {
+		if seenCookies[i] != w {
+			t.Fatalf("slot=0 request %d: expected %q, got %q", i+1, w, seenCookies[i])
+		}
+	}
+}
+
+func TestCDPProxyDelayedCookieInjection(t *testing.T) {
+	sess := &cdpProxySession{}
+	if got := sess.pickInitialNavigationURL("about:blank"); got != "" {
+		t.Fatalf("expected empty for about:blank, got %q", got)
+	}
+	sess.maybeInjectCookiesForClientCommand([]byte(`{"id":1,"method":"Target.createTarget","params":{"url":"about:blank"}}`))
+	if got := sess.pickInitialNavigationURL(""); got != "" {
+		t.Fatalf("expected empty after about:blank createTarget, got %q", got)
+	}
+
+	// Simulate non-nil cm so maybeInjectCookiesForClientCommand records firstTargetURL.
+	sess.proxy = &virtualCDPProxy{cm: &cookieMatcher{}}
+	sess.maybeInjectCookiesForClientCommand([]byte(`{"id":2,"method":"Target.createTarget","params":{"url":"https://example.com/login"}}`))
+	if got := sess.pickInitialNavigationURL(""); got != "https://example.com/login" {
+		t.Fatalf("expected https://example.com/login, got %q", got)
 	}
 }

@@ -122,3 +122,99 @@ func isExpired(c SerializedCookie, nowUnix float64) bool {
 	}
 	return *c.ExpirationDate > 0 && *c.ExpirationDate <= nowUnix
 }
+
+// IsCDNCookieName reports whether a cookie name belongs to common CDN / bot-mitigation
+// cookies (such as Cloudflare cf_clearance or Akamai bm_sz) that should not outrank
+// primary application/session cookies when comparing slot freshness.
+func IsCDNCookieName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch n {
+	case "cf_clearance", "__cf_bm", "_cfuvid", "ak_bmsc", "bm_sz", "_abck", "bm_sv", "bm_mi":
+		return true
+	}
+	return strings.HasPrefix(n, "cf_chl_") || strings.HasPrefix(n, "__cf_")
+}
+
+// SlotCookieScore ranks how suitable a CloudCookie slot is for a target URL.
+// Higher Tier is always preferred:
+//
+//	3: has non-CDN persistent cookie(s) matching URL (ranked by max ExpirationDate)
+//	2: has non-CDN session cookie(s) matching URL (ranked by UpdatedAt)
+//	1: has only CDN cookie(s) matching URL (ranked by max ExpirationDate, then UpdatedAt)
+//	0: no matching cookies (or empty URL; ranked by UpdatedAt)
+type SlotCookieScore struct {
+	Tier              int
+	MaxExpirationDate float64
+	UpdatedAt         int64
+	Slot              uint32
+}
+
+// BetterThan reports whether s is strictly preferred over other.
+func (s SlotCookieScore) BetterThan(other SlotCookieScore) bool {
+	if s.Tier != other.Tier {
+		return s.Tier > other.Tier
+	}
+	if s.MaxExpirationDate != other.MaxExpirationDate {
+		return s.MaxExpirationDate > other.MaxExpirationDate
+	}
+	if s.UpdatedAt != other.UpdatedAt {
+		return s.UpdatedAt > other.UpdatedAt
+	}
+	return s.Slot < other.Slot
+}
+
+// ScoreSlotCookiesForURL scores a slot payload for the given rawURL using non-expired
+// RFC 6265 cookie matching while deprioritizing CDN/anti-bot cookies.
+func ScoreSlotCookiesForURL(payload *SlotDataPayload, rawURL string, summaryUpdatedAt int64) SlotCookieScore {
+	score := SlotCookieScore{
+		UpdatedAt: summaryUpdatedAt,
+	}
+	if payload != nil {
+		score.Slot = payload.Slot
+		if payload.UpdatedAt > 0 {
+			score.UpdatedAt = payload.UpdatedAt
+		}
+	}
+	if payload == nil || strings.TrimSpace(rawURL) == "" {
+		return score
+	}
+	matched, err := MatchCookiesForURL(payload, rawURL)
+	if err != nil || len(matched) == 0 {
+		return score
+	}
+
+	var (
+		hasNonCDN           bool
+		hasNonCDNPersistent bool
+		maxNonCDNExp        float64
+		maxCDNExp           float64
+	)
+	for _, c := range matched {
+		isPersistent := !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0
+		if IsCDNCookieName(c.Name) {
+			if isPersistent && *c.ExpirationDate > maxCDNExp {
+				maxCDNExp = *c.ExpirationDate
+			}
+			continue
+		}
+		hasNonCDN = true
+		if isPersistent {
+			hasNonCDNPersistent = true
+			if *c.ExpirationDate > maxNonCDNExp {
+				maxNonCDNExp = *c.ExpirationDate
+			}
+		}
+	}
+
+	switch {
+	case hasNonCDNPersistent:
+		score.Tier = 3
+		score.MaxExpirationDate = maxNonCDNExp
+	case hasNonCDN:
+		score.Tier = 2
+	default:
+		score.Tier = 1
+		score.MaxExpirationDate = maxCDNExp
+	}
+	return score
+}

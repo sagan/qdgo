@@ -301,7 +301,7 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 			return
 		}
 
-		if err := cm.ensureLoaded(runCtx); err != nil {
+		if err := cm.ensureLoaded(runCtx, targetURL); err != nil {
 			writeBridgeError(w, http.StatusBadGateway, fmt.Sprintf("cookie error: %v", err))
 			return
 		}
@@ -544,7 +544,7 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 	if ret.ClearCookies && task.ID > 0 {
 		_ = r.store.ClearTaskCookieCache(task.ID)
 	} else if ret.UpdateCookies && task.ID > 0 {
-		_ = cm.ensureLoaded(runCtx)
+		_ = cm.ensureLoaded(runCtx, "")
 		if cm.selfCached && cm.payload != nil {
 			for _, list := range cm.payload.Cookies {
 				for _, c := range list {
