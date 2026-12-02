@@ -508,7 +508,7 @@ export default function App() {
               {nav === "cookies" && <CookieSources />}
               {nav === "envs" && <Envs />}
               {nav === "assertions" && <Assertions />}
-              {nav === "logs" && <Logs />}
+              {nav === "logs" && <Logs onViewTask={(taskId) => navigate("tasks", `id=${taskId}`)} />}
               {nav === "settings" && <SettingsPage />}
             </NavigationCacheContext.Provider>
           </Box>

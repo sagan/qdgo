@@ -60,10 +60,30 @@ Sample js template script:
 })();
 <<<
 
+Sample js template script in full_runtime mode:
+>>>
+import puppeteer from "puppeteer-core";
+
+export default async function () {
+  const browser = await puppeteer.connect({
+    browserURL: process.env.CDP_URL,
+  });
+
+  const [page] = await browser.pages();
+  await page.goto(process.env.URL);
+
+  const html = await page.content();
+  console.log(html);
+
+  await browser.disconnect();
+  return 0;
+}
+<<<
+
 6. **Tasks**:
    - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id.
    - "js" tasks: execute a JavaScript workflow (script, or template_id to reuse a JS template) with fetch() (using the profile's TLS/HTTP2 fingerprint, default request headers, proxy, and cookies), URL, URLSearchParams, Headers, crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; return 0 (or resolve) for success, non-zero (or reject/throw) for failure, or return an object { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } (exit_status defaults to 0; update_env merges key/value pairs into the task's env; update_cookies: true persists cookies from fetch()-visited URLs in the CookieJar into the task's cached cookies for subsequent runs even without CloudCookie; clear_cookies: true clears cached cookies and cached_cookie_source_id so the next run reloads fresh cookies from the Cookie Source). Top-level await and return work via an automatic async IIFE wrapper workaround, though writing an explicit async IIFE ((async () => { ... })()) is still recommended for portability. Each JS task run uses an isolated per-execution in-memory CookieJar seeded from the task's self-cached cookies (if present) or the profile's Cookie Source; Set-Cookie headers from fetch() responses automatically update this CookieJar for subsequent fetch() calls in the same run (unless a fetch() explicitly sets a Cookie header), and are persisted when update_cookies: true is returned.
-   - "js" tasks with full_runtime: true (can be set on the Task or inherited from its Template): executes in a full Bun JavaScript runtime environment instead of the built-in lightweight engine. You can import or require any npm package in the script (e.g. "import puppeteer from 'puppeteer-core';"), and qdgo will automatically detect and install dependencies at runtime before bundling and executing the script. The configured real browser CDP endpoint is exposed via "process.env.CDP_URL", allowing scripts to control a real browser (e.g. "puppeteer.connect({ browserURL: process.env.CDP_URL, defaultViewport: null })") to open pages, click buttons, and perform interactive check-ins. In full_runtime mode, fetch() is polyfilled to route through qdgo's backend TLS/proxy/cookie engine (while CDP_URL requests bypass the bridge), and the same top-level return / { exit_status, update_env, update_cookies, clear_cookies } conventions apply.
+   - "js" tasks with full_runtime: true (can be set on the Task or inherited from its Template): executes in a full Bun JavaScript runtime environment instead of the built-in lightweight engine. You can import or require any npm package in the script (e.g. "import puppeteer from 'puppeteer-core';"), and qdgo will automatically detect and install dependencies at runtime before bundling and executing the script. The configured real browser CDP endpoint is exposed via "process.env.CDP_URL", allowing scripts to control a real browser (e.g. "puppeteer.connect({ browserURL: process.env.CDP_URL, defaultViewport: null })") to open pages, click buttons, and perform interactive check-ins. In full_runtime mode, fetch() is polyfilled to route through qdgo's backend TLS/proxy/cookie engine. The CDP_URL is also proxified to inject the proxy & cookies. The same top-level return / { exit_status, update_env, update_cookies, clear_cookies } conventions still works, but it's recommended to write ES Module and export default function and return result in function instead.
    - cron_expr: 5-field cron supporting OpenBSD (~, A~B) and Jenkins (H, H(A-B)) randomized tokens (default "~ 8 * * *" = random minute at 08:xx).
    - Creating, updating, or deleting a task automatically reloads the scheduler.
 

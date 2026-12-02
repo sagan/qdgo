@@ -66,7 +66,7 @@ interface LogsCacheData {
   total: number;
 }
 
-export default function Logs() {
+export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => void }) {
   const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
   const [initialCached] = useState<LogsCacheData | undefined>(() =>
     isPopState ? pageCache.getData<LogsCacheData>(pageCache.getCurrentUrl()) : undefined,
@@ -363,9 +363,24 @@ export default function Logs() {
                 logs.map((l) => (
                   <TableRow key={l.id} hover sx={{ cursor: "pointer" }} onClick={() => openDetail(l)}>
                     <TableCell>{new Date(l.created_at).toLocaleString()}</TableCell>
-                    <TableCell>
+                    <TableCell
+                      onClick={
+                        onViewTask && l.task_id > 0
+                          ? (e) => {
+                              e.stopPropagation();
+                              onViewTask(l.task_id);
+                            }
+                          : undefined
+                      }
+                      sx={
+                        onViewTask && l.task_id > 0
+                          ? { "&:hover .task-link-text": { textDecoration: "underline" } }
+                          : undefined
+                      }
+                    >
                       <Typography
                         variant="body2"
+                        className="task-link-text"
                         sx={{ color: l.status === "success" ? "success.main" : "error.main" }}
                       >
                         <Typography
