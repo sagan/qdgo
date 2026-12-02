@@ -10,6 +10,7 @@ interface LogDetailDialogProps {
 
 export default function LogDetailDialog({ log, onClose, onError }: LogDetailDialogProps) {
   const [fullLog, setFullLog] = useState<TaskLog | null>(null);
+  const [cachedDetail, setCachedDetail] = useState<TaskLog | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -45,17 +46,38 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
 
   const detail = log && fullLog && fullLog.id === log.id ? fullLog : log;
 
+  useEffect(() => {
+    if (detail) {
+      setCachedDetail(detail);
+    }
+  }, [detail]);
+
+  const displayDetail = detail ?? cachedDetail;
+
   return (
-    <Dialog open={!!detail} onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle>Log Detail #{detail?.id}</DialogTitle>
+    <Dialog
+      open={!!log}
+      onClose={onClose}
+      maxWidth="md"
+      fullWidth
+      slotProps={{
+        transition: {
+          onExited: () => {
+            setCachedDetail(null);
+            setFullLog(null);
+          },
+        },
+      }}
+    >
+      <DialogTitle>Log Detail #{displayDetail?.id}</DialogTitle>
       <DialogContent>
-        {detail && (
+        {displayDetail && (
           <Stack spacing={1.5} sx={{ mt: 1 }}>
             <Typography variant="body2">
-              <strong>Task:</strong> {detail.task_name} | <strong>Profile:</strong> {detail.profile_name}
+              <strong>Task:</strong> {displayDetail.task_name} | <strong>Profile:</strong> {displayDetail.profile_name}
             </Typography>
             <Typography variant="body2">
-              <strong>Status:</strong> {detail.status} (HTTP {detail.http_status}) — {detail.message}
+              <strong>Status:</strong> {displayDetail.status} (HTTP {displayDetail.http_status}) — {displayDetail.message}
             </Typography>
             <Typography variant="subtitle2">Response Snippet:</Typography>
             <Box
@@ -69,9 +91,9 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
                 fontSize: 12,
               }}
             >
-              {detail.response_snippet || "(empty)"}
+              {displayDetail.response_snippet || "(empty)"}
             </Box>
-            {(loadingDetail || detail.debug_log) && (
+            {(loadingDetail || displayDetail.debug_log) && (
               <>
                 <Box
                   sx={{
@@ -81,11 +103,11 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
                   }}
                 >
                   <Typography variant="subtitle2">Debug Log (HTTP Request &amp; Response):</Typography>
-                  {detail.debug_log && (
+                  {displayDetail.debug_log && (
                     <Button
                       size="small"
                       onClick={() => {
-                        navigator.clipboard?.writeText(detail.debug_log || "");
+                        navigator.clipboard?.writeText(displayDetail.debug_log || "");
                         setCopied(true);
                       }}
                     >
@@ -106,7 +128,7 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
                     wordBreak: "break-all",
                   }}
                 >
-                  {loadingDetail ? "Loading debug log..." : detail.debug_log}
+                  {loadingDetail ? "Loading debug log..." : displayDetail.debug_log}
                 </Box>
               </>
             )}
