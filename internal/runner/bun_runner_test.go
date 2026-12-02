@@ -253,7 +253,7 @@ return { exit_status: 0, update_env: { LAST_BODY: text } };
 	if logEntry.HTTPStatus != 200 {
 		t.Fatalf("expected HTTPStatus 200, got %d", logEntry.HTTPStatus)
 	}
-	if !strings.Contains(logEntry.ResponseSnippet, "pkg=ok-from-pkg body=hello-from-target cdp=http://127.0.0.1:9222") {
+	if !strings.Contains(logEntry.ResponseSnippet, "pkg=ok-from-pkg body=hello-from-target cdp=http://127.0.0.1:") {
 		t.Fatalf("unexpected snippet: %q", logEntry.ResponseSnippet)
 	}
 

@@ -136,20 +136,31 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 	}
 	_ = bundledPath
 
-	// Write .env file in taskDir
-	dotEnvContent := buildBunDotEnv(envVars, cfg.BrowserCDPURL, task, profile)
-	dotEnvPath := filepath.Join(taskDir, ".env")
-	if err := os.WriteFile(dotEnvPath, []byte(dotEnvContent), 0o600); err != nil {
-		return jsRunResult{Success: false, Message: fmt.Sprintf("write .env: %v", err)}
-	}
-
-	// Prepare TLS client, cookie jar, cookie matcher, and HTTP bridge for fetch + result
+	// Prepare TLS client, cookie jar, cookie matcher, and optional Virtual CDP Proxy
 	preset := lookupTLSPreset(profile.TLSProfile)
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return jsRunResult{Success: false, Message: fmt.Sprintf("cookie jar init error: %v", err)}
 	}
 	cm := newCookieMatcher(r, task, profile, jar)
+
+	effectiveCDPURL := strings.TrimSpace(cfg.BrowserCDPURL)
+	var cdpProxy *virtualCDPProxy
+	if effectiveCDPURL != "" {
+		cdpProxy, err = startVirtualCDPProxy(runCtx, effectiveCDPURL, profile, cm)
+		if err != nil {
+			return jsRunResult{Success: false, Message: fmt.Sprintf("start virtual CDP proxy: %v", err)}
+		}
+		defer cdpProxy.Close()
+		effectiveCDPURL = cdpProxy.BaseURL()
+	}
+
+	// Write .env file in taskDir
+	dotEnvContent := buildBunDotEnv(envVars, effectiveCDPURL, task, profile)
+	dotEnvPath := filepath.Join(taskDir, ".env")
+	if err := os.WriteFile(dotEnvPath, []byte(dotEnvContent), 0o600); err != nil {
+		return jsRunResult{Success: false, Message: fmt.Sprintf("write .env: %v", err)}
+	}
 
 	var (
 		stateMu     sync.Mutex
@@ -486,6 +497,9 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 	stateMu.Lock()
 	ls := lastStatus
 	cu := cookiesUsed
+	if cdpProxy != nil {
+		cu += cdpProxy.CookiesInjected()
+	}
 	dbg := debugBuf.String()
 	gotResult := hasResult
 	retVal := resultValue
@@ -1173,6 +1187,7 @@ globalThis.fetch = async function qdgoFetch(input, init = {}) {
 };
 
 let __ret;
+let __exitCode = 0;
 try {
   const __mod = await import("./_qdgo_user.mjs");
   if (typeof __mod.default === "function") {
@@ -1180,6 +1195,9 @@ try {
   } else {
     __ret = __mod.default;
   }
+} catch (err) {
+  console.error(err);
+  __exitCode = 1;
 } finally {
   if (__bridgeURL && __ret !== undefined) {
     try {
@@ -1194,4 +1212,5 @@ try {
     } catch {}
   }
 }
+process.exit(__exitCode);
 `

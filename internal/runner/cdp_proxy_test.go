@@ -1,0 +1,286 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	fhttp "github.com/bogdanfinn/fhttp"
+	"github.com/bogdanfinn/fhttp/cookiejar"
+	"github.com/bogdanfinn/websocket"
+
+	"github.com/sagan/qdgo/internal/store"
+)
+
+func TestVirtualCDPProxy(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cs := store.CookieSource{Name: "cs", Type: "cookie_store"}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertCookieStoreEntry(&store.CookieStoreEntry{
+		CookieSourceID: cs.ID,
+		Domain:         ".example.com",
+		Path:           "/",
+		Name:           "sid",
+		Value:          "secret-cookie",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	prof := store.Profile{
+		Name:           "p1",
+		TLSProfile:     "chrome_146",
+		UserAgent:      "CustomUA/1.0",
+		AcceptLanguage: "zh-CN,zh;q=0.9",
+		ProxyURL:              "http://user:pass@127.0.0.1:8888",
+		DefaultCookieSourceID: &cs.ID,
+		CustomHeaders:         map[string]string{"X-Custom": "hello"},
+	}
+	if err := st.CreateProfile(&prof); err != nil {
+		t.Fatal(err)
+	}
+
+	task := store.Task{
+		Name:      "t1",
+		TaskType:  "js",
+		ProfileID: prof.ID,
+		URL:       "https://example.com",
+	}
+
+	var (
+		mu       sync.Mutex
+		recorded []cdpRequest
+	)
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *fhttp.Request) bool { return true }}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamBaseURL := "http://" + ln.Addr().String()
+	upstreamWSURL := "ws://" + ln.Addr().String() + "/devtools/browser/upstream-1"
+
+	upstreamMux := fhttp.NewServeMux()
+	upstreamMux.HandleFunc("/json/version", func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Browser":              "Chrome/146.0",
+			"webSocketDebuggerUrl": upstreamWSURL,
+		})
+	})
+	upstreamMux.HandleFunc("/devtools/browser/upstream-1", func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req cdpRequest
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			mu.Lock()
+			recorded = append(recorded, req)
+			mu.Unlock()
+
+			switch req.Method {
+			case "Target.createBrowserContext":
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"browserContextId": "ctx-iso-1"},
+				})
+			case "Target.createTarget":
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"targetId": "tgt-1"},
+				})
+			case "Target.setAutoAttach":
+				// Emit one unrelated target (should be filtered) and one isolated target (should be configured & forwarded)
+				_ = conn.WriteJSON(map[string]any{
+					"method": "Target.attachedToTarget",
+					"params": map[string]any{
+						"sessionId": "sess-other",
+						"targetInfo": map[string]any{
+							"targetId":         "tgt-other",
+							"type":             "page",
+							"browserContextId": "ctx-default",
+						},
+					},
+				})
+				_ = conn.WriteJSON(map[string]any{
+					"method": "Target.attachedToTarget",
+					"params": map[string]any{
+						"sessionId": "sess-iso-1",
+						"targetInfo": map[string]any{
+							"targetId":         "tgt-1",
+							"type":             "page",
+							"browserContextId": "ctx-iso-1",
+						},
+					},
+				})
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{},
+				})
+			default:
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{},
+				})
+			}
+		}
+	})
+	upstreamSrv := &fhttp.Server{Handler: upstreamMux}
+	go func() { _ = upstreamSrv.Serve(ln) }()
+	defer upstreamSrv.Close()
+
+	r := NewRunner(st, nil)
+	jar, _ := cookiejar.New(nil)
+	cm := newCookieMatcher(r, task, prof, jar)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	proxy, err := startVirtualCDPProxy(ctx, upstreamBaseURL, prof, cm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+
+	// 1. Verify /json/version rewrites webSocketDebuggerUrl to proxy
+	verResp, err := http.Get(proxy.BaseURL() + "/json/version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verResp.Body.Close()
+	var verInfo struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	if err := json.NewDecoder(verResp.Body).Decode(&verInfo); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(verInfo.WebSocketDebuggerURL, "ws://127.0.0.1:") {
+		t.Fatalf("expected rewritten ws URL, got %q", verInfo.WebSocketDebuggerURL)
+	}
+
+	// 2. Connect as Puppeteer client
+	clientConn, _, err := websocket.DefaultDialer.DialContext(ctx, verInfo.WebSocketDebuggerURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientConn.Close()
+
+	if err := clientConn.WriteJSON(map[string]any{
+		"id":     1,
+		"method": "Target.setAutoAttach",
+		"params": map[string]any{"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read until we get id=1 response; ensure sess-other was filtered out and sess-iso-1 was received
+	gotIsoAttach := false
+	for {
+		_, data, err := clientConn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg cdpMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		if msg.ID < 0 {
+			t.Fatalf("internal negative ID leaked to client: %+v", msg)
+		}
+		if msg.Method == "Target.attachedToTarget" {
+			if strings.Contains(string(msg.Params), "sess-other") {
+				t.Fatalf("unrelated BrowserContext target leaked to client: %s", string(msg.Params))
+			}
+			if strings.Contains(string(msg.Params), "sess-iso-1") {
+				gotIsoAttach = true
+			}
+		}
+		if msg.ID == 1 {
+			break
+		}
+	}
+	if !gotIsoAttach {
+		t.Fatal("expected Target.attachedToTarget for isolated session")
+	}
+
+	// 3. Send Target.createTarget without browserContextId and verify proxy injects ctx-iso-1
+	if err := clientConn.WriteJSON(map[string]any{
+		"id":     2,
+		"method": "Target.createTarget",
+		"params": map[string]any{"url": "https://example.com"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, data, err := clientConn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg cdpMessage
+		if err := json.Unmarshal(data, &msg); err == nil && msg.ID == 2 {
+			break
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	var sawCreateCtx, sawHeaders, sawUA, sawCookies, sawFetchEnable, sawInjectedTargetCtx bool
+	for _, req := range recorded {
+		b, _ := json.Marshal(req.Params)
+		s := string(b)
+		switch req.Method {
+		case "Target.createBrowserContext":
+			if strings.Contains(s, "http://127.0.0.1:8888") && !strings.Contains(s, "user:pass") {
+				sawCreateCtx = true
+			}
+		case "Network.setExtraHTTPHeaders":
+			if req.SessionID == "sess-iso-1" && strings.Contains(s, "X-Custom") {
+				sawHeaders = true
+			}
+		case "Emulation.setUserAgentOverride":
+			if req.SessionID == "sess-iso-1" && strings.Contains(s, "CustomUA/1.0") && strings.Contains(s, "zh-CN") {
+				sawUA = true
+			}
+		case "Network.setCookies":
+			if req.SessionID == "sess-iso-1" && strings.Contains(s, "secret-cookie") {
+				sawCookies = true
+			}
+		case "Fetch.enable":
+			if req.SessionID == "sess-iso-1" && strings.Contains(s, `"handleAuthRequests":true`) {
+				sawFetchEnable = true
+			}
+		case "Target.createTarget":
+			if strings.Contains(s, "https://example.com") && strings.Contains(s, "ctx-iso-1") {
+				sawInjectedTargetCtx = true
+			}
+		}
+	}
+	if !sawCreateCtx || !sawHeaders || !sawUA || !sawCookies || !sawFetchEnable || !sawInjectedTargetCtx {
+		t.Fatalf("missing expected proxy injections: createCtx=%v headers=%v ua=%v cookies=%v fetch=%v targetCtx=%v",
+			sawCreateCtx, sawHeaders, sawUA, sawCookies, sawFetchEnable, sawInjectedTargetCtx)
+	}
+	if proxy.CookiesInjected() != 1 {
+		t.Fatalf("expected CookiesInjected=1, got %d", proxy.CookiesInjected())
+	}
+}
