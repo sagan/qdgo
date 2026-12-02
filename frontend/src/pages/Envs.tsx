@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -29,6 +29,7 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
 import { api, Env, formatSaveError } from "../api/client";
+import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -51,10 +52,19 @@ const emptyEnv: EnvForm = {
   rows: [{ key: "", value: "" }],
 };
 
+interface EnvsCacheData {
+  envs: Env[];
+}
+
 export default function Envs() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
-  const [envs, setEnvs] = useState<Env[]>([]);
+  const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
+  const [initialCached] = useState<EnvsCacheData | undefined>(() =>
+    isPopState ? pageCache.getData<EnvsCacheData>(pageCache.getCurrentUrl()) : undefined,
+  );
+  const [envs, setEnvs] = useState<Env[]>(() => initialCached?.envs ?? []);
+  const hasLoadedRef = useRef(Boolean(initialCached));
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<EnvForm>(emptyEnv);
   const [showValues, setShowValues] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Env | null>(null);
@@ -65,6 +75,7 @@ export default function Envs() {
   const load = async () => {
     try {
       setEnvs(await api.listEnvs());
+      hasLoadedRef.current = true;
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -72,8 +83,26 @@ export default function Envs() {
   };
 
   useEffect(() => {
+    const url = pageCache.getCurrentUrl();
+    if (isPopState) {
+      const cached = pageCache.getData<EnvsCacheData>(url);
+      if (cached) {
+        setEnvs(cached.envs);
+        hasLoadedRef.current = true;
+        pageCache.restoreScroll(url, finishScrollRestore);
+        return;
+      }
+    }
+    finishScrollRestore();
     load();
-  }, []);
+  }, [navSeq]);
+
+  useEffect(() => {
+    if (!hasLoadedRef.current) return;
+    pageCache.setData<EnvsCacheData>(pageCache.getCurrentUrl(), {
+      envs,
+    });
+  }, [envs]);
 
   const openCreate = () => {
     setSaveError("");

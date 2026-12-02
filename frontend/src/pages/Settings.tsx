@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -29,23 +29,36 @@ import DownloadIcon from "@mui/icons-material/Download";
 import GitHubIcon from "@mui/icons-material/GitHub";
 import SearchIcon from "@mui/icons-material/Search";
 import { api, AuthStatus, BunRuntimeInfo, Settings } from "../api/client";
+import { pageCache, useNavigationCache } from "../utils/pageCache";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 import { flushCacheAndServiceWorker } from "../utils/flushCache";
 
+interface SettingsCacheData {
+  cfg: Settings;
+  authStatus: AuthStatus | null;
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  telegram_bot_token: "",
+  telegram_chat_id: "",
+  telegram_notify_mode: "on_failure",
+  browser_cdp_url: "",
+  bun_path: "",
+  log_retention_days: 31,
+};
+
 export default function SettingsPage() {
-  const [cfg, setCfg] = useState<Settings>({
-    telegram_bot_token: "",
-    telegram_chat_id: "",
-    telegram_notify_mode: "on_failure",
-    browser_cdp_url: "",
-    bun_path: "",
-    log_retention_days: 31,
-  });
+  const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
+  const [initialCached] = useState<SettingsCacheData | undefined>(() =>
+    isPopState ? pageCache.getData<SettingsCacheData>(pageCache.getCurrentUrl()) : undefined,
+  );
+  const [cfg, setCfg] = useState<Settings>(() => initialCached?.cfg ?? DEFAULT_SETTINGS);
   const [detectedBuns, setDetectedBuns] = useState<BunRuntimeInfo[] | null>(null);
   const [detectingBun, setDetectingBun] = useState(false);
   const [downloadingBun, setDownloadingBun] = useState(false);
   const [bunMsg, setBunMsg] = useState<{ severity: "success" | "warning" | "error"; text: string } | null>(null);
-  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(() => initialCached?.authStatus ?? null);
+  const hasLoadedRef = useRef(Boolean(initialCached));
   const [generatedAdmin, setGeneratedAdmin] = useState("");
   const [generatedMCP, setGeneratedMCP] = useState("");
   const [copiedKey, setCopiedKey] = useState<"admin" | "mcp" | null>(null);
@@ -57,13 +70,34 @@ export default function SettingsPage() {
   const [flushing, setFlushing] = useState(false);
 
   useEffect(() => {
+    const url = pageCache.getCurrentUrl();
+    if (isPopState) {
+      const cached = pageCache.getData<SettingsCacheData>(url);
+      if (cached) {
+        setCfg(cached.cfg);
+        setAuthStatus(cached.authStatus);
+        hasLoadedRef.current = true;
+        pageCache.restoreScroll(url, finishScrollRestore);
+        return;
+      }
+    }
+    finishScrollRestore();
     Promise.all([api.getSettings(), api.authStatus()])
       .then(([settings, auth]) => {
         setCfg(settings);
         setAuthStatus(auth);
+        hasLoadedRef.current = true;
       })
       .catch((e) => setMsg({ severity: "error", text: String(e) }));
-  }, []);
+  }, [navSeq]);
+
+  useEffect(() => {
+    if (!hasLoadedRef.current) return;
+    pageCache.setData<SettingsCacheData>(pageCache.getCurrentUrl(), {
+      cfg,
+      authStatus,
+    });
+  }, [cfg, authStatus]);
 
   const handleSave = async () => {
     try {

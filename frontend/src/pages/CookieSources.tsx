@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Accordion,
   AccordionDetails,
@@ -43,6 +43,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import SyncIcon from "@mui/icons-material/Sync";
 import StorageIcon from "@mui/icons-material/Storage";
 import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry, formatSaveError } from "../api/client";
+import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -148,10 +149,19 @@ async function copyTextToClipboard(text: string): Promise<void> {
   document.body.removeChild(textarea);
 }
 
+interface CookieSourcesCacheData {
+  sources: CookieSource[];
+}
+
 export default function CookieSources() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
-  const [sources, setSources] = useState<CookieSource[]>([]);
+  const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
+  const [initialCached] = useState<CookieSourcesCacheData | undefined>(() =>
+    isPopState ? pageCache.getData<CookieSourcesCacheData>(pageCache.getCurrentUrl()) : undefined,
+  );
+  const [sources, setSources] = useState<CookieSource[]>(() => initialCached?.sources ?? []);
+  const hasLoadedRef = useRef(Boolean(initialCached));
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<CSForm>(emptyCS);
   const [deleteTarget, setDeleteTarget] = useState<CookieSource | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -197,6 +207,7 @@ export default function CookieSources() {
   const load = async () => {
     try {
       setSources(await api.listCookieSources());
+      hasLoadedRef.current = true;
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -204,8 +215,26 @@ export default function CookieSources() {
   };
 
   useEffect(() => {
+    const url = pageCache.getCurrentUrl();
+    if (isPopState) {
+      const cached = pageCache.getData<CookieSourcesCacheData>(url);
+      if (cached) {
+        setSources(cached.sources);
+        hasLoadedRef.current = true;
+        pageCache.restoreScroll(url, finishScrollRestore);
+        return;
+      }
+    }
+    finishScrollRestore();
     load();
-  }, []);
+  }, [navSeq]);
+
+  useEffect(() => {
+    if (!hasLoadedRef.current) return;
+    pageCache.setData<CookieSourcesCacheData>(pageCache.getCurrentUrl(), {
+      sources,
+    });
+  }, [sources]);
 
   const loadEntries = async (sourceId: number) => {
     try {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -30,6 +30,7 @@ import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import { api, CookieSource, Env, formatSaveError, Profile, TLSProfileInfo } from "../api/client";
+import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -57,13 +58,25 @@ const emptyProfile: ProfileForm = {
   proxy_url: "",
 };
 
+interface ProfilesCacheData {
+  profiles: Profile[];
+  sources: CookieSource[];
+  envs: Env[];
+  tlsProfiles: TLSProfileInfo[];
+}
+
 export default function Profiles() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [sources, setSources] = useState<CookieSource[]>([]);
-  const [envs, setEnvs] = useState<Env[]>([]);
-  const [tlsProfiles, setTlsProfiles] = useState<TLSProfileInfo[]>([]);
+  const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
+  const [initialCached] = useState<ProfilesCacheData | undefined>(() =>
+    isPopState ? pageCache.getData<ProfilesCacheData>(pageCache.getCurrentUrl()) : undefined,
+  );
+  const [profiles, setProfiles] = useState<Profile[]>(() => initialCached?.profiles ?? []);
+  const [sources, setSources] = useState<CookieSource[]>(() => initialCached?.sources ?? []);
+  const [envs, setEnvs] = useState<Env[]>(() => initialCached?.envs ?? []);
+  const [tlsProfiles, setTlsProfiles] = useState<TLSProfileInfo[]>(() => initialCached?.tlsProfiles ?? []);
+  const hasLoadedRef = useRef(Boolean(initialCached));
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<ProfileForm>(emptyProfile);
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -82,6 +95,7 @@ export default function Profiles() {
       setSources(cs);
       setEnvs(envList);
       setTlsProfiles(tls);
+      hasLoadedRef.current = true;
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -89,8 +103,32 @@ export default function Profiles() {
   };
 
   useEffect(() => {
+    const url = pageCache.getCurrentUrl();
+    if (isPopState) {
+      const cached = pageCache.getData<ProfilesCacheData>(url);
+      if (cached) {
+        setProfiles(cached.profiles);
+        setSources(cached.sources);
+        setEnvs(cached.envs);
+        setTlsProfiles(cached.tlsProfiles);
+        hasLoadedRef.current = true;
+        pageCache.restoreScroll(url, finishScrollRestore);
+        return;
+      }
+    }
+    finishScrollRestore();
     load();
-  }, []);
+  }, [navSeq]);
+
+  useEffect(() => {
+    if (!hasLoadedRef.current) return;
+    pageCache.setData<ProfilesCacheData>(pageCache.getCurrentUrl(), {
+      profiles,
+      sources,
+      envs,
+      tlsProfiles,
+    });
+  }, [profiles, sources, envs, tlsProfiles]);
 
   const handleSave = async () => {
     setSaveError("");

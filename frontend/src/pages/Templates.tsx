@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -27,6 +27,7 @@ import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import FileUploadIcon from "@mui/icons-material/FileUpload";
 import { api, Assertion, Profile, QDImportResult, Task, Template } from "../api/client";
+import { pageCache, useNavigationCache } from "../utils/pageCache";
 import ImportQDModal from "../components/ImportQDModal";
 import TaskFormDialog, { emptyTaskForm, TaskForm } from "../components/TaskFormDialog";
 import TemplateFormDialog, { emptyTemplateForm, TemplateForm, templateToForm } from "../components/TemplateFormDialog";
@@ -55,14 +56,28 @@ function buildQueryString(sortBy: SortKey, sortDir: SortDir) {
   return params.toString();
 }
 
+interface TemplatesCacheData {
+  templates: Template[];
+  profiles: Profile[];
+  assertions: Assertion[];
+  tasks: Task[];
+  sortBy: SortKey;
+  sortDir: SortDir;
+}
+
 export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: number) => void }) {
+  const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
+  const [initialCached] = useState<TemplatesCacheData | undefined>(() =>
+    isPopState ? pageCache.getData<TemplatesCacheData>(pageCache.getCurrentUrl()) : undefined,
+  );
   const [initialQuery] = useState(() => parseQueryState(window.location.search));
-  const [templates, setTemplates] = useState<Template[]>([]);
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [assertions, setAssertions] = useState<Assertion[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [sortBy, setSortBy] = useState<SortKey>(initialQuery.sortBy);
-  const [sortDir, setSortDir] = useState<SortDir>(initialQuery.sortDir);
+  const [templates, setTemplates] = useState<Template[]>(() => initialCached?.templates ?? []);
+  const [profiles, setProfiles] = useState<Profile[]>(() => initialCached?.profiles ?? []);
+  const [assertions, setAssertions] = useState<Assertion[]>(() => initialCached?.assertions ?? []);
+  const [tasks, setTasks] = useState<Task[]>(() => initialCached?.tasks ?? []);
+  const hasLoadedRef = useRef(Boolean(initialCached));
+  const [sortBy, setSortBy] = useState<SortKey>(() => initialCached?.sortBy ?? initialQuery.sortBy);
+  const [sortDir, setSortDir] = useState<SortDir>(() => initialCached?.sortDir ?? initialQuery.sortDir);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [templateInitialForm, setTemplateInitialForm] = useState<TemplateForm>(() => emptyTemplateForm());
   const [deleteTarget, setDeleteTarget] = useState<Template | null>(null);
@@ -86,6 +101,7 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
       setProfiles(profs);
       setAssertions(asserts);
       setTasks(taskList);
+      hasLoadedRef.current = true;
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -93,8 +109,24 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
   };
 
   useEffect(() => {
+    const url = pageCache.getCurrentUrl();
+    if (isPopState) {
+      const cached = pageCache.getData<TemplatesCacheData>(url);
+      if (cached) {
+        setTemplates(cached.templates);
+        setProfiles(cached.profiles);
+        setAssertions(cached.assertions);
+        setTasks(cached.tasks);
+        setSortBy(cached.sortBy);
+        setSortDir(cached.sortDir);
+        hasLoadedRef.current = true;
+        pageCache.restoreScroll(url, finishScrollRestore);
+        return;
+      }
+    }
+    finishScrollRestore();
     load();
-  }, []);
+  }, [navSeq]);
 
   useEffect(() => {
     const qs = buildQueryString(sortBy, sortDir);
@@ -102,7 +134,17 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
     if (window.location.pathname + window.location.search !== target) {
       window.history.replaceState({}, "", target);
     }
-  }, [sortBy, sortDir]);
+    if (hasLoadedRef.current) {
+      pageCache.setData<TemplatesCacheData>(pageCache.getCurrentUrl(), {
+        templates,
+        profiles,
+        assertions,
+        tasks,
+        sortBy,
+        sortDir,
+      });
+    }
+  }, [templates, profiles, assertions, tasks, sortBy, sortDir]);
 
   const handleSort = (key: SortKey) => {
     if (sortBy === key) {

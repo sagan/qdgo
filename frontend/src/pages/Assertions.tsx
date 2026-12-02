@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -26,6 +26,7 @@ import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import { api, Assertion, formatSaveError } from "../api/client";
+import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -49,10 +50,19 @@ const emptyAssertion: AssertionForm = {
   header_regex: "",
 };
 
+interface AssertionsCacheData {
+  assertions: Assertion[];
+}
+
 export default function Assertions() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
-  const [assertions, setAssertions] = useState<Assertion[]>([]);
+  const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
+  const [initialCached] = useState<AssertionsCacheData | undefined>(() =>
+    isPopState ? pageCache.getData<AssertionsCacheData>(pageCache.getCurrentUrl()) : undefined,
+  );
+  const [assertions, setAssertions] = useState<Assertion[]>(() => initialCached?.assertions ?? []);
+  const hasLoadedRef = useRef(Boolean(initialCached));
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<AssertionForm>(emptyAssertion);
   const [deleteTarget, setDeleteTarget] = useState<Assertion | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -62,6 +72,7 @@ export default function Assertions() {
   const load = async () => {
     try {
       setAssertions(await api.listAssertions());
+      hasLoadedRef.current = true;
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -69,8 +80,26 @@ export default function Assertions() {
   };
 
   useEffect(() => {
+    const url = pageCache.getCurrentUrl();
+    if (isPopState) {
+      const cached = pageCache.getData<AssertionsCacheData>(url);
+      if (cached) {
+        setAssertions(cached.assertions);
+        hasLoadedRef.current = true;
+        pageCache.restoreScroll(url, finishScrollRestore);
+        return;
+      }
+    }
+    finishScrollRestore();
     load();
-  }, []);
+  }, [navSeq]);
+
+  useEffect(() => {
+    if (!hasLoadedRef.current) return;
+    pageCache.setData<AssertionsCacheData>(pageCache.getCurrentUrl(), {
+      assertions,
+    });
+  }, [assertions]);
 
   const handleSave = async () => {
     setSaveError("");
