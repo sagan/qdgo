@@ -116,6 +116,17 @@ func isOnlyCookieVar(val string) bool {
 
 // transpileTemplateString converts a string possibly containing {{ expr }} into a JS expression.
 func (c *transpileCtx) transpileTemplateString(s string) string {
+	return c.transpileTemplateStringWithOptions(s, false)
+}
+
+// transpileAPITemplateString converts a template string for api:// parameters,
+// unwrapping top-level urlencode() / |urlencode since api:// params are passed
+// directly as a JS object rather than form-urlencoded.
+func (c *transpileCtx) transpileAPITemplateString(s string) string {
+	return c.transpileTemplateStringWithOptions(s, true)
+}
+
+func (c *transpileCtx) transpileTemplateStringWithOptions(s string, unwrapAPIUrlencode bool) string {
 	if !strings.Contains(s, "{{") {
 		return strconv.Quote(s)
 	}
@@ -145,6 +156,9 @@ func (c *transpileCtx) transpileTemplateString(s string) string {
 			break
 		}
 		exprSrc := strings.TrimSpace(s[exprStart:end])
+		if unwrapAPIUrlencode {
+			exprSrc = unwrapOuterUrlencode(exprSrc)
+		}
 		segs = append(segs, seg{isExpr: true, val: exprSrc})
 		i = end + 2
 	}
@@ -197,6 +211,112 @@ func findJinjaExprEnd(s string, start int) int {
 		}
 	}
 	return -1
+}
+
+// unwrapOuterUrlencode strips a top-level urlencode(...) call or |urlencode filter
+// from a Jinja expression string.
+func unwrapOuterUrlencode(src string) string {
+	s := strings.TrimSpace(src)
+	if strings.HasPrefix(s, "urlencode(") && strings.HasSuffix(s, ")") {
+		depth := 0
+		inSingle, inDouble, escaped := false, false, false
+		matchedEnd := -1
+		firstComma := -1
+		for i := len("urlencode"); i < len(s); i++ {
+			ch := s[i]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if (inSingle || inDouble) && ch == '\\' {
+				escaped = true
+				continue
+			}
+			if !inDouble && ch == '\'' {
+				inSingle = !inSingle
+				continue
+			}
+			if !inSingle && ch == '"' {
+				inDouble = !inDouble
+				continue
+			}
+			if inSingle || inDouble {
+				continue
+			}
+			switch ch {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				depth--
+				if depth == 0 {
+					matchedEnd = i
+				}
+			case ',':
+				if depth == 1 && firstComma < 0 {
+					firstComma = i
+				}
+			}
+			if matchedEnd >= 0 {
+				break
+			}
+		}
+		if matchedEnd == len(s)-1 {
+			innerStart := len("urlencode(")
+			innerEnd := matchedEnd
+			if firstComma > innerStart {
+				innerEnd = firstComma
+			}
+			inner := strings.TrimSpace(s[innerStart:innerEnd])
+			if strings.HasPrefix(inner, "value=") {
+				inner = strings.TrimSpace(inner[len("value="):])
+			}
+			return inner
+		}
+	}
+
+	// Check for trailing top-level "| urlencode" or "| urlencode(...)"
+	depth := 0
+	inSingle, inDouble, escaped := false, false, false
+	lastPipe := -1
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if (inSingle || inDouble) && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if !inDouble && ch == '\'' {
+			inSingle = !inSingle
+			continue
+		}
+		if !inSingle && ch == '"' {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		switch ch {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '|':
+			if depth == 0 {
+				lastPipe = i
+			}
+		}
+	}
+	if lastPipe > 0 {
+		afterPipe := strings.TrimSpace(s[lastPipe+1:])
+		if afterPipe == "urlencode" || (strings.HasPrefix(afterPipe, "urlencode(") && strings.HasSuffix(afterPipe, ")")) {
+			return strings.TrimSpace(s[:lastPipe])
+		}
+	}
+	return s
 }
 
 func escapeJSTemplateLiteral(s string) string {
@@ -612,11 +732,49 @@ func (p *jParser) parsePostfix() string {
 			}
 		case jLBrack:
 			p.next()
-			idx := p.parseTernary()
 			if p.peek().kind == jRBrack {
 				p.next()
+				continue
 			}
-			expr = expr + "[" + idx + "]"
+			var startExpr, stopExpr, stepExpr string
+			isSlice := false
+			if p.peek().kind == jColon {
+				isSlice = true
+				startExpr = "null"
+			} else {
+				startExpr = p.parseTernary()
+				if p.peek().kind == jColon {
+					isSlice = true
+				}
+			}
+			if isSlice {
+				p.next() // consume first ':'
+				if p.peek().kind != jColon && p.peek().kind != jRBrack && p.peek().kind != jEOF {
+					stopExpr = p.parseTernary()
+				} else {
+					stopExpr = "null"
+				}
+				if p.peek().kind == jColon {
+					p.next() // consume second ':'
+					if p.peek().kind != jRBrack && p.peek().kind != jEOF {
+						stepExpr = p.parseTernary()
+					} else {
+						stepExpr = "null"
+					}
+				} else {
+					stepExpr = "null"
+				}
+				if p.peek().kind == jRBrack {
+					p.next()
+				}
+				p.ctx.usedHelpers["_qdSlice"] = true
+				expr = fmt.Sprintf("_qdSlice(%s, %s, %s, %s)", expr, startExpr, stopExpr, stepExpr)
+			} else {
+				if p.peek().kind == jRBrack {
+					p.next()
+				}
+				expr = expr + "[" + startExpr + "]"
+			}
 		case jLParen:
 			args := p.parseArgList()
 			expr = p.applyCall(expr, args)

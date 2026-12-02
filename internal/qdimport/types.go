@@ -4,10 +4,31 @@ import "encoding/json"
 
 // HAREntry represents a single request step in a QD HAR template or standard HAR 1.2 entry.
 type HAREntry struct {
-	Comment string     `json:"comment"`
-	Checked *bool      `json:"checked,omitempty"`
-	Request HARRequest `json:"request"`
-	Rule    *HARRule   `json:"rule,omitempty"`
+	Comment          string        `json:"comment"`
+	Checked          *bool         `json:"checked,omitempty"`
+	Request          HARRequest    `json:"request"`
+	Rule             *HARRule      `json:"rule,omitempty"`
+	SuccessAsserts   []HARRuleItem `json:"success_asserts,omitempty"`
+	FailedAsserts    []HARRuleItem `json:"failed_asserts,omitempty"`
+	ExtractVariables []HARRuleItem `json:"extract_variables,omitempty"`
+}
+
+// effectiveRule returns the entry's assertion and extraction rules, merging
+// nested Rule fields with top-level entry fields used by QD .har exports.
+func (e HAREntry) effectiveRule() *HARRule {
+	var out HARRule
+	if e.Rule != nil {
+		out.SuccessAsserts = append(out.SuccessAsserts, e.Rule.SuccessAsserts...)
+		out.FailedAsserts = append(out.FailedAsserts, e.Rule.FailedAsserts...)
+		out.ExtractVariables = append(out.ExtractVariables, e.Rule.ExtractVariables...)
+	}
+	out.SuccessAsserts = append(out.SuccessAsserts, e.SuccessAsserts...)
+	out.FailedAsserts = append(out.FailedAsserts, e.FailedAsserts...)
+	out.ExtractVariables = append(out.ExtractVariables, e.ExtractVariables...)
+	if len(out.SuccessAsserts) == 0 && len(out.FailedAsserts) == 0 && len(out.ExtractVariables) == 0 {
+		return nil
+	}
+	return &out
 }
 
 // HARRequest represents the HTTP request part of a HAR entry.

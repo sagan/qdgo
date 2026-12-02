@@ -25,6 +25,7 @@ var helperOrder = []string{
 	"_qdDivide",
 	"_qdRound",
 	"_qdRange",
+	"_qdSlice",
 	"_qdUnicode",
 	"_qdQuoteChinese",
 	"_qdUrlencode",
@@ -134,6 +135,34 @@ var helperCode = map[string]string{
   return out;
 }`,
 
+	"_qdSlice": `function _qdSlice(val, start = null, stop = null, step = null) {
+  if (val == null) return "";
+  const isArr = Array.isArray(val);
+  const seq = isArr ? val : String(val);
+  const len = seq.length;
+  if (step === null || step === undefined || step === 1) {
+    const s = (start === null || start === undefined) ? 0 : start;
+    return (stop === null || stop === undefined) ? seq.slice(s) : seq.slice(s, stop);
+  }
+  const st = Number(step);
+  if (!st) throw new Error("slice step cannot be zero");
+  let i, end;
+  if (st > 0) {
+    i = (start === null || start === undefined) ? 0 : (start < 0 ? Math.max(0, len + start) : Math.min(len, start));
+    end = (stop === null || stop === undefined) ? len : (stop < 0 ? Math.max(0, len + stop) : Math.min(len, stop));
+  } else {
+    i = (start === null || start === undefined) ? len - 1 : (start < 0 ? Math.max(-1, len + start) : Math.min(len - 1, start));
+    end = (stop === null || stop === undefined) ? -1 : (stop < 0 ? Math.max(-1, len + stop) : Math.min(len - 1, stop));
+  }
+  const out = [];
+  if (st > 0) {
+    for (; i < end; i += st) out.push(seq[i]);
+  } else {
+    for (; i > end; i += st) out.push(seq[i]);
+  }
+  return isArr ? out : out.join("");
+}`,
+
 	"_qdUnicode": `function _qdUnicode(val, htmlUnescape = false) {
   let s = val instanceof Uint8Array ? new TextDecoder().decode(val) : String(val ?? "");
   s = s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
@@ -176,16 +205,31 @@ var helperCode = map[string]string{
 
 	"_qdB64Encode": `function _qdB64Encode(val) {
   const bytes = val instanceof Uint8Array ? val : new TextEncoder().encode(String(val ?? ""));
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
+  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let res = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i], b1 = i + 1 < bytes.length ? bytes[i + 1] : 0, b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    res += alpha[b0 >> 2] + alpha[((b0 & 3) << 4) | (b1 >> 4)];
+    res += i + 1 < bytes.length ? alpha[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+    res += i + 2 < bytes.length ? alpha[b2 & 63] : "=";
+  }
+  return res;
 }`,
 
 	"_qdB64Decode": `function _qdB64Decode(val) {
-  const bin = atob(String(val ?? "").trim());
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+  const clean = String(val ?? "").replace(/[\s=]+/g, "");
+  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes = new Uint8Array(Math.floor(clean.length * 3 / 4));
+  let p = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = alpha.indexOf(clean[i]), c1 = alpha.indexOf(clean[i + 1]);
+    const c2 = i + 2 < clean.length ? alpha.indexOf(clean[i + 2]) : 0;
+    const c3 = i + 3 < clean.length ? alpha.indexOf(clean[i + 3]) : 0;
+    bytes[p++] = (c0 << 2) | (c1 >> 4);
+    if (i + 2 < clean.length) bytes[p++] = ((c1 & 15) << 4) | (c2 >> 2);
+    if (i + 3 < clean.length) bytes[p++] = ((c2 & 3) << 6) | c3;
+  }
+  return new TextDecoder().decode(bytes.subarray(0, p));
 }`,
 
 	"_qdB2aBase64": `function _qdB2aBase64(data, newline = true) {
@@ -309,32 +353,89 @@ var helperCode = map[string]string{
 	"_qdAesEncrypt": `async function _qdAesEncrypt(word, key, mode = "CBC", iv = "", outputFormat = "base64") {
   const enc = new TextEncoder();
   const keyBytes = enc.encode(String(key));
-  const ivBytes = enc.encode(String(iv)).slice(0, 16);
-  const algName = "AES-" + String(mode).toUpperCase();
-  const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, { name: algName }, false, ["encrypt"]);
-  const cipherBuf = await crypto.subtle.encrypt({ name: algName, iv: ivBytes, counter: ivBytes, length: 64 }, cryptoKey, enc.encode(String(word)));
-  const out = new Uint8Array(cipherBuf);
+  const plainBytes = enc.encode(String(word));
+  const upperMode = String(mode || "CBC").toUpperCase();
+  let out;
+  if (upperMode === "ECB") {
+    const zeroIv = new Uint8Array(16);
+    const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-CBC" }, false, ["encrypt"]);
+    const padLen = 16 - (plainBytes.length % 16);
+    const padded = new Uint8Array(plainBytes.length + padLen);
+    padded.set(plainBytes);
+    padded.fill(padLen, plainBytes.length);
+    out = new Uint8Array(padded.length);
+    for (let i = 0; i < padded.length; i += 16) {
+      const blk = padded.subarray(i, i + 16);
+      const encBlk = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv: zeroIv }, cryptoKey, blk));
+      out.set(encBlk.subarray(0, 16), i);
+    }
+  } else {
+    const ivBytes = new Uint8Array(16);
+    ivBytes.set(enc.encode(String(iv)).slice(0, 16));
+    const algName = "AES-" + upperMode;
+    const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, { name: algName }, false, ["encrypt"]);
+    const cipherBuf = await crypto.subtle.encrypt({ name: algName, iv: ivBytes, counter: ivBytes, length: 64 }, cryptoKey, plainBytes);
+    out = new Uint8Array(cipherBuf);
+  }
   if (outputFormat === "hex") return Array.from(out).map(b => b.toString(16).padStart(2, "0")).join("");
-  let bin = "";
-  for (let i = 0; i < out.length; i++) bin += String.fromCharCode(out[i]);
-  return btoa(bin);
+  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let res = "";
+  for (let i = 0; i < out.length; i += 3) {
+    const b0 = out[i], b1 = i + 1 < out.length ? out[i + 1] : 0, b2 = i + 2 < out.length ? out[i + 2] : 0;
+    res += alpha[b0 >> 2] + alpha[((b0 & 3) << 4) | (b1 >> 4)];
+    res += i + 1 < out.length ? alpha[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+    res += i + 2 < out.length ? alpha[b2 & 63] : "=";
+  }
+  return res;
 }`,
 
 	"_qdAesDecrypt": `async function _qdAesDecrypt(word, key, mode = "CBC", iv = "", inputFormat = "base64") {
   const enc = new TextEncoder();
   const keyBytes = enc.encode(String(key));
-  const ivBytes = enc.encode(String(iv)).slice(0, 16);
   let data;
   if (inputFormat === "hex") {
     const clean = String(word).replace(/\s+/g, "");
     data = new Uint8Array(clean.length / 2);
     for (let i = 0; i < data.length; i++) data[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   } else {
-    const bin = atob(String(word).trim());
-    data = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
+    const clean = String(word).replace(/[\s=]+/g, "");
+    const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const out = new Uint8Array(Math.floor(clean.length * 3 / 4));
+    let p = 0;
+    for (let i = 0; i < clean.length; i += 4) {
+      const c0 = alpha.indexOf(clean[i]), c1 = alpha.indexOf(clean[i + 1]);
+      const c2 = i + 2 < clean.length ? alpha.indexOf(clean[i + 2]) : 0;
+      const c3 = i + 3 < clean.length ? alpha.indexOf(clean[i + 3]) : 0;
+      out[p++] = (c0 << 2) | (c1 >> 4);
+      if (i + 2 < clean.length) out[p++] = ((c1 & 15) << 4) | (c2 >> 2);
+      if (i + 3 < clean.length) out[p++] = ((c2 & 3) << 6) | c3;
+    }
+    data = out.subarray(0, p);
   }
-  const algName = "AES-" + String(mode).toUpperCase();
+  const upperMode = String(mode || "CBC").toUpperCase();
+  if (upperMode === "ECB") {
+    const zeroIv = new Uint8Array(16);
+    const encKey = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-CBC" }, false, ["encrypt"]);
+    const decKey = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-CBC" }, false, ["decrypt"]);
+    const plain = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i += 16) {
+      const c = data.subarray(i, i + 16);
+      const tweak = new Uint8Array(16);
+      for (let j = 0; j < 16; j++) tweak[j] = c[j] ^ 16;
+      const x = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv: zeroIv }, encKey, tweak)).subarray(0, 16);
+      const combined = new Uint8Array(32);
+      combined.set(c, 0);
+      combined.set(x, 16);
+      const decBlk = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-CBC", iv: zeroIv }, decKey, combined));
+      plain.set(decBlk.subarray(0, 16), i);
+    }
+    const padLen = plain.length > 0 ? plain[plain.length - 1] : 0;
+    const unpadded = (padLen >= 1 && padLen <= 16) ? plain.subarray(0, plain.length - padLen) : plain;
+    return new TextDecoder().decode(unpadded);
+  }
+  const ivBytes = new Uint8Array(16);
+  ivBytes.set(enc.encode(String(iv)).slice(0, 16));
+  const algName = "AES-" + upperMode;
   const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, { name: algName }, false, ["decrypt"]);
   const plainBuf = await crypto.subtle.decrypt({ name: algName, iv: ivBytes, counter: ivBytes, length: 64 }, cryptoKey, data);
   return new TextDecoder().decode(new Uint8Array(plainBuf));
@@ -470,7 +571,14 @@ var helperCode = map[string]string{
 }`,
 
 	"_qdApiTimestamp": `function _qdApiTimestamp(params) {
-  return JSON.stringify({ "时间戳": _qdTimestamp("int"), "时间": _qdDateTime(1, 1, 0) });
+  const now = Date.now();
+  return JSON.stringify({
+    "时间戳": Math.floor(now / 1000),
+    "时间": _qdDateTime(1, 1, 0),
+    "10位时间戳": Math.floor(now / 1000),
+    "13位时间戳": now,
+    "16位时间戳": now * 1000
+  });
 }`,
 
 	"_qdApiNotepad": `function _qdApiNotepad(params) {

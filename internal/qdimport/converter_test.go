@@ -384,3 +384,127 @@ func TestConvertToolboxNotepad(t *testing.T) {
 		t.Fatalf("expected append support and return cur in _qdApiNotepad:\n%s", res.Script)
 	}
 }
+
+func TestConvertHAR_TopLevelRulesSliceECBAndAPIParams(t *testing.T) {
+	harJSON := `{
+  "log": {
+    "version": "1.2",
+    "entries": [
+      {
+        "checked": true,
+        "comment": "获取毫秒时间戳(gatewayTimestamp)",
+        "request": {
+          "method": "GET",
+          "url": "api://util/timestamp",
+          "headers": [],
+          "cookies": [],
+          "queryString": []
+        },
+        "success_asserts": [{"re": "200", "from": "status"}],
+        "failed_asserts": [],
+        "extract_variables": [{"name": "ts_us", "re": "\"16位时间戳\":\\s*(\\d+)", "from": "content"}]
+      },
+      {
+        "checked": true,
+        "comment": "每日签到",
+        "request": {
+          "method": "GET",
+          "url": "https://tspapph5.yadeaiot.com.cn/prod-wg/api/app/userappruleinfo/addsigninbyuseridNew",
+          "headers": [
+            {"name": "Authorization", "value": "Bearer {{token}}"},
+            {"name": "gatewayTimestamp", "value": "{{ ts_us[:13] }}"},
+            {"name": "gatewaySign", "value": "{{ regex_replace(aes_encrypt('gatewayTimestamp=' ~ ts_us[:13] ~ '&json={}', 'RFC1J02e116b45a0', 'ECB', ''), '\\\\s', '') }}"}
+          ]
+        },
+        "success_asserts": [{"re": "200", "from": "status"}],
+        "extract_variables": [{"name": "sign_enc", "re": "(.*)", "from": "content"}]
+      },
+      {
+        "checked": true,
+        "comment": "解密签到响应并校验业务码",
+        "request": {
+          "method": "POST",
+          "url": "api://util/unicode",
+          "postData": {
+            "mimeType": "",
+            "text": "html_unescape=false&content={{ urlencode(aes_decrypt(regex_replace(regex_replace(regex_replace(sign_enc, '%2B', '+'), '%2F', '/'), '%3D', '='), 'RFC1J02e116b45a0', 'ECB', '')) }}"
+          }
+        },
+        "success_asserts": [
+          {"re": "200", "from": "status"},
+          {"re": "000000|120168", "from": "content"}
+        ],
+        "extract_variables": [
+          {"name": "sign_msg", "re": "msg\\\\\":\\s*\\\\\"([^\\\\\"]+)", "from": "content"}
+        ]
+      },
+      {
+        "checked": true,
+        "comment": "生成任务日志",
+        "request": {
+          "method": "POST",
+          "url": "api://util/unicode",
+          "postData": {
+            "mimeType": "",
+            "text": "html_unescape=false&content={{ urlencode('雅迪智行：' ~ sign_msg ~ '｜' ~ ternary(isSignin == '0', '今日已签到', '今日未签到')) }}"
+          }
+        },
+        "success_asserts": [{"re": "200", "from": "status"}],
+        "extract_variables": [
+          {"name": "__log__", "re": "\"转换后\":\\s*\"(.*)\"", "from": "content"},
+          {"name": "isSignin", "re": "isSignin\\\\\":\\s*(\\d+)", "from": "content"}
+        ]
+      }
+    ]
+  }
+}`
+	entries, err := ParseHAR([]byte(harJSON))
+	if err != nil {
+		t.Fatalf("ParseHAR failed: %v", err)
+	}
+	res, err := ConvertHAR(entries, ConvertOptions{Name: "Yadea Test"})
+	if err != nil {
+		t.Fatalf("ConvertHAR failed: %v", err)
+	}
+
+	// Only "token" should be recognized as a user @param variable.
+	if len(res.Variables) != 1 || res.Variables[0] != "token" {
+		t.Fatalf("expected Variables=[\"token\"], got %v\n%s", res.Variables, res.Script)
+	}
+	for _, internalVar := range []string{"ts_us", "sign_enc", "sign_msg", "isSignin"} {
+		if strings.Contains(res.Script, "@param {string} "+internalVar) {
+			t.Fatalf("extracted variable %q should not be in @param:\n%s", internalVar, res.Script)
+		}
+		if !strings.Contains(res.Script, "let "+internalVar+` = "";`) {
+			t.Fatalf("expected let %s = \"\"; in script:\n%s", internalVar, res.Script)
+		}
+	}
+
+	// Verify slice syntax, gatewaySign args, and AES-ECB / timestamp helpers.
+	if !strings.Contains(res.Script, `_qdSlice(ts_us, null, 13, null)`) {
+		t.Fatalf("expected _qdSlice(ts_us, null, 13, null) in script:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, `"&json={}"`) || !strings.Contains(res.Script, `"RFC1J02e116b45a0", "ECB", "", "base64"`) {
+		t.Fatalf("expected full aes_encrypt args in gatewaySign:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, `"16位时间戳"`) {
+		t.Fatalf("expected 16位时间戳 in _qdApiTimestamp:\n%s", res.Script)
+	}
+
+	// Verify api:// query/postData preserved '%2B' inside Jinja and unwrapped outer urlencode().
+	if !strings.Contains(res.Script, `_qdRegexReplace(sign_enc, "%2B", "+", 0, false, false)`) {
+		t.Fatalf("expected %%2B preserved in regex_replace:\n%s", res.Script)
+	}
+	if strings.Contains(res.Script, `_qdUrlencode(`) {
+		t.Fatalf("expected outer urlencode() unwrapped for api:// params:\n%s", res.Script)
+	}
+
+	// Verify top-level success_asserts and extract_variables were emitted.
+	if !strings.Contains(res.Script, `000000|120168`) || !strings.Contains(res.Script, `console.log(__log__);`) {
+		t.Fatalf("expected rule assertions and __log__ output in script:\n%s", res.Script)
+	}
+
+	if _, err := parser.ParseFile(nil, "", res.Script, 0); err != nil {
+		t.Fatalf("generated JS failed to parse: %v\n%s", err, res.Script)
+	}
+}

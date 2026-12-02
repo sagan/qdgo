@@ -118,8 +118,8 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 		if entry.Checked != nil && !*entry.Checked {
 			continue
 		}
-		if entry.Rule != nil {
-			for _, ex := range entry.Rule.ExtractVariables {
+		if rule := entry.effectiveRule(); rule != nil {
+			for _, ex := range rule.ExtractVariables {
 				if ex.Name != "" {
 					ctx.extractedVars[ex.Name] = true
 				}
@@ -516,8 +516,8 @@ func transpileAPIStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(stri
 		ctx.usedHelpers["_qdApiOcr"] = true
 		textVar := fmt.Sprintf("_text_%d", idx)
 		emit(fmt.Sprintf("const %s = await _qdApiOcr(%s);", textVar, paramsExpr))
-		if entry.Rule != nil {
-			emitRuleChecks(ctx, entry.Rule, `"200"`, textVar, `""`, `""`, emit)
+		if rule := entry.effectiveRule(); rule != nil {
+			emitRuleChecks(ctx, rule, `"200"`, textVar, `""`, `""`, emit)
 		}
 		return
 	case "util/dddd/slide":
@@ -547,25 +547,164 @@ func transpileAPIStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(stri
 	textVar := fmt.Sprintf("_text_%d", idx)
 	emit(fmt.Sprintf("const %s = %s(%s);", textVar, helperName, paramsExpr))
 
-	if entry.Rule != nil {
-		emitRuleChecks(ctx, entry.Rule, `"200"`, textVar, `""`, `""`, emit)
+	if rule := entry.effectiveRule(); rule != nil {
+		emitRuleChecks(ctx, rule, `"200"`, textVar, `""`, `""`, emit)
 	}
+}
+
+// splitOutsideJinja splits s on sep only when outside {{...}} and {%...%} tags.
+func splitOutsideJinja(s string, sep byte) []string {
+	var parts []string
+	start := 0
+	inSingle := false
+	inDouble := false
+	escaped := false
+	inJinja := false
+	var jinjaClose byte
+
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inJinja {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if (inSingle || inDouble) && ch == '\\' {
+				escaped = true
+				continue
+			}
+			if !inDouble && ch == '\'' {
+				inSingle = !inSingle
+				continue
+			}
+			if !inSingle && ch == '"' {
+				inDouble = !inDouble
+				continue
+			}
+			if !inSingle && !inDouble && ch == jinjaClose && i+1 < len(s) && s[i+1] == '}' {
+				inJinja = false
+				i++
+			}
+			continue
+		}
+		if ch == '{' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '%') {
+			inJinja = true
+			if s[i+1] == '{' {
+				jinjaClose = '}'
+			} else {
+				jinjaClose = '%'
+			}
+			i++
+			continue
+		}
+		if ch == sep {
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+// cutOutsideJinja splits s at the first '=' outside {{...}} and {%...%} tags.
+func cutOutsideJinja(s string) (string, string, bool) {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	inJinja := false
+	var jinjaClose byte
+
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inJinja {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if (inSingle || inDouble) && ch == '\\' {
+				escaped = true
+				continue
+			}
+			if !inDouble && ch == '\'' {
+				inSingle = !inSingle
+				continue
+			}
+			if !inSingle && ch == '"' {
+				inDouble = !inDouble
+				continue
+			}
+			if !inSingle && !inDouble && ch == jinjaClose && i+1 < len(s) && s[i+1] == '}' {
+				inJinja = false
+				i++
+			}
+			continue
+		}
+		if ch == '{' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '%') {
+			inJinja = true
+			if s[i+1] == '{' {
+				jinjaClose = '}'
+			} else {
+				jinjaClose = '%'
+			}
+			i++
+			continue
+		}
+		if ch == '=' {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
+}
+
+// unescapeOutsideJinja applies url.QueryUnescape only to literal text outside {{...}}.
+func unescapeOutsideJinja(s string) string {
+	if !strings.Contains(s, "{{") {
+		if ds, err := url.QueryUnescape(s); err == nil {
+			return ds
+		}
+		return s
+	}
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		start := strings.Index(s[i:], "{{")
+		if start < 0 {
+			lit := s[i:]
+			if ds, err := url.QueryUnescape(lit); err == nil {
+				lit = ds
+			}
+			b.WriteString(lit)
+			break
+		}
+		if start > 0 {
+			lit := s[i : i+start]
+			if ds, err := url.QueryUnescape(lit); err == nil {
+				lit = ds
+			}
+			b.WriteString(lit)
+		}
+		exprStart := i + start + 2
+		end := findJinjaExprEnd(s, exprStart)
+		if end < 0 {
+			b.WriteString(s[i+start:])
+			break
+		}
+		b.WriteString(s[i+start : end+2])
+		i = end + 2
+	}
+	return b.String()
 }
 
 func parseRawQueryPairs(raw string) map[string]string {
 	out := make(map[string]string)
-	for _, part := range strings.Split(raw, "&") {
+	for _, part := range splitOutsideJinja(raw, '&') {
 		if part == "" {
 			continue
 		}
-		k, v, hasEq := strings.Cut(part, "=")
-		if dk, err := url.QueryUnescape(k); err == nil {
-			k = dk
-		}
+		k, v, hasEq := cutOutsideJinja(part)
+		k = unescapeOutsideJinja(k)
 		if hasEq {
-			if dv, err := url.QueryUnescape(v); err == nil {
-				v = dv
-			}
+			v = unescapeOutsideJinja(v)
 		}
 		out[k] = v
 	}
@@ -592,7 +731,7 @@ func buildAPIParamsObject(ctx *transpileCtx, rawQuery, bodyStr string) string {
 	sort.Strings(keys)
 	var pairs []string
 	for _, k := range keys {
-		pairs = append(pairs, fmt.Sprintf("%s: %s", strconv.Quote(k), ctx.transpileTemplateString(merged[k])))
+		pairs = append(pairs, fmt.Sprintf("%s: %s", strconv.Quote(k), ctx.transpileAPITemplateString(merged[k])))
 	}
 	return "{ " + strings.Join(pairs, ", ") + " }"
 }
@@ -623,7 +762,7 @@ func buildNotepadParamsObject(ctx *transpileCtx, rawQuery, bodyStr string) strin
 	sort.Strings(keys)
 	pairs := []string{fmt.Sprintf("%s: %s", strconv.Quote("id_notepad"), strconv.Quote(slot))}
 	for _, k := range keys {
-		pairs = append(pairs, fmt.Sprintf("%s: %s", strconv.Quote(k), ctx.transpileTemplateString(merged[k])))
+		pairs = append(pairs, fmt.Sprintf("%s: %s", strconv.Quote(k), ctx.transpileAPITemplateString(merged[k])))
 	}
 	return "{ " + strings.Join(pairs, ", ") + " }"
 }
@@ -675,9 +814,10 @@ func transpileHTTPStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(str
 	bodyStr := extractRequestBody(entry.Request)
 	hasBody := bodyStr != "" && method != "GET" && method != "HEAD"
 
+	rule := entry.effectiveRule()
 	needManualRedirect := false
-	if entry.Rule != nil {
-		for _, item := range append(append([]HARRuleItem{}, entry.Rule.SuccessAsserts...), append(entry.Rule.FailedAsserts, entry.Rule.ExtractVariables...)...) {
+	if rule != nil {
+		for _, item := range append(append([]HARRuleItem{}, rule.SuccessAsserts...), append(rule.FailedAsserts, rule.ExtractVariables...)...) {
 			if item.From == "header-location" {
 				needManualRedirect = true
 				break
@@ -714,12 +854,12 @@ func transpileHTTPStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(str
 		emit(fmt.Sprintf("const %s = await fetch(%s, { %s });", resVar, urlExpr, strings.Join(optFields, ", ")))
 	}
 
-	if entry.Rule == nil {
+	if rule == nil {
 		return
 	}
 
 	needContent, needHeader, needLocation := false, false, false
-	for _, item := range append(append([]HARRuleItem{}, entry.Rule.SuccessAsserts...), append(entry.Rule.FailedAsserts, entry.Rule.ExtractVariables...)...) {
+	for _, item := range append(append([]HARRuleItem{}, rule.SuccessAsserts...), append(rule.FailedAsserts, rule.ExtractVariables...)...) {
 		switch item.From {
 		case "content", "":
 			needContent = true
@@ -746,7 +886,7 @@ func transpileHTTPStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(str
 		emit(fmt.Sprintf("const %s = %s.headers.get(\"location\") ?? \"\";", locVar, resVar))
 	}
 
-	emitRuleChecks(ctx, entry.Rule, fmt.Sprintf("String(%s.status)", resVar), textVar, hdrVar, locVar, emit)
+	emitRuleChecks(ctx, rule, fmt.Sprintf("String(%s.status)", resVar), textVar, hdrVar, locVar, emit)
 }
 
 func ruleTargetExpr(from, statusExpr, textVar, hdrVar, locVar string) string {
