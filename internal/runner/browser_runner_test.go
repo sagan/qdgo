@@ -520,3 +520,39 @@ func TestRealBrowserSPANetworkIdleAndMaxWait(t *testing.T) {
 		t.Fatalf("expected max wait cap to bound execution, took %v", elapsed)
 	}
 }
+
+func TestParseProxyForCDP(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		wantSrv  string
+		wantUser string
+		wantPass string
+		wantErr  bool
+	}{
+		{name: "empty", raw: "   ", wantSrv: ""},
+		{name: "http", raw: "http://127.0.0.1:7890", wantSrv: "http://127.0.0.1:7890"},
+		{name: "socks5", raw: "socks5://127.0.0.1:1080", wantSrv: "socks5://127.0.0.1:1080"},
+		{name: "socks5h", raw: "socks5h://127.0.0.1:1080", wantSrv: "socks5://127.0.0.1:1080"},
+		{name: "socks5h with auth and uppercase", raw: "SOCKS5H://alice:s3cr3t@127.0.0.1:1080", wantSrv: "socks5://127.0.0.1:1080", wantUser: "alice", wantPass: "s3cr3t"},
+		{name: "socks5h ipv6", raw: "socks5h://[::1]:1080", wantSrv: "socks5://[::1]:1080"},
+		{name: "invalid", raw: "://bad", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, user, pass, err := parseProxyForCDP(tc.raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got nil", tc.raw)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.raw, err)
+			}
+			if srv != tc.wantSrv || user != tc.wantUser || pass != tc.wantPass {
+				t.Fatalf("parseProxyForCDP(%q) = (%q, %q, %q), want (%q, %q, %q)", tc.raw, srv, user, pass, tc.wantSrv, tc.wantUser, tc.wantPass)
+			}
+		})
+	}
+}

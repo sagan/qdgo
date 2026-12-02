@@ -254,6 +254,10 @@ func parseProxyForCDP(rawProxy string) (proxyServer, username, password string, 
 	if err != nil {
 		return "", "", "", fmt.Errorf("invalid proxy_url %q: %w", trimmed, err)
 	}
+	// Chrome/CDP does not recognize socks5h://; Chromium's socks5:// already performs remote DNS resolution.
+	if strings.EqualFold(u.Scheme, "socks5h") {
+		u.Scheme = "socks5"
+	}
 	if u.User != nil {
 		username = u.User.Username()
 		password, _ = u.User.Password()
