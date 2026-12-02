@@ -1,0 +1,121 @@
+import { useEffect, useState } from "react";
+import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Typography } from "@mui/material";
+import { api, TaskLog } from "../api/client";
+
+interface LogDetailDialogProps {
+  log: TaskLog | null;
+  onClose: () => void;
+  onError?: (message: string) => void;
+}
+
+export default function LogDetailDialog({ log, onClose, onError }: LogDetailDialogProps) {
+  const [fullLog, setFullLog] = useState<TaskLog | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setCopied(false);
+    if (!log || !log.has_debug_log || log.debug_log) {
+      setLoadingDetail(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingDetail(true);
+    api
+      .getLog(log.id)
+      .then((full) => {
+        if (!cancelled) {
+          setFullLog(full);
+        }
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) {
+          onError?.(e instanceof Error ? e.message : String(e));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingDetail(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [log, onError]);
+
+  const detail = log && fullLog && fullLog.id === log.id ? fullLog : log;
+
+  return (
+    <Dialog open={!!detail} onClose={onClose} maxWidth="md" fullWidth>
+      <DialogTitle>Log Detail #{detail?.id}</DialogTitle>
+      <DialogContent>
+        {detail && (
+          <Stack spacing={1.5} sx={{ mt: 1 }}>
+            <Typography variant="body2">
+              <strong>Task:</strong> {detail.task_name} | <strong>Profile:</strong> {detail.profile_name}
+            </Typography>
+            <Typography variant="body2">
+              <strong>Status:</strong> {detail.status} (HTTP {detail.http_status}) — {detail.message}
+            </Typography>
+            <Typography variant="subtitle2">Response Snippet:</Typography>
+            <Box
+              component="pre"
+              sx={{
+                p: 1.5,
+                bgcolor: "action.hover",
+                borderRadius: 1,
+                overflow: "auto",
+                maxHeight: 240,
+                fontSize: 12,
+              }}
+            >
+              {detail.response_snippet || "(empty)"}
+            </Box>
+            {(loadingDetail || detail.debug_log) && (
+              <>
+                <Box
+                  sx={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <Typography variant="subtitle2">Debug Log (HTTP Request &amp; Response):</Typography>
+                  {detail.debug_log && (
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(detail.debug_log || "");
+                        setCopied(true);
+                      }}
+                    >
+                      {copied ? "Copied" : "Copy"}
+                    </Button>
+                  )}
+                </Box>
+                <Box
+                  component="pre"
+                  sx={{
+                    p: 1.5,
+                    bgcolor: "action.hover",
+                    borderRadius: 1,
+                    overflow: "auto",
+                    maxHeight: 420,
+                    fontSize: 12,
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-all",
+                  }}
+                >
+                  {loadingDetail ? "Loading debug log..." : detail.debug_log}
+                </Box>
+              </>
+            )}
+          </Stack>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Close</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}

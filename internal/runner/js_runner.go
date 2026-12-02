@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net"
+	stdhttp "net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -471,10 +473,23 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 	installWebGlobals(vm)
 
 	// Install env, profile, task globals
+	ocrSrv, err := startLocalOCRServer(runCtx, r.store.GetSettings)
+	if err != nil {
+		return jsRunResult{
+			Success: false,
+			Message: fmt.Sprintf("start OCR server error: %v", err),
+		}
+	}
+	defer ocrSrv.Close()
+	ocrURL := ocrSrv.URL()
+
 	processObj := vm.NewObject()
 	envObj := vm.NewObject()
 	for k, v := range envVars {
 		envObj.Set(k, v)
+	}
+	if _, ok := envVars["OCR_URL"]; !ok && ocrURL != "" {
+		envObj.Set("OCR_URL", ocrURL)
 	}
 	envObj.Set("PROFILE_ID", fmt.Sprintf("%d", profile.ID))
 	envObj.Set("PROFILE_NAME", profile.Name)
@@ -562,7 +577,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 		}
 
 		method := "GET"
-		var bodyStr string
+		var bodyBytes []byte
 		hasBody := false
 		followRedirects := true
 		redirectMode := "follow"
@@ -583,7 +598,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 				}
 			}
 			if bVal := initObj.Get("body"); bVal != nil && !goja.IsUndefined(bVal) && !goja.IsNull(bVal) {
-				bodyStr = bVal.String()
+				bodyBytes = extractJSBodyBytes(vm, bVal)
 				hasBody = true
 			}
 			if hVal := initObj.Get("headers"); hVal != nil && !goja.IsUndefined(hVal) && !goja.IsNull(hVal) {
@@ -610,16 +625,53 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 			)
 
 			func() {
+				var bodyReader io.Reader
+				if hasBody && method != http.MethodGet && method != http.MethodHead {
+					bodyReader = bytes.NewReader(bodyBytes)
+				}
+
+				if ocrURL != "" && isSameOriginURL(targetURL, ocrURL) {
+					req, err := stdhttp.NewRequestWithContext(runCtx, method, targetURL, bodyReader)
+					if err != nil {
+						reqErr = fmt.Errorf("build request error: %w", err)
+						return
+					}
+					for k, v := range userHeaders {
+						req.Header.Set(k, v)
+					}
+					directClient := &stdhttp.Client{Timeout: time.Duration(timeout) * time.Second}
+					resp, err := directClient.Do(req)
+					if err != nil {
+						reqErr = err
+						return
+					}
+					defer resp.Body.Close()
+					data, err := io.ReadAll(io.LimitReader(resp.Body, maxJSFetchBodyBytes))
+					if err != nil {
+						reqErr = err
+						return
+					}
+					respStatus = resp.StatusCode
+					respStatusText = resp.Status
+					if idx := strings.IndexByte(respStatusText, ' '); idx > 0 {
+						respStatusText = respStatusText[idx+1:]
+					}
+					fHdrs := make(http.Header, len(resp.Header))
+					for k, vals := range resp.Header {
+						fHdrs[k] = append([]string(nil), vals...)
+					}
+					respHeaders = fHdrs
+					respBody = data
+					finalURL = targetURL
+					return
+				}
+
 				client, err := getClient(followRedirects, hasExplicitCookie)
 				if err != nil {
 					reqErr = fmt.Errorf("tls client init error: %w", err)
 					return
 				}
 
-				var bodyReader io.Reader
-				if hasBody && method != http.MethodGet && method != http.MethodHead {
-					bodyReader = strings.NewReader(bodyStr)
-				}
 				req, err := http.NewRequestWithContext(runCtx, method, targetURL, bodyReader)
 				if err != nil {
 					reqErr = fmt.Errorf("build request error: %w", err)
@@ -1360,4 +1412,55 @@ func installWebGlobals(vm *goja.Runtime) {
 		})
 		return nil
 	})
+}
+
+func isSameOriginURL(a, b string) bool {
+	ua, err := url.Parse(a)
+	if err != nil || ua.Scheme == "" || ua.Host == "" {
+		return false
+	}
+	ub, err := url.Parse(b)
+	if err != nil || ub.Scheme == "" || ub.Host == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
+func extractJSBodyBytes(vm *goja.Runtime, v goja.Value) []byte {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return nil
+	}
+	if ab, ok := v.Export().(goja.ArrayBuffer); ok {
+		b := ab.Bytes()
+		out := make([]byte, len(b))
+		copy(out, b)
+		return out
+	}
+	if bs, ok := v.Export().([]byte); ok {
+		out := make([]byte, len(bs))
+		copy(out, bs)
+		return out
+	}
+	if obj, ok := v.(*goja.Object); ok {
+		bufVal := obj.Get("buffer")
+		if bufVal != nil && !goja.IsUndefined(bufVal) && !goja.IsNull(bufVal) {
+			if ab, ok := bufVal.Export().(goja.ArrayBuffer); ok {
+				raw := ab.Bytes()
+				offset := 0
+				length := len(raw)
+				if offVal := obj.Get("byteOffset"); offVal != nil && !goja.IsUndefined(offVal) {
+					offset = int(offVal.ToInteger())
+				}
+				if lenVal := obj.Get("byteLength"); lenVal != nil && !goja.IsUndefined(lenVal) {
+					length = int(lenVal.ToInteger())
+				}
+				if offset >= 0 && length >= 0 && offset+length <= len(raw) {
+					out := make([]byte, length)
+					copy(out, raw[offset:offset+length])
+					return out
+				}
+			}
+		}
+	}
+	return []byte(v.String())
 }

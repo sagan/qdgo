@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Autocomplete,
@@ -69,6 +69,7 @@ import { pageCache, useNavigationCache } from "../utils/pageCache";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 import TaskFormDialog, { emptyTaskForm, TaskForm, taskToForm } from "../components/TaskFormDialog";
 import TemplateFormDialog, { emptyTemplateForm, TemplateForm, templateToForm } from "../components/TemplateFormDialog";
+import LogDetailDialog from "../components/LogDetailDialog";
 
 function toPlainCookieArray(
   cookiesByDomain: NonNullable<TaskCachedCookie["payload"]>["cookies"] | undefined,
@@ -243,7 +244,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [sortDir, setSortDir] = useState<SortDir>(() => initialCached?.sortDir ?? initialQuery.sortDir);
   const [error, setError] = useState("");
   const [toast, setToast] = useState<{
-    severity: "success" | "error";
+    severity: "success" | "error" | "info" | "warning";
     text: string;
     log?: TaskLog;
   } | null>(null);
@@ -254,6 +255,8 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [debugLogDialog, setDebugLogDialog] = useState<TaskLog | null>(null);
+  const [latestLogDialog, setLatestLogDialog] = useState<TaskLog | null>(null);
+  const latestLogReqRef = useRef(0);
   const [cachedCookieDialog, setCachedCookieDialog] = useState<{
     task: Task;
     loading: boolean;
@@ -606,6 +609,28 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   };
 
   const isFavTask = (t: Task) => (t.tags || []).includes("fav");
+
+  const handleLogDetailError = useCallback((msg: string) => {
+    setToast({ severity: "error", text: msg });
+  }, []);
+
+  const handleOpenLatestLog = async (t: Task) => {
+    if (window.getSelection()?.toString()) return;
+    const reqId = ++latestLogReqRef.current;
+    try {
+      const items = await api.listLogs(t.id, 1);
+      if (reqId !== latestLogReqRef.current) return;
+      if (items.length === 0) {
+        setToast({ severity: "info", text: `No execution logs found for "${t.name}".` });
+        return;
+      }
+      setLatestLogDialog(items[0]);
+    } catch (e: unknown) {
+      if (reqId === latestLogReqRef.current) {
+        setToast({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+      }
+    }
+  };
 
   const handleOpenCachedCookie = async (t: Task) => {
     setCachedCookieDialog({ task: t, loading: true, error: "", data: null });
@@ -1236,8 +1261,10 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     <TableRow
                       key={t.id}
                       hover
+                      onClick={() => handleOpenLatestLog(t)}
                       sx={{
                         height: 60,
+                        cursor: "pointer",
                         ...(fav
                           ? {
                               bgcolor: "rgba(255, 193, 7, 0.08)",
@@ -1326,7 +1353,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           title={t.url || ""}
                         >
                           {t.url ? (
-                            <a href={t.url} target="_blank" rel="noopener noreferrer">
+                            <a
+                              href={t.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               {t.url}
                             </a>
                           ) : (
@@ -1470,6 +1502,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                           size="small"
                           checked={t.enabled}
                           disabled={togglingId === t.id}
+                          onClick={(e) => e.stopPropagation()}
                           onChange={(e) => handleToggleEnabled(t, e.target.checked)}
                         />
                       </TableCell>
@@ -1478,6 +1511,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                         <Stack
                           direction="row"
                           spacing={0.25}
+                          onClick={(e) => e.stopPropagation()}
                           sx={{
                             justifyContent: "flex-end",
                           }}
@@ -1675,6 +1709,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           await load();
           setToast({ severity: "success", text: message });
         }}
+      />
+
+      <LogDetailDialog
+        log={latestLogDialog}
+        onClose={() => setLatestLogDialog(null)}
+        onError={handleLogDetailError}
       />
 
       <Dialog open={!!debugLogDialog} onClose={() => setDebugLogDialog(null)} maxWidth="md" fullWidth>

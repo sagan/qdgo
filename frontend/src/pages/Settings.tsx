@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Card,
@@ -45,6 +46,9 @@ const DEFAULT_SETTINGS: Settings = {
   browser_cdp_url: "",
   bun_path: "",
   log_retention_days: 31,
+  ai_base_url: "",
+  ai_api_token: "",
+  ai_model_id: "",
 };
 
 export default function SettingsPage() {
@@ -57,6 +61,11 @@ export default function SettingsPage() {
   const [detectingBun, setDetectingBun] = useState(false);
   const [downloadingBun, setDownloadingBun] = useState(false);
   const [bunMsg, setBunMsg] = useState<{ severity: "success" | "warning" | "error"; text: string } | null>(null);
+  const [aiModels, setAiModels] = useState<string[]>([]);
+  const [listingAIModels, setListingAIModels] = useState(false);
+  const [testingAIModel, setTestingAIModel] = useState(false);
+  const [savingAI, setSavingAI] = useState(false);
+  const [aiMsg, setAiMsg] = useState<{ severity: "success" | "warning" | "error"; text: string } | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(() => initialCached?.authStatus ?? null);
   const hasLoadedRef = useRef(Boolean(initialCached));
   const [generatedAdmin, setGeneratedAdmin] = useState("");
@@ -157,6 +166,64 @@ export default function SettingsPage() {
       setBunMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setDownloadingBun(false);
+    }
+  };
+
+  const handleListAIModels = async () => {
+    setListingAIModels(true);
+    setAiMsg(null);
+    try {
+      const res = await api.listAIModels({
+        ai_base_url: cfg.ai_base_url,
+        ai_api_token: cfg.ai_api_token,
+      });
+      const models = res.models || [];
+      setAiModels(models);
+      if (models.length > 0 && !cfg.ai_model_id) {
+        setCfg((prev) => ({ ...prev, ai_model_id: models[0] }));
+      }
+      setAiMsg({
+        severity: models.length > 0 ? "success" : "warning",
+        text: models.length > 0 ? `Loaded ${models.length} model(s)` : "No models returned by the endpoint.",
+      });
+    } catch (e: unknown) {
+      setAiMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setListingAIModels(false);
+    }
+  };
+
+  const handleTestAIModel = async () => {
+    setTestingAIModel(true);
+    setAiMsg(null);
+    try {
+      const res = await api.testAIModel({
+        ai_base_url: cfg.ai_base_url,
+        ai_api_token: cfg.ai_api_token,
+        ai_model_id: cfg.ai_model_id,
+      });
+      setAiMsg({
+        severity: "success",
+        text: `Model test succeeded${res.reply ? ` (reply: ${res.reply})` : ""}.`,
+      });
+    } catch (e: unknown) {
+      setAiMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setTestingAIModel(false);
+    }
+  };
+
+  const handleSaveAISettings = async () => {
+    setSavingAI(true);
+    setAiMsg(null);
+    try {
+      const saved = await api.saveSettings(cfg);
+      setCfg(saved);
+      setAiMsg({ severity: "success", text: "AI Settings saved." });
+    } catch (e: unknown) {
+      setAiMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setSavingAI(false);
     }
   };
 
@@ -429,6 +496,119 @@ export default function SettingsPage() {
               </Button>
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
+              </Button>
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
+              AI Settings
+            </Typography>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
+              Optional: configure an OpenAI-compatible multimodal LLM for OCR in JS tasks via{" "}
+              <code>process.env.OCR_URL</code>. JS scripts can <code>POST</code> or <code>PUT</code> an image URL, data
+              URL (<code>data:[&lt;media-type&gt;][;base64],&lt;data&gt;</code>), raw binary image bytes, or
+              base64-encoded image data to <code>process.env.OCR_URL</code> to get the recognized text.
+            </Typography>
+            <TextFieldWithCopy
+              label="API Base URL"
+              placeholder="https://ai.example.com/v1"
+              helperText="OpenAI-compatible base URL (e.g. https://ai.example.com/v1)"
+              value={cfg.ai_base_url}
+              onChange={(e) => setCfg({ ...cfg, ai_base_url: e.target.value })}
+              fullWidth
+            />
+            <TextField
+              label="API Token (Optional)"
+              type="password"
+              placeholder="sk-..."
+              helperText="Optional Bearer token for the AI API endpoint"
+              value={cfg.ai_api_token}
+              onChange={(e) => setCfg({ ...cfg, ai_api_token: e.target.value })}
+              fullWidth
+            />
+            <Autocomplete
+              freeSolo
+              options={aiModels}
+              value={cfg.ai_model_id}
+              onInputChange={(_, newValue) => setCfg({ ...cfg, ai_model_id: newValue })}
+              onChange={(_, newValue) => setCfg({ ...cfg, ai_model_id: typeof newValue === "string" ? newValue : "" })}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  label="Model ID"
+                  placeholder="gpt-4o"
+                  helperText="Multimodal model ID (click List Models to fetch available models, or enter manually)"
+                  fullWidth
+                />
+              )}
+            />
+            {aiModels.length > 0 && (
+              <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" }}>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Available models:
+                </Typography>
+                {aiModels.map((m) => (
+                  <Chip
+                    key={m}
+                    label={m}
+                    size="small"
+                    color={cfg.ai_model_id === m ? "primary" : "default"}
+                    variant={cfg.ai_model_id === m ? "filled" : "outlined"}
+                    onClick={() => setCfg({ ...cfg, ai_model_id: m })}
+                  />
+                ))}
+              </Box>
+            )}
+            {aiMsg && (
+              <Alert severity={aiMsg.severity} onClose={() => setAiMsg(null)}>
+                {aiMsg.text}
+              </Alert>
+            )}
+            <Box
+              sx={{
+                display: "flex",
+                gap: 2,
+                flexWrap: "wrap",
+              }}
+            >
+              <Button
+                variant="outlined"
+                startIcon={<SearchIcon />}
+                onClick={handleListAIModels}
+                disabled={listingAIModels || testingAIModel || savingAI}
+              >
+                {listingAIModels ? "Listing..." : "List Models"}
+              </Button>
+              <Button
+                variant="outlined"
+                startIcon={<SendIcon />}
+                onClick={handleTestAIModel}
+                disabled={testingAIModel || listingAIModels || savingAI}
+              >
+                {testingAIModel ? "Testing..." : "Test Model"}
+              </Button>
+              <Button
+                variant="contained"
+                startIcon={<SaveIcon />}
+                onClick={handleSaveAISettings}
+                disabled={savingAI || listingAIModels || testingAIModel}
+              >
+                {savingAI ? "Saving..." : "Save"}
               </Button>
             </Box>
           </Stack>

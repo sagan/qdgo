@@ -221,6 +221,9 @@ export interface Settings {
   browser_cdp_url: string;
   bun_path: string;
   log_retention_days: number;
+  ai_base_url: string;
+  ai_api_token: string;
+  ai_model_id: string;
 }
 
 export interface BunRuntimeInfo {
@@ -431,4 +434,14 @@ export const api = {
   testTelegram: () => request<{ sent: boolean }>("/api/v1/settings/test-telegram", { method: "POST" }),
   detectBun: () => request<{ runtimes: BunRuntimeInfo[] }>("/api/v1/settings/bun/detect"),
   downloadBun: () => request<BunRuntimeInfo>("/api/v1/settings/bun/download", { method: "POST" }),
+  listAIModels: (payload: { ai_base_url: string; ai_api_token: string }) =>
+    request<{ models: string[] }>("/api/v1/settings/ai/models", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  testAIModel: (payload: { ai_base_url: string; ai_api_token: string; ai_model_id: string }) =>
+    request<{ ok: boolean; reply: string }>("/api/v1/settings/ai/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

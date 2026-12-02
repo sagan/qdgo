@@ -84,6 +84,7 @@ export default async function () {
    - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id.
    - "js" tasks: execute a JavaScript workflow (script, or template_id to reuse a JS template) with fetch() (using the profile's TLS/HTTP2 fingerprint, default request headers, proxy, and cookies), URL, URLSearchParams, Headers, crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; return 0 (or resolve) for success, non-zero (or reject/throw) for failure, or return an object { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } (exit_status defaults to 0; update_env merges key/value pairs into the task's env; update_cookies: true persists cookies from fetch()-visited URLs in the CookieJar into the task's cached cookies for subsequent runs even without CloudCookie; clear_cookies: true clears cached cookies and cached_cookie_source_id so the next run reloads fresh cookies from the Cookie Source). Top-level await and return work via an automatic async IIFE wrapper workaround, though writing an explicit async IIFE ((async () => { ... })()) is still recommended for portability. Each JS task run uses an isolated per-execution in-memory CookieJar seeded from the task's self-cached cookies (if present) or the profile's Cookie Source; Set-Cookie headers from fetch() responses automatically update this CookieJar for subsequent fetch() calls in the same run (unless a fetch() explicitly sets a Cookie header), and are persisted when update_cookies: true is returned.
    - "js" tasks with full_runtime: true (can be set on the Task or inherited from its Template): executes in a full Bun JavaScript runtime environment instead of the built-in lightweight engine. You can import or require any npm package in the script (e.g. "import puppeteer from 'puppeteer-core';"), and qdgo will automatically detect and install dependencies at runtime before bundling and executing the script. The configured real browser CDP endpoint is exposed via "process.env.CDP_URL", allowing scripts to control a real browser (e.g. "puppeteer.connect({ browserURL: process.env.CDP_URL, defaultViewport: null })") to open pages, click buttons, and perform interactive check-ins. In full_runtime mode, fetch() is polyfilled to route through qdgo's backend TLS/proxy/cookie engine. The CDP_URL is also proxified to inject the proxy & cookies. The same top-level return / { exit_status, update_env, update_cookies, clear_cookies } conventions still works, but it's recommended to write ES Module and export default function and return result in function instead.
+   - Built-in OCR endpoint ("process.env.OCR_URL"): available in both standard and full_runtime "js" tasks. It points to a per-run local HTTP service (with dynamic auth token) backed by the multimodal LLM configured in AI Settings. Send a POST or PUT request via fetch(process.env.OCR_URL, { method: "POST", body: ... }) with an image URL, a data URL (data:[<media-type>][;base64],<data>), raw binary image bytes (e.g. Uint8Array/ArrayBuffer), or base64-encoded image string in the request body; the response body is the recognized text (text/plain).
    - cron_expr: 5-field cron supporting OpenBSD (~, A~B) and Jenkins (H, H(A-B)) randomized tokens (default "~ 8 * * *" = random minute at 08:xx).
    - Creating, updating, or deleting a task automatically reloads the scheduler.
 
@@ -784,11 +785,14 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool("update_settings",
-		mcp.WithDescription("Update global settings (Telegram notifications, Real Browser CDP URL, and log retention)"),
+		mcp.WithDescription("Update global settings (Telegram notifications, Real Browser CDP URL, AI Settings for OCR, and log retention)"),
 		mcp.WithString("telegram_bot_token", mcp.Description("Telegram Bot Token")),
 		mcp.WithString("telegram_chat_id", mcp.Description("Telegram Chat ID")),
 		mcp.WithString("telegram_notify_mode", mcp.Description("on_failure | always | never")),
 		mcp.WithString("browser_cdp_url", mcp.Description("Chrome DevTools Protocol (CDP) URL for Real Browser mode, e.g. http://127.0.0.1:9222")),
+		mcp.WithString("ai_base_url", mcp.Description("OpenAI-compatible API base URL for multimodal OCR, e.g. https://ai.example.com/v1")),
+		mcp.WithString("ai_api_token", mcp.Description("Optional API token for the OpenAI-compatible AI endpoint")),
+		mcp.WithString("ai_model_id", mcp.Description("Multimodal model ID used for OCR")),
 		mcp.WithNumber("log_retention_days", mcp.Description("Task execution log retention days (default 31; 0 or -1 to retain permanently)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		cfg, err := deps.Store.GetSettings()
@@ -807,6 +811,15 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if _, ok := args["browser_cdp_url"]; ok {
 			cfg.BrowserCDPURL = req.GetString("browser_cdp_url", cfg.BrowserCDPURL)
+		}
+		if _, ok := args["ai_base_url"]; ok {
+			cfg.AIBaseURL = req.GetString("ai_base_url", cfg.AIBaseURL)
+		}
+		if _, ok := args["ai_api_token"]; ok {
+			cfg.AIAPIToken = req.GetString("ai_api_token", cfg.AIAPIToken)
+		}
+		if _, ok := args["ai_model_id"]; ok {
+			cfg.AIModelID = req.GetString("ai_model_id", cfg.AIModelID)
 		}
 		if _, ok := args["log_retention_days"]; ok {
 			cfg.LogRetentionDays = req.GetInt("log_retention_days", cfg.LogRetentionDays)

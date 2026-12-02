@@ -180,6 +180,9 @@ type Settings struct {
 	BrowserCDPURL      string `json:"browser_cdp_url"`
 	BunPath            string `json:"bun_path"`
 	LogRetentionDays   int    `json:"log_retention_days"` // >0: days to keep; 0 or -1: keep permanently
+	AIBaseURL          string `json:"ai_base_url"`
+	AIAPIToken         string `json:"ai_api_token"`
+	AIModelID          string `json:"ai_model_id"`
 }
 
 type SavedFilter struct {
@@ -1578,6 +1581,12 @@ func (s *Store) GetSettings() (Settings, error) {
 			cfg.BrowserCDPURL = v
 		case "bun_path":
 			cfg.BunPath = v
+		case "ai_base_url":
+			cfg.AIBaseURL = v
+		case "ai_api_token":
+			cfg.AIAPIToken = v
+		case "ai_model_id":
+			cfg.AIModelID = v
 		case "log_retention_days":
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 				if n < -1 {
@@ -1603,6 +1612,9 @@ func (s *Store) SaveSettings(cfg Settings) error {
 		"telegram_notify_mode": cfg.TelegramNotifyMode,
 		"browser_cdp_url":      strings.TrimSpace(cfg.BrowserCDPURL),
 		"bun_path":             strings.TrimSpace(cfg.BunPath),
+		"ai_base_url":          strings.TrimSpace(cfg.AIBaseURL),
+		"ai_api_token":         strings.TrimSpace(cfg.AIAPIToken),
+		"ai_model_id":          strings.TrimSpace(cfg.AIModelID),
 		"log_retention_days":   strconv.Itoa(cfg.LogRetentionDays),
 	}
 	tx, err := s.db.Begin()

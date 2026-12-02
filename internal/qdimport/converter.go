@@ -512,13 +512,13 @@ func transpileAPIStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(stri
 		helperName = "_qdApiTimestamp"
 	case "util/toolbox/notepad":
 		helperName = "_qdApiNotepad"
-	case "util/dddd/ocr":
-		ctx.markUnsupported("ocr", "api://util/dddd/ocr")
-		emit("ocr();")
-		return
-	case "util/dddd/det":
-		ctx.markUnsupported("det", "api://util/dddd/det")
-		emit("det();")
+	case "util/dddd/ocr", "util/dddd/det":
+		ctx.usedHelpers["_qdApiOcr"] = true
+		textVar := fmt.Sprintf("_text_%d", idx)
+		emit(fmt.Sprintf("const %s = await _qdApiOcr(%s);", textVar, paramsExpr))
+		if entry.Rule != nil {
+			emitRuleChecks(ctx, entry.Rule, `"200"`, textVar, `""`, `""`, emit)
+		}
 		return
 	case "util/dddd/slide":
 		ctx.markUnsupported("slide", "api://util/dddd/slide")

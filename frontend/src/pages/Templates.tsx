@@ -256,7 +256,7 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
             Reusable task property units. Currently supports JavaScript task scripts shared across tasks.
           </Typography>
         </Box>
-        <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+        <Stack direction="row" spacing={1} sx={{ flexShrink: 0, flexWrap: "wrap", width: "100%" }}>
           <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
             Refresh
           </Button>

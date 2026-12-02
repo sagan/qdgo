@@ -160,13 +160,13 @@ func TestConvertHAR_VariablesHeadersAndDelay(t *testing.T) {
 	}
 }
 
-func TestConvertHAR_UnsupportedOCRBrokenPrefix(t *testing.T) {
+func TestConvertHAR_UnsupportedSlideBrokenPrefix(t *testing.T) {
 	harJSON := `[
 		{
-			"comment": "OCR",
+			"comment": "Slide",
 			"request": {
 				"method": "GET",
-				"url": "api://util/dddd/ocr?imgurl=https://example.com/captcha.png"
+				"url": "api://util/dddd/slide?bg=aaa&tp=bbb"
 			},
 			"rule": {
 				"extract_variables": [{"name": "code", "re": "(.+)", "from": "content"}]
@@ -188,8 +188,51 @@ func TestConvertHAR_UnsupportedOCRBrokenPrefix(t *testing.T) {
 	if res.Name != "(broken) Captcha Site" {
 		t.Errorf("expected '(broken) Captcha Site', got %q", res.Name)
 	}
-	if !strings.Contains(res.Script, `function ocr() { throw new Error("not supported"); }`) {
-		t.Errorf("missing dummy ocr function:\n%s", res.Script)
+}
+
+func TestConvertHAR_SupportedOCRAndDet(t *testing.T) {
+	harJSON := `[
+		{
+			"comment": "OCR",
+			"request": {
+				"method": "GET",
+				"url": "api://util/dddd/ocr?imgurl=http://p18.qhimg.com/t01aec2530f64d9b9d6.png"
+			},
+			"rule": {
+				"extract_variables": [{"name": "code", "re": "(.+)", "from": "content"}]
+			}
+		},
+		{
+			"comment": "DET",
+			"request": {
+				"method": "POST",
+				"url": "api://util/dddd/det",
+				"data": "img={{b64_img}}"
+			},
+			"rule": {
+				"extract_variables": [{"name": "det_res", "re": "(.+)", "from": "content"}]
+			}
+		}
+	]`
+	entries, err := ParseHAR([]byte(harJSON))
+	if err != nil {
+		t.Fatalf("ParseHAR failed: %v", err)
+	}
+	res, err := ConvertHAR(entries, ConvertOptions{Name: "Captcha Site"})
+	if err != nil {
+		t.Fatalf("ConvertHAR failed: %v", err)
+	}
+	if res.Broken {
+		t.Errorf("expected Broken=false")
+	}
+	if res.Name != "Captcha Site" {
+		t.Errorf("expected 'Captcha Site', got %q", res.Name)
+	}
+	if !strings.Contains(res.Script, "process.env.OCR_URL") {
+		t.Errorf("expected process.env.OCR_URL in generated script:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, "await _qdApiOcr(") {
+		t.Errorf("expected await _qdApiOcr(...) in generated script:\n%s", res.Script)
 	}
 	if _, err := parser.ParseFile(nil, "", res.Script, 0); err != nil {
 		t.Errorf("generated JS failed to parse: %v\n%s", err, res.Script)

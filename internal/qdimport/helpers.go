@@ -60,6 +60,7 @@ var helperOrder = []string{
 	"_qdApiStrReplace",
 	"_qdApiTimestamp",
 	"_qdApiNotepad",
+	"_qdApiOcr",
 }
 
 var helperCode = map[string]string{
@@ -485,6 +486,19 @@ var helperCode = map[string]string{
     _qdUpdateEnv[envKey] = cur + "\r\n" + String(params.data ?? "");
   }
   return cur;
+}`,
+
+	"_qdApiOcr": `async function _qdApiOcr(params) {
+  const input = (params && (params.img || params.imgurl)) || "";
+  if (!input) return "";
+  const resp = await fetch(process.env.OCR_URL, {
+    method: "POST",
+    body: String(input),
+  });
+  if (!resp.ok) {
+    throw new Error("OCR failed: HTTP " + resp.status + " " + (await resp.text()));
+  }
+  return await resp.text();
 }`,
 }
 

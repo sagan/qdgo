@@ -155,8 +155,14 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 		effectiveCDPURL = cdpProxy.BaseURL()
 	}
 
+	ocrSrv, err := startLocalOCRServer(runCtx, r.store.GetSettings)
+	if err != nil {
+		return jsRunResult{Success: false, Message: fmt.Sprintf("start OCR server: %v", err)}
+	}
+	defer ocrSrv.Close()
+
 	// Write .env file in taskDir
-	dotEnvContent := buildBunDotEnv(envVars, effectiveCDPURL, task, profile)
+	dotEnvContent := buildBunDotEnv(envVars, effectiveCDPURL, ocrSrv.URL(), task, profile)
 	dotEnvPath := filepath.Join(taskDir, ".env")
 	if err := os.WriteFile(dotEnvPath, []byte(dotEnvContent), 0o600); err != nil {
 		return jsRunResult{Success: false, Message: fmt.Sprintf("write .env: %v", err)}
@@ -705,13 +711,16 @@ func evalAnyExitCode(val any) (bool, string) {
 	}
 }
 
-func buildBunDotEnv(envVars map[string]string, cdpURL string, task store.Task, profile store.Profile) string {
-	merged := make(map[string]string, len(envVars)+10)
+func buildBunDotEnv(envVars map[string]string, cdpURL string, ocrURL string, task store.Task, profile store.Profile) string {
+	merged := make(map[string]string, len(envVars)+12)
 	for k, v := range envVars {
 		merged[k] = v
 	}
 	if _, ok := merged["CDP_URL"]; !ok && strings.TrimSpace(cdpURL) != "" {
 		merged["CDP_URL"] = strings.TrimSpace(cdpURL)
+	}
+	if _, ok := merged["OCR_URL"]; !ok && strings.TrimSpace(ocrURL) != "" {
+		merged["OCR_URL"] = strings.TrimSpace(ocrURL)
 	}
 	merged["PROFILE_ID"] = strconv.FormatInt(profile.ID, 10)
 	merged["PROFILE_NAME"] = profile.Name
@@ -1070,6 +1079,7 @@ const bunRunnerEntryScript = `const __origFetch = globalThis.fetch.bind(globalTh
 const __bridgeURL = process.env.QDGO_BRIDGE_URL || "";
 const __bridgeToken = process.env.QDGO_BRIDGE_TOKEN || "";
 const __cdpURL = (process.env.CDP_URL || "").trim();
+const __ocrURL = (process.env.OCR_URL || "").trim();
 
 function __shouldBypassBridge(rawUrl) {
   if (!rawUrl) return false;
@@ -1079,6 +1089,13 @@ function __shouldBypassBridge(rawUrl) {
       const u = new URL(rawUrl);
       const c = new URL(__cdpURL);
       if (u.origin === c.origin) return true;
+    } catch {}
+  }
+  if (__ocrURL) {
+    try {
+      const u = new URL(rawUrl);
+      const o = new URL(__ocrURL);
+      if (u.origin === o.origin) return true;
     } catch {}
   }
   return false;

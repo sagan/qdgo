@@ -149,6 +149,8 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/v1/settings/test-telegram", s.handleTestTelegram)
 	apiMux.HandleFunc("GET /api/v1/settings/bun/detect", s.handleDetectBun)
 	apiMux.HandleFunc("POST /api/v1/settings/bun/download", s.handleDownloadBun)
+	apiMux.HandleFunc("POST /api/v1/settings/ai/models", s.handleListAIModels)
+	apiMux.HandleFunc("POST /api/v1/settings/ai/test", s.handleTestAIModel)
 
 	mux.Handle("/api/v1/", s.requireAdminAuth(apiMux))
 
@@ -1778,6 +1780,68 @@ func (s *Server) handleDownloadBun(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.SaveSettings(cfg)
 	}
 	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleListAIModels(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AIBaseURL  string `json:"ai_base_url"`
+		AIAPIToken string `json:"ai_api_token"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	cfg, _ := s.store.GetSettings()
+	baseURL := strings.TrimSpace(body.AIBaseURL)
+	if baseURL == "" {
+		baseURL = cfg.AIBaseURL
+	}
+	apiToken := strings.TrimSpace(body.AIAPIToken)
+	if apiToken == "" && strings.TrimSpace(body.AIBaseURL) == "" {
+		apiToken = cfg.AIAPIToken
+	}
+
+	models, err := runner.ListAIModels(r.Context(), baseURL, apiToken)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"models": models,
+	})
+}
+
+func (s *Server) handleTestAIModel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AIBaseURL  string `json:"ai_base_url"`
+		AIAPIToken string `json:"ai_api_token"`
+		AIModelID  string `json:"ai_model_id"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	cfg, _ := s.store.GetSettings()
+	baseURL := strings.TrimSpace(body.AIBaseURL)
+	if baseURL == "" {
+		baseURL = cfg.AIBaseURL
+	}
+	apiToken := strings.TrimSpace(body.AIAPIToken)
+	if apiToken == "" && strings.TrimSpace(body.AIBaseURL) == "" {
+		apiToken = cfg.AIAPIToken
+	}
+	modelID := strings.TrimSpace(body.AIModelID)
+	if modelID == "" {
+		modelID = cfg.AIModelID
+	}
+
+	reply, err := runner.TestAIModel(r.Context(), baseURL, apiToken, modelID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"reply": reply,
+	})
 }
 
 // --- Helpers ---

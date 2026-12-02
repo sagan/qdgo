@@ -30,6 +30,7 @@ import NavigateNextIcon from "@mui/icons-material/NavigateNext";
 import LastPageIcon from "@mui/icons-material/LastPage";
 import { api, Task, TaskLog } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import LogDetailDialog from "../components/LogDetailDialog";
 
 const PAGE_SIZE = 100;
 
@@ -78,8 +79,6 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
   const [total, setTotal] = useState<number>(() => initialCached?.total ?? 0);
   const hasLoadedRef = useRef(Boolean(initialCached));
   const [selected, setSelected] = useState<TaskLog | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState("");
@@ -140,21 +139,9 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
     }
   };
 
-  const openDetail = async (l: TaskLog) => {
-    setSelected(l);
-    setCopied(false);
-    if (l.has_debug_log && !l.debug_log) {
-      setLoadingDetail(true);
-      try {
-        const full = await api.getLog(l.id);
-        setSelected(full);
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setLoadingDetail(false);
-      }
-    }
-  };
+  const handleLogDetailError = useCallback((msg: string) => {
+    setError(msg);
+  }, []);
 
   useEffect(() => {
     const url = pageCache.getCurrentUrl();
@@ -361,7 +348,7 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
                 </TableRow>
               ) : (
                 logs.map((l) => (
-                  <TableRow key={l.id} hover sx={{ cursor: "pointer" }} onClick={() => openDetail(l)}>
+                  <TableRow key={l.id} hover sx={{ cursor: "pointer" }} onClick={() => setSelected(l)}>
                     <TableCell>{new Date(l.created_at).toLocaleString()}</TableCell>
                     <TableCell
                       onClick={
@@ -421,77 +408,7 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
         </TableContainer>
       </Card>
 
-      <Dialog open={!!selected} onClose={() => setSelected(null)} maxWidth="md" fullWidth>
-        <DialogTitle>Log Detail #{selected?.id}</DialogTitle>
-        <DialogContent>
-          {selected && (
-            <Stack spacing={1.5} sx={{ mt: 1 }}>
-              <Typography variant="body2">
-                <strong>Task:</strong> {selected.task_name} | <strong>Profile:</strong> {selected.profile_name}
-              </Typography>
-              <Typography variant="body2">
-                <strong>Status:</strong> {selected.status} (HTTP {selected.http_status}) — {selected.message}
-              </Typography>
-              <Typography variant="subtitle2">Response Snippet:</Typography>
-              <Box
-                component="pre"
-                sx={{
-                  p: 1.5,
-                  bgcolor: "action.hover",
-                  borderRadius: 1,
-                  overflow: "auto",
-                  maxHeight: 240,
-                  fontSize: 12,
-                }}
-              >
-                {selected.response_snippet || "(empty)"}
-              </Box>
-              {(loadingDetail || selected.debug_log) && (
-                <>
-                  <Box
-                    sx={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                    }}
-                  >
-                    <Typography variant="subtitle2">Debug Log (HTTP Request &amp; Response):</Typography>
-                    {selected.debug_log && (
-                      <Button
-                        size="small"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(selected.debug_log || "");
-                          setCopied(true);
-                        }}
-                      >
-                        {copied ? "Copied" : "Copy"}
-                      </Button>
-                    )}
-                  </Box>
-                  <Box
-                    component="pre"
-                    sx={{
-                      p: 1.5,
-                      bgcolor: "action.hover",
-                      borderRadius: 1,
-                      overflow: "auto",
-                      maxHeight: 420,
-                      fontSize: 12,
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-all",
-                    }}
-                  >
-                    {loadingDetail ? "Loading debug log..." : selected.debug_log}
-                  </Box>
-                </>
-              )}
-            </Stack>
-          )}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setSelected(null)}>Close</Button>
-        </DialogActions>
-      </Dialog>
+      <LogDetailDialog log={selected} onClose={() => setSelected(null)} onError={handleLogDetailError} />
 
       <Dialog open={confirmClearOpen} onClose={() => !clearing && setConfirmClearOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>Clear All Logs</DialogTitle>
