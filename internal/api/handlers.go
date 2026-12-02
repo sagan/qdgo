@@ -147,6 +147,8 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("PUT /api/v1/settings", s.handleSaveSettings)
 	apiMux.HandleFunc("PUT /api/v1/settings/auth", s.handleUpdateAuthSettings)
 	apiMux.HandleFunc("POST /api/v1/settings/test-telegram", s.handleTestTelegram)
+	apiMux.HandleFunc("GET /api/v1/settings/bun/detect", s.handleDetectBun)
+	apiMux.HandleFunc("POST /api/v1/settings/bun/download", s.handleDownloadBun)
 
 	mux.Handle("/api/v1/", s.requireAdminAuth(apiMux))
 
@@ -1745,6 +1747,37 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"sent": true})
+}
+
+func (s *Server) handleDetectBun(w http.ResponseWriter, r *http.Request) {
+	dataDir := ""
+	if s.runner != nil {
+		dataDir = s.runner.DataDir()
+	}
+	runtimes := runner.DetectBunRuntimes(dataDir)
+	if runtimes == nil {
+		runtimes = []runner.BunRuntimeInfo{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runtimes": runtimes,
+	})
+}
+
+func (s *Server) handleDownloadBun(w http.ResponseWriter, r *http.Request) {
+	dataDir := ""
+	if s.runner != nil {
+		dataDir = s.runner.DataDir()
+	}
+	info, err := runner.DownloadBun(r.Context(), dataDir, "")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if cfg, err := s.store.GetSettings(); err == nil {
+		cfg.BunPath = info.Path
+		_ = s.store.SaveSettings(cfg)
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 // --- Helpers ---

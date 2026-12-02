@@ -76,6 +76,7 @@ func main() {
 
 	notifier := notify.NewTelegramNotifier()
 	taskRunner := runner.NewRunner(st, notifier)
+	taskRunner.SetDataDir(resolvedDir)
 	sched := scheduler.New(st, taskRunner, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

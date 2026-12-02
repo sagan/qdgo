@@ -8,10 +8,12 @@ import {
   DialogContent,
   DialogTitle,
   FormControl,
+  FormControlLabel,
   InputLabel,
   MenuItem,
   Select,
   Stack,
+  Switch,
   useMediaQuery,
   useTheme,
 } from "@mui/material";
@@ -25,6 +27,7 @@ export interface TemplateForm {
   type: "js";
   script: string;
   note: string;
+  full_runtime: boolean;
   updated_at?: string;
 }
 
@@ -33,6 +36,7 @@ export const emptyTemplateForm = (overrides?: Partial<TemplateForm>): TemplateFo
   type: "js",
   script: "",
   note: "",
+  full_runtime: false,
   ...overrides,
 });
 
@@ -43,6 +47,7 @@ export function templateToForm(tpl: Template): TemplateForm {
     type: "js",
     script: tpl.script,
     note: tpl.note || "",
+    full_runtime: Boolean(tpl.full_runtime),
     updated_at: tpl.updated_at,
   };
 }
@@ -87,6 +92,7 @@ export default function TemplateFormDialog({
         type: form.type,
         script: form.script,
         note: form.note,
+        full_runtime: form.full_runtime,
         ...(form.id ? { updated_at: form.updated_at } : {}),
       };
       if (isEdit) {
@@ -162,6 +168,15 @@ export default function TemplateFormDialog({
             fullWidth
             slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
             helperText="Reusable JS script (per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Prefer adding a mininal 'process.env' polyfill for compatibility. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } to update task env / persist or clear cached cookies. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Declare template required variables in header JSDoc block '@param' directive."
+          />
+          <FormControlLabel
+            control={
+              <Switch
+                checked={form.full_runtime}
+                onChange={(e) => setForm({ ...form, full_runtime: e.target.checked })}
+              />
+            }
+            label="Full JavaScript Runtime (run with Bun; supports npm imports)"
           />
           <TextFieldWithCopy
             label="Note (Optional)"

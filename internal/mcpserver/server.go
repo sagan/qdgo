@@ -37,7 +37,7 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
    - In "js" tasks, variables are exposed via the "process.env" object.
 3. **Profiles** (required for tasks): Define the HTTP client identity—TLS/HTTP2 fingerprint (see list_tls_profiles), User-Agent, Accept-Language, optional proxy_url, cookie_source_id, and env_id.
 4. **Assertions** (optional, reusable): Validate HTTP responses via status_codes (e.g. "200-299" or "200,302"), body_regex, body_not_regex, and header_regex.
-5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note). Declare required variables in script header JSDoc block "@param" directives. Use "process.env" to access variables at runtime. The current task resolved "url" (if defined) is available at "process.env.URL". To provide better compatibility across runtimes, it's recommended to add a minimal "process.env" polyfill in the script.
+5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note, full_runtime). Declare required variables in script header JSDoc block "@param" directives. Use "process.env" to access variables at runtime. The current task resolved "url" (if defined) is available at "process.env.URL". To provide better compatibility across runtimes, it's recommended to add a minimal "process.env" polyfill in the script.
 
 Sample js template script:
 >>>
@@ -63,6 +63,7 @@ Sample js template script:
 6. **Tasks**:
    - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id.
    - "js" tasks: execute a JavaScript workflow (script, or template_id to reuse a JS template) with fetch() (using the profile's TLS/HTTP2 fingerprint, default request headers, proxy, and cookies), URL, URLSearchParams, Headers, crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; return 0 (or resolve) for success, non-zero (or reject/throw) for failure, or return an object { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } (exit_status defaults to 0; update_env merges key/value pairs into the task's env; update_cookies: true persists cookies from fetch()-visited URLs in the CookieJar into the task's cached cookies for subsequent runs even without CloudCookie; clear_cookies: true clears cached cookies and cached_cookie_source_id so the next run reloads fresh cookies from the Cookie Source). Top-level await and return work via an automatic async IIFE wrapper workaround, though writing an explicit async IIFE ((async () => { ... })()) is still recommended for portability. Each JS task run uses an isolated per-execution in-memory CookieJar seeded from the task's self-cached cookies (if present) or the profile's Cookie Source; Set-Cookie headers from fetch() responses automatically update this CookieJar for subsequent fetch() calls in the same run (unless a fetch() explicitly sets a Cookie header), and are persisted when update_cookies: true is returned.
+   - "js" tasks with full_runtime: true (can be set on the Task or inherited from its Template): executes in a full Bun JavaScript runtime environment instead of the built-in lightweight engine. You can import or require any npm package in the script (e.g. "import puppeteer from 'puppeteer-core';"), and qdgo will automatically detect and install dependencies at runtime before bundling and executing the script. The configured real browser CDP endpoint is exposed via "process.env.CDP_URL", allowing scripts to control a real browser (e.g. "puppeteer.connect({ browserURL: process.env.CDP_URL, defaultViewport: null })") to open pages, click buttons, and perform interactive check-ins. In full_runtime mode, fetch() is polyfilled to route through qdgo's backend TLS/proxy/cookie engine (while CDP_URL requests bypass the bridge), and the same top-level return / { exit_status, update_env, update_cookies, clear_cookies } conventions apply.
    - cron_expr: 5-field cron supporting OpenBSD (~, A~B) and Jenkins (H, H(A-B)) randomized tokens (default "~ 8 * * *" = random minute at 08:xx).
    - Creating, updating, or deleting a task automatically reloads the scheduler.
 
@@ -457,12 +458,14 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("type", mcp.Description("Template type, currently fixed to 'js'")),
 		mcp.WithString("script", mcp.Required(), mcp.Description("Reusable JavaScript code")),
 		mcp.WithString("note", mcp.Description("Optional note")),
+		mcp.WithBoolean("full_runtime", mcp.Description("Run using full Bun JavaScript runtime (supports npm imports and CDP_URL), default false")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		tpl := store.Template{
-			Name:   req.GetString("name", ""),
-			Type:   req.GetString("type", "js"),
-			Script: req.GetString("script", ""),
-			Note:   req.GetString("note", ""),
+			Name:        req.GetString("name", ""),
+			Type:        req.GetString("type", "js"),
+			Script:      req.GetString("script", ""),
+			Note:        req.GetString("note", ""),
+			FullRuntime: req.GetBool("full_runtime", false),
 		}
 		if err := deps.Store.CreateTemplate(&tpl); err != nil {
 			return errResult(err), nil
@@ -477,6 +480,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("type", mcp.Description("Template type (currently 'js')")),
 		mcp.WithString("script", mcp.Description("Reusable JavaScript code")),
 		mcp.WithString("note", mcp.Description("Optional note")),
+		mcp.WithBoolean("full_runtime", mcp.Description("Run using full Bun JavaScript runtime (supports npm imports and CDP_URL)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := int64(req.GetInt("id", 0))
 		tpl, err := deps.Store.GetTemplate(id)
@@ -495,6 +499,9 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if _, ok := args["note"]; ok {
 			tpl.Note = req.GetString("note", tpl.Note)
+		}
+		if _, ok := args["full_runtime"]; ok {
+			tpl.FullRuntime = req.GetBool("full_runtime", tpl.FullRuntime)
 		}
 		if err := deps.Store.UpdateTemplate(&tpl); err != nil {
 			return errResult(err), nil
@@ -553,6 +560,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithBoolean("enabled", mcp.Description("Whether task is enabled, default true")),
 		mcp.WithBoolean("cache_cookie", mcp.Description("Cache CloudCookie cookies per task on success, default true")),
 		mcp.WithBoolean("real_browser", mcp.Description("Execute url task via configured headless browser CDP, default false")),
+		mcp.WithBoolean("full_runtime", mcp.Description("Execute js task using full Bun JavaScript runtime (supports npm imports and CDP_URL), default false")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		t := store.Task{
 			TaskType:        req.GetString("task_type", "url"),
@@ -573,6 +581,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			Enabled:         req.GetBool("enabled", true),
 			CacheCookie:     req.GetBool("cache_cookie", true),
 			RealBrowser:     req.GetBool("real_browser", false),
+			FullRuntime:     req.GetBool("full_runtime", false),
 		}
 		if tplID := req.GetInt("template_id", 0); tplID > 0 {
 			v := int64(tplID)
@@ -610,6 +619,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("notify_policy", mcp.Description("Notify policy")),
 		mcp.WithBoolean("enabled", mcp.Description("Enabled")),
 		mcp.WithBoolean("real_browser", mcp.Description("Execute url task via configured headless browser CDP")),
+		mcp.WithBoolean("full_runtime", mcp.Description("Execute js task using full Bun JavaScript runtime (supports npm imports and CDP_URL)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := int64(req.GetInt("id", 0))
 		t, err := deps.Store.GetTask(id)
@@ -676,6 +686,9 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		}
 		if _, ok := args["real_browser"]; ok {
 			t.RealBrowser = req.GetBool("real_browser", t.RealBrowser)
+		}
+		if _, ok := args["full_runtime"]; ok {
+			t.FullRuntime = req.GetBool("full_runtime", t.FullRuntime)
 		}
 		if err := deps.Store.UpdateTask(&t); err != nil {
 			return errResult(err), nil

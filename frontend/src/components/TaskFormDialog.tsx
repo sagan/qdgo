@@ -54,6 +54,7 @@ export interface TaskForm {
   debug_mode: boolean;
   cache_cookie: boolean;
   real_browser: boolean;
+  full_runtime: boolean;
   updated_at?: string;
 }
 
@@ -80,6 +81,7 @@ export const emptyTaskForm = (defaultProfileId: number | "" = "", overrides?: Pa
   debug_mode: false,
   cache_cookie: true,
   real_browser: false,
+  full_runtime: false,
   ...overrides,
 });
 
@@ -108,6 +110,7 @@ export function taskToForm(t: Task): TaskForm {
     debug_mode: Boolean(t.debug_mode),
     cache_cookie: t.cache_cookie ?? true,
     real_browser: Boolean(t.real_browser),
+    full_runtime: Boolean(t.full_runtime),
     updated_at: t.updated_at,
   };
 }
@@ -215,6 +218,7 @@ export default function TaskFormDialog({
         debug_mode: form.debug_mode,
         cache_cookie: form.cache_cookie,
         real_browser: form.task_type === "url" ? form.real_browser : false,
+        full_runtime: form.task_type === "js" ? form.full_runtime : false,
         ...(form.id ? { updated_at: form.updated_at } : {}),
       };
       if (form.id) {
@@ -574,6 +578,17 @@ export default function TaskFormDialog({
                       />
                     }
                     label="Real Browser (use CDP headless browser; waits for load & matches DOM innerHTML)"
+                  />
+                )}
+                {form.task_type === "js" && (
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={form.full_runtime}
+                        onChange={(e) => setForm({ ...form, full_runtime: e.target.checked })}
+                      />
+                    }
+                    label="Full JavaScript Runtime (run with Bun; supports npm imports)"
                   />
                 )}
                 <FormControlLabel

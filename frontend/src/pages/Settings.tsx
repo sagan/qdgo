@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   CardContent,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -24,8 +25,10 @@ import SaveIcon from "@mui/icons-material/Save";
 import SendIcon from "@mui/icons-material/Send";
 import KeyIcon from "@mui/icons-material/Key";
 import CachedIcon from "@mui/icons-material/Cached";
+import DownloadIcon from "@mui/icons-material/Download";
 import GitHubIcon from "@mui/icons-material/GitHub";
-import { api, AuthStatus, Settings } from "../api/client";
+import SearchIcon from "@mui/icons-material/Search";
+import { api, AuthStatus, BunRuntimeInfo, Settings } from "../api/client";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 import { flushCacheAndServiceWorker } from "../utils/flushCache";
 
@@ -35,8 +38,13 @@ export default function SettingsPage() {
     telegram_chat_id: "",
     telegram_notify_mode: "on_failure",
     browser_cdp_url: "",
+    bun_path: "",
     log_retention_days: 31,
   });
+  const [detectedBuns, setDetectedBuns] = useState<BunRuntimeInfo[] | null>(null);
+  const [detectingBun, setDetectingBun] = useState(false);
+  const [downloadingBun, setDownloadingBun] = useState(false);
+  const [bunMsg, setBunMsg] = useState<{ severity: "success" | "warning" | "error"; text: string } | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [generatedAdmin, setGeneratedAdmin] = useState("");
   const [generatedMCP, setGeneratedMCP] = useState("");
@@ -74,6 +82,47 @@ export default function SettingsPage() {
       setMsg({ severity: "success", text: "Test Telegram notification sent!" });
     } catch (e: unknown) {
       setMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const handleDetectBun = async () => {
+    setDetectingBun(true);
+    setBunMsg(null);
+    try {
+      const res = await api.detectBun();
+      setDetectedBuns(res.runtimes || []);
+      if (res.runtimes && res.runtimes.length > 0 && !cfg.bun_path) {
+        setCfg((prev) => ({ ...prev, bun_path: res.runtimes[0].path }));
+      }
+      setBunMsg({
+        severity: res.runtimes.length > 0 ? "success" : "warning",
+        text:
+          res.runtimes.length > 0
+            ? `Detected ${res.runtimes.length} Bun runtime(s).`
+            : "No Bun runtime detected on this system. You can click Download Bun below.",
+      });
+    } catch (e: unknown) {
+      setBunMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setDetectingBun(false);
+    }
+  };
+
+  const handleDownloadBun = async () => {
+    setDownloadingBun(true);
+    setBunMsg(null);
+    try {
+      const info = await api.downloadBun();
+      setCfg((prev) => ({ ...prev, bun_path: info.path }));
+      setDetectedBuns([info]);
+      setBunMsg({
+        severity: "success",
+        text: `Downloaded Bun v${info.version} to ${info.path} and saved to settings.`,
+      });
+    } catch (e: unknown) {
+      setBunMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setDownloadingBun(false);
     }
   };
 
@@ -154,9 +203,12 @@ export default function SettingsPage() {
 
   return (
     <Stack spacing={3}>
-      <Typography variant="h5" sx={{
-        fontWeight: 700
-      }}>
+      <Typography
+        variant="h5"
+        sx={{
+          fontWeight: 700,
+        }}
+      >
         Settings &amp; AI / MCP Integration
       </Typography>
 
@@ -169,9 +221,12 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" sx={{
-              fontWeight: 600
-            }}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
               Telegram Bot Notifications
             </Typography>
             <TextFieldWithCopy
@@ -206,8 +261,9 @@ export default function SettingsPage() {
             <Box
               sx={{
                 display: "flex",
-                gap: 2
-              }}>
+                gap: 2,
+              }}
+            >
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
               </Button>
@@ -222,14 +278,20 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" sx={{
-              fontWeight: 600
-            }}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
               Real Browser Mode (CDP)
             </Typography>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
               Optional: connect to your own headless Chrome/Chromium instance via Chrome DevTools Protocol (CDP) for
               tasks with Real Browser enabled.
             </Typography>
@@ -244,8 +306,9 @@ export default function SettingsPage() {
             <Box
               sx={{
                 display: "flex",
-                gap: 2
-              }}>
+                gap: 2,
+              }}
+            >
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
               </Button>
@@ -257,16 +320,106 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" sx={{
-              fontWeight: 600
-            }}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
+              Full JavaScript Runtime (Bun)
+            </Typography>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
+              Optional: configure or download{" "}
+              <Link href="https://github.com/oven-sh/bun" underline="hover" target="_blank" rel="noopener noreferrer">
+                Bun
+              </Link>{" "}
+              for JS tasks with Full Runtime enabled (supports npm packages such as <code>puppeteer-core</code>,
+              standard <code>import</code>, and <code>process.env.CDP_URL</code>).
+            </Typography>
+            <TextFieldWithCopy
+              label="Bun Binary Path"
+              placeholder="/usr/local/bin/bun"
+              helperText="Leave empty to auto-detect from PATH, /usr/local/bin, /usr/bin, or <data-dir>/bin/bun"
+              value={cfg.bun_path}
+              onChange={(e) => setCfg({ ...cfg, bun_path: e.target.value })}
+              fullWidth
+            />
+            {detectedBuns && detectedBuns.length > 0 && (
+              <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" }}>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Detected:
+                </Typography>
+                {detectedBuns.map((rt) => (
+                  <Chip
+                    key={rt.path}
+                    label={`${rt.path} (v${rt.version})`}
+                    color={cfg.bun_path === rt.path ? "primary" : "default"}
+                    variant={cfg.bun_path === rt.path ? "filled" : "outlined"}
+                    onClick={() => setCfg({ ...cfg, bun_path: rt.path })}
+                  />
+                ))}
+              </Box>
+            )}
+            {bunMsg && (
+              <Alert severity={bunMsg.severity} onClose={() => setBunMsg(null)}>
+                {bunMsg.text}
+              </Alert>
+            )}
+            <Box
+              sx={{
+                display: "flex",
+                gap: 2,
+                flexWrap: "wrap",
+              }}
+            >
+              <Button
+                variant="outlined"
+                startIcon={<SearchIcon />}
+                onClick={handleDetectBun}
+                disabled={detectingBun || downloadingBun}
+              >
+                {detectingBun ? "Detecting..." : "Detect Bun"}
+              </Button>
+              <Button
+                variant="outlined"
+                startIcon={<DownloadIcon />}
+                onClick={handleDownloadBun}
+                disabled={downloadingBun || detectingBun}
+              >
+                {downloadingBun ? "Downloading..." : "Download Bun"}
+              </Button>
+              <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
+                Save Settings
+              </Button>
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
               Execution Log Retention
             </Typography>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
-              Automatically delete task execution logs older than the configured number of days. Default is 31 days.
-              Set to 0 or -1 to retain logs permanently.
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
+              Automatically delete task execution logs older than the configured number of days. Default is 31 days. Set
+              to 0 or -1 to retain logs permanently.
             </Typography>
             <TextField
               label="Log Retention Days"
@@ -294,8 +447,9 @@ export default function SettingsPage() {
             <Box
               sx={{
                 display: "flex",
-                gap: 2
-              }}>
+                gap: 2,
+              }}
+            >
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
               </Button>
@@ -307,14 +461,20 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" sx={{
-              fontWeight: 600
-            }}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
               Authentication &amp; Security Tokens
             </Typography>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
               Token hashes are stored in SQLite. Changing the Admin Token invalidates previous browser cookies.
             </Typography>
             <Box
@@ -322,17 +482,24 @@ export default function SettingsPage() {
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                gap: 2
-              }}>
+                gap: 2,
+              }}
+            >
               <Box>
-                <Typography variant="subtitle2" sx={{
-                  fontWeight: 600
-                }}>
+                <Typography
+                  variant="subtitle2"
+                  sx={{
+                    fontWeight: 600,
+                  }}
+                >
                   Admin Token
                 </Typography>
-                <Typography variant="body2" sx={{
-                  color: "text.secondary"
-                }}>
+                <Typography
+                  variant="body2"
+                  sx={{
+                    color: "text.secondary",
+                  }}
+                >
                   {authStatus?.admin_configured
                     ? "Already configured (hash stored in SQLite)."
                     : "Not configured yet (currently using an ephemeral token for this run)."}
@@ -355,8 +522,9 @@ export default function SettingsPage() {
                   useFlexGap
                   sx={{
                     alignItems: "center",
-                    flexWrap: "wrap"
-                  }}>
+                    flexWrap: "wrap",
+                  }}
+                >
                   <Box>
                     Copy your new Admin Token now (it will not be shown again): <code>{generatedAdmin}</code>
                   </Box>
@@ -378,17 +546,24 @@ export default function SettingsPage() {
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                gap: 2
-              }}>
+                gap: 2,
+              }}
+            >
               <Box>
-                <Typography variant="subtitle2" sx={{
-                  fontWeight: 600
-                }}>
+                <Typography
+                  variant="subtitle2"
+                  sx={{
+                    fontWeight: 600,
+                  }}
+                >
                   MCP Bearer Token
                 </Typography>
-                <Typography variant="body2" sx={{
-                  color: "text.secondary"
-                }}>
+                <Typography
+                  variant="body2"
+                  sx={{
+                    color: "text.secondary",
+                  }}
+                >
                   {authStatus?.mcp_configured ? "Already configured (hash stored in SQLite)." : "Not configured yet."}
                 </Typography>
               </Box>
@@ -410,8 +585,9 @@ export default function SettingsPage() {
                   useFlexGap
                   sx={{
                     alignItems: "center",
-                    flexWrap: "wrap"
-                  }}>
+                    flexWrap: "wrap",
+                  }}
+                >
                   <Box>
                     Copy your new MCP Bearer Token now (it will not be shown again): <code>{generatedMCP}</code>
                   </Box>
@@ -434,14 +610,20 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={1.5}>
-            <Typography variant="h6" sx={{
-              fontWeight: 600
-            }}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
               Built-in MCP Server (AI Native)
             </Typography>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
               AI agents can manage profiles, cookie sources, tasks, logs, and trigger check-ins via Streamable HTTP
               (requires <code>Authorization: Bearer &lt;mcp_token&gt;</code>):
             </Typography>
@@ -456,21 +638,28 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={2}>
-            <Typography variant="h6" sx={{
-              fontWeight: 600
-            }}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
               Cache &amp; Service Worker
             </Typography>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
               Unregister the active service worker, clear all browser caches, and reload the page.
             </Typography>
             <Box
               sx={{
                 display: "flex",
-                gap: 2
-              }}>
+                gap: 2,
+              }}
+            >
               <Button
                 variant="outlined"
                 color="warning"
@@ -488,17 +677,21 @@ export default function SettingsPage() {
       <Card>
         <CardContent>
           <Stack spacing={1.5}>
-            <Typography variant="h6" sx={{
-              fontWeight: 600
-            }}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 600,
+              }}
+            >
               About
             </Typography>
             <Box
               sx={{
                 display: "flex",
                 alignItems: "center",
-                gap: 1
-              }}>
+                gap: 1,
+              }}
+            >
               <GitHubIcon fontSize="small" color="action" />
               <Link
                 href="https://github.com/sagan/qdgo"
@@ -518,9 +711,12 @@ export default function SettingsPage() {
         <DialogTitle>{resetTarget === "admin" ? "Reset Admin Token" : "Reset MCP Bearer Token"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
               Please enter your current Admin Token to verify this action.
             </Typography>
             {resetError && <Alert severity="error">{resetError}</Alert>}

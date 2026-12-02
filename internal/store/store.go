@@ -103,14 +103,15 @@ type Assertion struct {
 }
 
 type Template struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	Type      string    `json:"type"` // currently "js"
-	Script    string    `json:"script"`
-	Note      string    `json:"note"`
-	TaskCount int       `json:"task_count"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Type        string    `json:"type"` // currently "js"
+	Script      string    `json:"script"`
+	Note        string    `json:"note"`
+	FullRuntime bool      `json:"full_runtime"`
+	TaskCount   int       `json:"task_count"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 type Task struct {
@@ -142,6 +143,7 @@ type Task struct {
 	HasCachedCookie    bool              `json:"has_cached_cookie"`
 	CachedCookieStale  bool              `json:"cached_cookie_stale"`
 	RealBrowser        bool              `json:"real_browser"`
+	FullRuntime        bool              `json:"full_runtime"`
 	LastRunAt          *time.Time        `json:"last_run_at"`
 	LastSuccessAt      *time.Time        `json:"last_success_at"`
 	NextRunAt          *time.Time        `json:"next_run_at,omitempty"`
@@ -176,6 +178,7 @@ type Settings struct {
 	TelegramChatID     string `json:"telegram_chat_id"`
 	TelegramNotifyMode string `json:"telegram_notify_mode"` // "on_failure" | "always" | "never"
 	BrowserCDPURL      string `json:"browser_cdp_url"`
+	BunPath            string `json:"bun_path"`
 	LogRetentionDays   int    `json:"log_retention_days"` // >0: days to keep; 0 or -1: keep permanently
 }
 
@@ -862,7 +865,7 @@ func (s *Store) DeleteAssertion(id int64) error {
 
 func (s *Store) ListTemplates() ([]Template, error) {
 	rows, err := s.db.Query(`
-		SELECT tpl.id, tpl.name, tpl.type, tpl.script, tpl.note,
+		SELECT tpl.id, tpl.name, tpl.type, tpl.script, tpl.note, tpl.full_runtime,
 		       (SELECT COUNT(*) FROM tasks t WHERE t.template_id = tpl.id) AS task_count,
 		       tpl.created_at, tpl.updated_at
 		FROM templates tpl
@@ -886,7 +889,7 @@ func (s *Store) ListTemplates() ([]Template, error) {
 
 func (s *Store) GetTemplate(id int64) (Template, error) {
 	row := s.db.QueryRow(`
-		SELECT tpl.id, tpl.name, tpl.type, tpl.script, tpl.note,
+		SELECT tpl.id, tpl.name, tpl.type, tpl.script, tpl.note, tpl.full_runtime,
 		       (SELECT COUNT(*) FROM tasks t WHERE t.template_id = tpl.id) AS task_count,
 		       tpl.created_at, tpl.updated_at
 		FROM templates tpl
@@ -923,9 +926,9 @@ func (s *Store) CreateTemplate(tpl *Template) error {
 	}
 	now := time.Now().UTC()
 	res, err := s.db.Exec(`
-		INSERT INTO templates (name, type, script, note, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, now, now)
+		INSERT INTO templates (name, type, script, note, full_runtime, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, boolToInt(tpl.FullRuntime), now, now)
 	if err != nil {
 		return err
 	}
@@ -948,9 +951,9 @@ func (s *Store) UpdateTemplate(tpl *Template) error {
 	}
 	if _, err := tx.Exec(`
 		UPDATE templates
-		SET name = ?, type = ?, script = ?, note = ?, updated_at = ?
+		SET name = ?, type = ?, script = ?, note = ?, full_runtime = ?, updated_at = ?
 		WHERE id = ?
-	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, time.Now().UTC(), tpl.ID); err != nil {
+	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, boolToInt(tpl.FullRuntime), time.Now().UTC(), tpl.ID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -980,9 +983,11 @@ func (s *Store) DeleteTemplate(id int64) error {
 
 func scanTemplate(row scanner) (Template, error) {
 	var tpl Template
+	var fullRuntime int
 	err := row.Scan(
-		&tpl.ID, &tpl.Name, &tpl.Type, &tpl.Script, &tpl.Note, &tpl.TaskCount, &tpl.CreatedAt, &tpl.UpdatedAt,
+		&tpl.ID, &tpl.Name, &tpl.Type, &tpl.Script, &tpl.Note, &fullRuntime, &tpl.TaskCount, &tpl.CreatedAt, &tpl.UpdatedAt,
 	)
+	tpl.FullRuntime = fullRuntime != 0
 	return tpl, err
 }
 
@@ -992,7 +997,7 @@ func (s *Store) ListTasks() ([]Task, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, cached_cookies_json != '' AS has_cached_cookie, cached_cookie_stale, real_browser, last_run_at, last_success_at, last_status, last_http_status,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, cached_cookies_json != '' AS has_cached_cookie, cached_cookie_stale, real_browser, full_runtime, last_run_at, last_success_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
 		FROM tasks ORDER BY id ASC
 	`)
@@ -1016,7 +1021,7 @@ func (s *Store) GetTask(id int64) (Task, error) {
 	row := s.db.QueryRow(`
 		SELECT id, name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		       cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, cached_cookies_json != '' AS has_cached_cookie, cached_cookie_stale, real_browser, last_run_at, last_success_at, last_status, last_http_status,
+		       failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, cached_cookies_json != '' AS has_cached_cookie, cached_cookie_stale, real_browser, full_runtime, last_run_at, last_success_at, last_status, last_http_status,
 		       last_message, created_at, updated_at
 		FROM tasks WHERE id = ?
 	`, id)
@@ -1040,6 +1045,9 @@ func validateTask(t *Task) error {
 	}
 	if t.RealBrowser && t.TaskType != "url" {
 		return errors.New("real_browser is only supported for url tasks")
+	}
+	if t.FullRuntime && t.TaskType != "js" {
+		return errors.New("full_runtime is only supported for js tasks")
 	}
 	if _, err := ParseDotEnv(t.Env); err != nil {
 		return fmt.Errorf("invalid env: %w", err)
@@ -1074,11 +1082,11 @@ func (s *Store) CreateTask(t *Task) error {
 	res, err := s.db.Exec(`
 		INSERT INTO tasks (name, note, tags_json, task_type, template_id, profile_id, assertion_id, url, method, headers_json, body, script, env,
 		                   cron_expr, timeout_seconds, follow_redirects, max_retries, success_status_codes, success_keyword,
-		                   failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                   failure_keyword, notify_policy, enabled, debug_mode, cache_cookie, real_browser, full_runtime, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.TemplateID, t.ProfileID, t.AssertionID, t.URL, t.Method, marshalHeaders(t.Headers), t.Body, t.Script, t.Env,
 		t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects), t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword,
-		t.FailureKeyword, t.NotifyPolicy, boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser), now, now)
+		t.FailureKeyword, t.NotifyPolicy, boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser), boolToInt(t.FullRuntime), now, now)
 	if err != nil {
 		return err
 	}
@@ -1123,7 +1131,7 @@ func (s *Store) UpdateTask(t *Task) error {
 		SET name = ?, note = ?, tags_json = ?, task_type = ?, template_id = ?, profile_id = ?, assertion_id = ?, url = ?, method = ?,
 		    headers_json = ?, body = ?, script = ?, env = ?, cron_expr = ?, timeout_seconds = ?, follow_redirects = ?,
 		    max_retries = ?, success_status_codes = ?, success_keyword = ?, failure_keyword = ?, notify_policy = ?,
-		    enabled = ?, debug_mode = ?, cache_cookie = ?, real_browser = ?,
+		    enabled = ?, debug_mode = ?, cache_cookie = ?, real_browser = ?, full_runtime = ?,
 		    cached_cookie_source_id = CASE WHEN ? = 0 THEN 0 ELSE cached_cookie_source_id END,
 		    cached_cookies_json = CASE WHEN ? = 0 THEN '' ELSE cached_cookies_json END,
 		    cached_cookie_stale = CASE WHEN ? = 0 THEN 0 ELSE cached_cookie_stale END,
@@ -1132,7 +1140,7 @@ func (s *Store) UpdateTask(t *Task) error {
 	`, t.Name, t.Note, marshalTags(t.Tags), t.TaskType, t.TemplateID, t.ProfileID, t.AssertionID, t.URL, t.Method,
 		marshalHeaders(t.Headers), t.Body, t.Script, t.Env, t.CronExpr, t.TimeoutSeconds, boolToInt(t.FollowRedirects),
 		t.MaxRetries, t.SuccessStatusCodes, t.SuccessKeyword, t.FailureKeyword, t.NotifyPolicy,
-		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser),
+		boolToInt(t.Enabled), boolToInt(t.DebugMode), boolToInt(t.CacheCookie), boolToInt(t.RealBrowser), boolToInt(t.FullRuntime),
 		boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), boolToInt(t.CacheCookie), time.Now().UTC(), t.ID); err != nil {
 		return err
 	}
@@ -1568,6 +1576,8 @@ func (s *Store) GetSettings() (Settings, error) {
 			}
 		case "browser_cdp_url":
 			cfg.BrowserCDPURL = v
+		case "bun_path":
+			cfg.BunPath = v
 		case "log_retention_days":
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 				if n < -1 {
@@ -1592,6 +1602,7 @@ func (s *Store) SaveSettings(cfg Settings) error {
 		"telegram_chat_id":     strings.TrimSpace(cfg.TelegramChatID),
 		"telegram_notify_mode": cfg.TelegramNotifyMode,
 		"browser_cdp_url":      strings.TrimSpace(cfg.BrowserCDPURL),
+		"bun_path":             strings.TrimSpace(cfg.BunPath),
 		"log_retention_days":   strconv.Itoa(cfg.LogRetentionDays),
 	}
 	tx, err := s.db.Begin()
@@ -1689,12 +1700,13 @@ func scanTask(row scanner) (Task, error) {
 	var hasCachedCookie int
 	var cachedCookieStale int
 	var realBrowser int
+	var fullRuntime int
 	var lastRunAt sql.NullTime
 	var lastSuccessAt sql.NullTime
 	err := row.Scan(
 		&t.ID, &t.Name, &t.Note, &tagsJSON, &t.TaskType, &templateID, &t.ProfileID, &assertionID, &t.URL, &t.Method, &headersJSON, &t.Body, &t.Script, &t.Env,
 		&t.CronExpr, &t.TimeoutSeconds, &followRedirects, &t.MaxRetries, &t.SuccessStatusCodes, &t.SuccessKeyword,
-		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &hasCachedCookie, &cachedCookieStale, &realBrowser, &lastRunAt, &lastSuccessAt, &t.LastStatus, &t.LastHTTPStatus,
+		&t.FailureKeyword, &t.NotifyPolicy, &enabled, &debugMode, &cacheCookie, &hasCachedCookie, &cachedCookieStale, &realBrowser, &fullRuntime, &lastRunAt, &lastSuccessAt, &t.LastStatus, &t.LastHTTPStatus,
 		&t.LastMessage, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -1720,6 +1732,7 @@ func scanTask(row scanner) (Task, error) {
 	t.HasCachedCookie = hasCachedCookie != 0
 	t.CachedCookieStale = cachedCookieStale != 0
 	t.RealBrowser = realBrowser != 0
+	t.FullRuntime = fullRuntime != 0
 	if lastRunAt.Valid {
 		v := lastRunAt.Time
 		t.LastRunAt = &v

@@ -139,6 +139,7 @@ func lookupTLSPreset(id string) tlsPreset {
 type Runner struct {
 	store    *store.Store
 	notifier *notify.TelegramNotifier
+	dataDir  string
 
 	mu         sync.Mutex
 	nextRunID  uint64
@@ -151,6 +152,20 @@ func NewRunner(st *store.Store, notifier *notify.TelegramNotifier) *Runner {
 		notifier:   notifier,
 		activeRuns: make(map[int64]map[uint64]context.CancelFunc),
 	}
+}
+
+// SetDataDir sets the qdgo data directory used for per-task/template full-runtime workspaces and binaries.
+func (r *Runner) SetDataDir(dir string) {
+	r.mu.Lock()
+	r.dataDir = dir
+	r.mu.Unlock()
+}
+
+// DataDir returns the configured qdgo data directory.
+func (r *Runner) DataDir() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.dataDir
 }
 
 func (r *Runner) registerActiveRun(ctx context.Context, taskID int64) (context.Context, context.CancelFunc) {
@@ -321,6 +336,9 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 				return finalize("failed", 0, 0, fmt.Sprintf("load template %d: %v", *task.TemplateID, err), "", "")
 			}
 			resolvedTask.Script = tpl.Script
+			if tpl.FullRuntime {
+				resolvedTask.FullRuntime = true
+			}
 		}
 		if len(resolvedProfile.CustomHeaders) > 0 {
 			mapping := func(key string) (string, bool) {
@@ -331,7 +349,12 @@ func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredB
 				resolvedProfile.CustomHeaders = hdrs
 			}
 		}
-		res := r.runJSTask(ctx, resolvedTask, resolvedProfile, envVars, debugEnabled)
+		var res jsRunResult
+		if resolvedTask.FullRuntime {
+			res = r.runBunJSTask(ctx, resolvedTask, resolvedProfile, envVars, debugEnabled)
+		} else {
+			res = r.runJSTask(ctx, resolvedTask, resolvedProfile, envVars, debugEnabled)
+		}
 		status := "failed"
 		if res.Success {
 			status = "success"

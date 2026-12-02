@@ -88,6 +88,7 @@ export interface Template {
   type: string;
   script: string;
   note: string;
+  full_runtime: boolean;
   task_count?: number;
   created_at: string;
   updated_at: string;
@@ -152,6 +153,7 @@ export interface Task {
   has_cached_cookie?: boolean;
   cached_cookie_stale?: boolean;
   real_browser: boolean;
+  full_runtime: boolean;
   last_run_at: string | null;
   last_success_at: string | null;
   next_run_at?: string | null;
@@ -217,7 +219,13 @@ export interface Settings {
   telegram_chat_id: string;
   telegram_notify_mode: "on_failure" | "always" | "never";
   browser_cdp_url: string;
+  bun_path: string;
   log_retention_days: number;
+}
+
+export interface BunRuntimeInfo {
+  path: string;
+  version: string;
 }
 
 export interface AuthStatus {
@@ -421,4 +429,6 @@ export const api = {
   getSettings: () => request<Settings>("/api/v1/settings"),
   saveSettings: (s: Settings) => request<Settings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(s) }),
   testTelegram: () => request<{ sent: boolean }>("/api/v1/settings/test-telegram", { method: "POST" }),
+  detectBun: () => request<{ runtimes: BunRuntimeInfo[] }>("/api/v1/settings/bun/detect"),
+  downloadBun: () => request<BunRuntimeInfo>("/api/v1/settings/bun/download", { method: "POST" }),
 };
