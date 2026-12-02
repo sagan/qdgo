@@ -798,3 +798,102 @@ return { exit_status: 0 };
 		t.Fatalf("unexpected cookie sequence: %v", seenCookies)
 	}
 }
+
+func TestJSTaskClearCookies(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	var (
+		mu          sync.Mutex
+		seenCookies []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenCookies = append(seenCookies, r.Header.Get("Cookie"))
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/login":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "fresh_1", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	p := store.Profile{
+		Name:       "js-clear-cookie-profile",
+		TLSProfile: "latest",
+	}
+	if err := st.CreateProfile(&p); err != nil {
+		t.Fatal(err)
+	}
+
+	task := store.Task{
+		Name:      "js-clear-cookie-test",
+		TaskType:  "js",
+		ProfileID: p.ID,
+		URL:       srv.URL,
+		Script: `
+const mode = process.env.MODE || "login";
+await fetch(process.env.URL + "/" + mode);
+if (mode === "login") {
+  return { update_env: { MODE: "clear" }, update_cookies: true };
+}
+if (mode === "clear") {
+  return { exit_status: 1, update_env: { MODE: "after_clear" }, update_cookies: true, clear_cookies: true };
+}
+return 0;
+`,
+		CacheCookie: true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+
+	// Run 1: login & save cookie
+	log1, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil || log1.Status != "success" {
+		t.Fatalf("run 1 failed: log=%+v err=%v", log1, err)
+	}
+	got1, _ := st.GetTask(task.ID)
+	csID, cachedJSON, stale, err := st.GetTaskCookieCache(task.ID)
+	if err != nil || csID != -1 || cachedJSON == "" || stale {
+		t.Fatalf("expected saved self cookie after run 1, got csID=%d json=%q stale=%v err=%v", csID, cachedJSON, stale, err)
+	}
+
+	// Run 2: clear_cookies: true (takes precedence over update_cookies: true)
+	time.Sleep(5 * time.Millisecond)
+	log2, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil || log2.Status != "failed" {
+		t.Fatalf("expected run 2 failed, got log=%+v err=%v", log2, err)
+	}
+	got2, _ := st.GetTask(task.ID)
+	if !got2.UpdatedAt.After(got1.UpdatedAt) {
+		t.Fatalf("expected updated_at advanced after clear_cookies (%v -> %v)", got1.UpdatedAt, got2.UpdatedAt)
+	}
+	csID, cachedJSON, stale, err = st.GetTaskCookieCache(task.ID)
+	if err != nil || csID != 0 || cachedJSON != "" || stale {
+		t.Fatalf("expected cleared cookie cache (csID=0, json=''), got csID=%d json=%q stale=%v err=%v", csID, cachedJSON, stale, err)
+	}
+
+	// Run 3: no cached cookie should be sent
+	log3, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil || log3.Status != "success" {
+		t.Fatalf("run 3 failed: log=%+v err=%v", log3, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenCookies) != 3 {
+		t.Fatalf("expected 3 requests, got %d", len(seenCookies))
+	}
+	if seenCookies[0] != "" || !strings.Contains(seenCookies[1], "sid=fresh_1") || seenCookies[2] != "" {
+		t.Fatalf("unexpected cookie sequence: %v", seenCookies)
+	}
+}

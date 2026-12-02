@@ -17,6 +17,7 @@ import {
   FormControlLabel,
   IconButton,
   InputLabel,
+  Link,
   MenuItem,
   Select,
   Snackbar,
@@ -31,6 +32,8 @@ import {
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
@@ -146,6 +149,8 @@ async function copyTextToClipboard(text: string): Promise<void> {
 }
 
 export default function CookieSources() {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const [sources, setSources] = useState<CookieSource[]>([]);
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<CSForm>(emptyCS);
   const [deleteTarget, setDeleteTarget] = useState<CookieSource | null>(null);
@@ -332,18 +337,34 @@ export default function CookieSources() {
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5
-        }}>
+          gap: 1.5,
+        }}
+      >
         <Box>
-          <Typography variant="h5" sx={{
-            fontWeight: 700
-          }}>
+          <Typography
+            variant="h5"
+            sx={{
+              fontWeight: 700,
+            }}
+          >
             Cookies
           </Typography>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
-            Use CloudCookie for zero-knowledge browser sync, or a built-in domain-scoped Cookie Store.
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+            }}
+          >
+            Use{" "}
+            <Link
+              href="https://github.com/sagan/CloudCookie"
+              underline="hover"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              CloudCookie
+            </Link>{" "}
+            for zero-knowledge browser sync, or a built-in domain-scoped Cookie Store.
           </Typography>
         </Box>
         <Button
@@ -362,9 +383,11 @@ export default function CookieSources() {
       {error && <Alert severity="error">{error}</Alert>}
       {testResult && (
         <Alert severity="success" onClose={() => setTestResult(null)}>
-          <Typography sx={{
-            fontWeight: 600
-          }}>
+          <Typography
+            sx={{
+              fontWeight: 600,
+            }}
+          >
             Connected to {testResult.name} (client_id: {testResult.client_id?.slice(0, 16)}...)
           </Typography>
           {testResult.slots && testResult.slots.length > 0 ? (
@@ -393,9 +416,11 @@ export default function CookieSources() {
               {sources.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
-                    <Typography sx={{
-                      color: "text.secondary"
-                    }}>
+                    <Typography
+                      sx={{
+                        color: "text.secondary",
+                      }}
+                    >
                       No cookie sources configured yet. Add a CloudCookie or Built-in Cookie Store.
                     </Typography>
                   </TableCell>
@@ -410,16 +435,21 @@ export default function CookieSources() {
                   return (
                     <TableRow key={cs.id}>
                       <TableCell>
-                        <Typography sx={{
-                          fontWeight: 600
-                        }}>{cs.name}</Typography>
+                        <Typography
+                          sx={{
+                            fontWeight: 600,
+                          }}
+                        >
+                          {cs.name}
+                        </Typography>
                         {cs.description && (
                           <Typography
                             variant="caption"
                             sx={{
                               display: "block",
-                              color: "text.secondary"
-                            }}>
+                              color: "text.secondary",
+                            }}
+                          >
                             {cs.description}
                           </Typography>
                         )}
@@ -427,8 +457,9 @@ export default function CookieSources() {
                           variant="caption"
                           sx={{
                             display: "block",
-                            color: "text.secondary"
-                          }}>
+                            color: "text.secondary",
+                          }}
+                        >
                           Profiles: {profileCount}
                         </Typography>
                       </TableCell>
@@ -451,8 +482,9 @@ export default function CookieSources() {
                                   display: "block",
                                   color: "text.secondary",
                                   fontFamily: "monospace",
-                                  wordBreak: "break-all"
-                                }}>
+                                  wordBreak: "break-all",
+                                }}
+                              >
                                 client_id: {cs.client_id}
                               </Typography>
                             )}
@@ -524,8 +556,8 @@ export default function CookieSources() {
       </Card>
 
       {/* Add / Edit Cookie Source */}
-      <Dialog {...dialogProps} maxWidth="sm" fullWidth>
-        <DialogTitle>{form.id ? "Edit Cookie Source" : "Add Cookie Source"}</DialogTitle>
+      <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
+        <DialogTitle>{form.id ? "Edit Cookie Source" : "Create Cookie Source"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextFieldWithCopy
@@ -595,7 +627,7 @@ export default function CookieSources() {
       </Dialog>
 
       {/* Built-in Cookie Store Manager */}
-      <Dialog open={!!storeSource} onClose={() => setStoreSource(null)} maxWidth="md" fullWidth>
+      <Dialog open={!!storeSource} onClose={() => setStoreSource(null)} maxWidth="md" fullWidth fullScreen={isMobile}>
         <DialogTitle>Cookie Store: {storeSource?.name}</DialogTitle>
         <DialogContent>
           <Stack spacing={2.5} sx={{ mt: 1 }}>
@@ -605,11 +637,15 @@ export default function CookieSources() {
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
-                  mb: 1
-                }}>
-                <Typography variant="subtitle2" sx={{
-                  fontWeight: 700
-                }}>
+                  mb: 1,
+                }}
+              >
+                <Typography
+                  variant="subtitle2"
+                  sx={{
+                    fontWeight: 700,
+                  }}
+                >
                   Import Cookies (Auto-detect JSON / Netscape / Cookie Header)
                 </Typography>
                 {detectedFormat && (
@@ -648,8 +684,9 @@ export default function CookieSources() {
                     display: "flex",
                     gap: 1.5,
                     alignItems: "center",
-                    flexWrap: "wrap"
-                  }}>
+                    flexWrap: "wrap",
+                  }}
+                >
                   {(detectedFormat === "header" || !detectedFormat) && (
                     <TextFieldWithCopy
                       size="small"
@@ -677,9 +714,12 @@ export default function CookieSources() {
 
             <Accordion variant="outlined" disableGutters>
               <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-                <Typography variant="subtitle2" sx={{
-                  fontWeight: 600
-                }}>
+                <Typography
+                  variant="subtitle2"
+                  sx={{
+                    fontWeight: 600,
+                  }}
+                >
                   Add Single Cookie Manually
                 </Typography>
               </AccordionSummary>
@@ -690,8 +730,9 @@ export default function CookieSources() {
                       display: "grid",
                       gridTemplateColumns: { xs: "1fr", sm: "2fr 1fr 1.5fr 2fr auto" },
                       gap: 1.5,
-                      alignItems: "center"
-                    }}>
+                      alignItems: "center",
+                    }}
+                  >
                     <TextFieldWithCopy
                       size="small"
                       label="Domain or URL *"
@@ -751,9 +792,12 @@ export default function CookieSources() {
                   {domainGroups.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={3} align="center" sx={{ py: 3 }}>
-                        <Typography variant="body2" sx={{
-                          color: "text.secondary"
-                        }}>
+                        <Typography
+                          variant="body2"
+                          sx={{
+                            color: "text.secondary",
+                          }}
+                        >
                           No cookies in this store yet.
                         </Typography>
                       </TableCell>
@@ -773,8 +817,9 @@ export default function CookieSources() {
                             spacing={0.75}
                             sx={{
                               justifyContent: "flex-end",
-                              alignItems: "center"
-                            }}>
+                              alignItems: "center",
+                            }}
+                          >
                             <Tooltip title="Copy as JSON">
                               <Button
                                 size="small"

@@ -19,6 +19,8 @@ import {
   TableRow,
   Tooltip,
   Typography,
+  useTheme,
+  useMediaQuery,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
@@ -48,6 +50,8 @@ const emptyAssertion: AssertionForm = {
 };
 
 export default function Assertions() {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const [assertions, setAssertions] = useState<Assertion[]>([]);
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<AssertionForm>(emptyAssertion);
   const [deleteTarget, setDeleteTarget] = useState<Assertion | null>(null);
@@ -100,17 +104,24 @@ export default function Assertions() {
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5
-        }}>
+          gap: 1.5,
+        }}
+      >
         <Box>
-          <Typography variant="h5" sx={{
-            fontWeight: 700
-          }}>
+          <Typography
+            variant="h5"
+            sx={{
+              fontWeight: 700,
+            }}
+          >
             Assertions
           </Typography>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+            }}
+          >
             Reusable HTTP status &amp; response regex rules to verify whether check-in requests actually succeeded.
           </Typography>
         </Box>
@@ -133,7 +144,7 @@ export default function Assertions() {
         <TableContainer>
           <Table size="small" sx={{ minWidth: 780 }}>
             <TableHead>
-              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
+              <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
                 <TableCell>Name</TableCell>
                 <TableCell>Status Codes</TableCell>
                 <TableCell>Body Must Match (Regex)</TableCell>
@@ -146,9 +157,11 @@ export default function Assertions() {
               {assertions.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
-                    <Typography sx={{
-                      color: "text.secondary"
-                    }}>
+                    <Typography
+                      sx={{
+                        color: "text.secondary",
+                      }}
+                    >
                       No reusable assertions yet. Create one to share assertion rules across tasks.
                     </Typography>
                   </TableCell>
@@ -163,13 +176,20 @@ export default function Assertions() {
                   return (
                     <TableRow key={a.id}>
                       <TableCell>
-                        <Typography sx={{
-                          fontWeight: 600
-                        }}>{a.name}</Typography>
+                        <Typography
+                          sx={{
+                            fontWeight: 600,
+                          }}
+                        >
+                          {a.name}
+                        </Typography>
                         {a.description && (
-                          <Typography variant="caption" sx={{
-                            color: "text.secondary"
-                          }}>
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              color: "text.secondary",
+                            }}
+                          >
                             {a.description}
                           </Typography>
                         )}
@@ -177,8 +197,9 @@ export default function Assertions() {
                           variant="caption"
                           sx={{
                             display: "block",
-                            color: "text.secondary"
-                          }}>
+                            color: "text.secondary",
+                          }}
+                        >
                           Tasks: {taskCount}
                         </Typography>
                       </TableCell>
@@ -218,11 +239,7 @@ export default function Assertions() {
                         </IconButton>
                         <Tooltip title={deleteTooltip}>
                           <span>
-                            <IconButton
-                              color="error"
-                              disabled={deleteDisabled}
-                              onClick={() => setDeleteTarget(a)}
-                            >
+                            <IconButton color="error" disabled={deleteDisabled} onClick={() => setDeleteTarget(a)}>
                               <DeleteIcon />
                             </IconButton>
                           </span>
@@ -237,7 +254,7 @@ export default function Assertions() {
         </TableContainer>
       </Card>
 
-      <Dialog {...dialogProps} maxWidth="sm" fullWidth>
+      <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
         <DialogTitle>{form.id ? "Edit Assertion" : "Create Assertion"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
@@ -300,16 +317,12 @@ export default function Assertions() {
         </DialogActions>
       </Dialog>
 
-      <Dialog
-        open={!!deleteTarget}
-        onClose={() => !deleting && setDeleteTarget(null)}
-        maxWidth="xs"
-        fullWidth
-      >
+      <Dialog open={!!deleteTarget} onClose={() => !deleting && setDeleteTarget(null)} maxWidth="xs" fullWidth>
         <DialogTitle>Delete Assertion</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete assertion &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This action cannot be undone.
+            Are you sure you want to delete assertion &ldquo;{deleteTarget?.name}&rdquo; (#{deleteTarget?.id})? This
+            action cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>

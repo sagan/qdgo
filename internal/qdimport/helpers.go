@@ -476,15 +476,15 @@ var helperCode = map[string]string{
   const id = String(params.id_notepad ?? "0").trim() || "0";
   const envKey = "NOTEPAD_" + id;
   const f = String(params.f ?? "read").toLowerCase();
-  if (f === "write") {
-    const data = String(params.data ?? "");
-    _qdUpdateEnv[envKey] = data;
-    return "写入成功";
+  const cur = Object.prototype.hasOwnProperty.call(_qdUpdateEnv, envKey)
+    ? _qdUpdateEnv[envKey]
+    : String(process.env[envKey] ?? "");
+  if (f.includes("write")) {
+    _qdUpdateEnv[envKey] = String(params.data ?? "");
+  } else if (f.includes("append")) {
+    _qdUpdateEnv[envKey] = cur + "\r\n" + String(params.data ?? "");
   }
-  if (Object.prototype.hasOwnProperty.call(_qdUpdateEnv, envKey)) {
-    return _qdUpdateEnv[envKey];
-  }
-  return String(process.env[envKey] ?? "");
+  return cur;
 }`,
 }
 

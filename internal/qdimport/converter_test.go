@@ -337,4 +337,7 @@ func TestConvertToolboxNotepad(t *testing.T) {
 	if !strings.Contains(res.Script, "_qdApiNotepad") || !strings.Contains(res.Script, "update_env: _qdUpdateEnv") {
 		t.Fatalf("expected _qdApiNotepad and update_env in script:\n%s", res.Script)
 	}
+	if !strings.Contains(res.Script, `f.includes("append")`) || !strings.Contains(res.Script, `return cur;`) {
+		t.Fatalf("expected append support and return cur in _qdApiNotepad:\n%s", res.Script)
+	}
 }

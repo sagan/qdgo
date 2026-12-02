@@ -23,6 +23,8 @@ import {
   TableRow,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
@@ -56,6 +58,8 @@ const emptyProfile: ProfileForm = {
 };
 
 export default function Profiles() {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [sources, setSources] = useState<CookieSource[]>([]);
   const [envs, setEnvs] = useState<Env[]>([]);
@@ -141,17 +145,24 @@ export default function Profiles() {
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5
-        }}>
+          gap: 1.5,
+        }}
+      >
         <Box>
-          <Typography variant="h5" sx={{
-            fontWeight: 700
-          }}>
+          <Typography
+            variant="h5"
+            sx={{
+              fontWeight: 700,
+            }}
+          >
             Profiles
           </Typography>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+            }}
+          >
             Manage separate self-use identities with distinct TLS/HTTP2 fingerprints, User-Agents, proxies, and cookies.
           </Typography>
         </Box>
@@ -195,16 +206,21 @@ export default function Profiles() {
                 return (
                   <TableRow key={p.id}>
                     <TableCell>
-                      <Typography sx={{
-                        fontWeight: 600
-                      }}>{p.name}</Typography>
+                      <Typography
+                        sx={{
+                          fontWeight: 600,
+                        }}
+                      >
+                        {p.name}
+                      </Typography>
                       {p.description && (
                         <Typography
                           variant="caption"
                           sx={{
                             display: "block",
-                            color: "text.secondary"
-                          }}>
+                            color: "text.secondary",
+                          }}
+                        >
                           {p.description}
                         </Typography>
                       )}
@@ -212,8 +228,9 @@ export default function Profiles() {
                         variant="caption"
                         sx={{
                           display: "block",
-                          color: "text.secondary"
-                        }}>
+                          color: "text.secondary",
+                        }}
+                      >
                         Tasks: {taskCount}
                       </Typography>
                     </TableCell>
@@ -224,24 +241,31 @@ export default function Profiles() {
                         sx={{
                           display: "block",
                           color: "text.secondary",
-                          mt: 0.5
-                        }}>
+                          mt: 0.5,
+                        }}
+                      >
                         {p.user_agent ? p.user_agent : "Auto Win11 x86_64 Chrome UA"}
                       </Typography>
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">{sourceName(p.cookie_source_id)}</Typography>
-                      <Typography variant="caption" sx={{
-                        color: "text.secondary"
-                      }}>
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          color: "text.secondary",
+                        }}
+                      >
                         Env: {envName(p.env_id)}
                       </Typography>
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">{p.accept_language}</Typography>
-                      <Typography variant="caption" sx={{
-                        color: "text.secondary"
-                      }}>
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          color: "text.secondary",
+                        }}
+                      >
                         Proxy: {p.proxy_url || "None"}
                       </Typography>
                     </TableCell>
@@ -281,7 +305,7 @@ export default function Profiles() {
         </TableContainer>
       </Card>
 
-      <Dialog {...dialogProps} maxWidth="sm" fullWidth>
+      <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
         <DialogTitle>{form.id ? "Edit Profile" : "Create Profile"}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>

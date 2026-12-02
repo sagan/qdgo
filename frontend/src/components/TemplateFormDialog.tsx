@@ -12,6 +12,8 @@ import {
   MenuItem,
   Select,
   Stack,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import { api, formatSaveError, QDImportResult, Template } from "../api/client";
 import { makeDirtyDialogProps } from "../utils/dirtyDialog";
@@ -60,6 +62,8 @@ export default function TemplateFormDialog({
   onClose,
   onSaved,
 }: TemplateFormDialogProps) {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const [form, setForm] = useState<TemplateForm>(initialForm);
   const [initialSnapshot, setInitialSnapshot] = useState(() => JSON.stringify(initialForm));
   const [saveError, setSaveError] = useState("");
@@ -103,9 +107,10 @@ export default function TemplateFormDialog({
       {...makeDirtyDialogProps(isDirty, onClose)}
       maxWidth="md"
       fullWidth
+      fullScreen={isMobile}
       sx={{ zIndex: (theme) => theme.zIndex.modal + 1 }}
     >
-      <DialogTitle>{form.id ? `Edit Template #${form.id}` : "Add Template"}</DialogTitle>
+      <DialogTitle>{form.id ? `Edit Template #${form.id}` : "Create Template"}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
           {importNotice?.broken && (
@@ -156,7 +161,7 @@ export default function TemplateFormDialog({
             minRows={10}
             fullWidth
             slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-            helperText="Reusable JS script (per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Prefer adding a mininal 'process.env' polyfill for compatibility. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean } to update task env / persist CookieJar cookies. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Declare template required variables in header JSDoc block '@param' directive."
+            helperText="Reusable JS script (per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Prefer adding a mininal 'process.env' polyfill for compatibility. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } to update task env / persist or clear cached cookies. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Declare template required variables in header JSDoc block '@param' directive."
           />
           <TextFieldWithCopy
             label="Note (Optional)"

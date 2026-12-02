@@ -807,7 +807,9 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 			ret.Message = fmt.Sprintf("%s (update_env error: %v)", ret.Message, err)
 		}
 	}
-	if ret.UpdateCookies && task.ID > 0 {
+	if ret.ClearCookies && task.ID > 0 {
+		_ = r.store.ClearTaskCookieCache(task.ID)
+	} else if ret.UpdateCookies && task.ID > 0 {
 		_ = cm.ensureLoaded(runCtx)
 		if cm.selfCached && cm.payload != nil {
 			for _, list := range cm.payload.Cookies {
@@ -943,6 +945,7 @@ type jsReturnEval struct {
 	Message       string
 	UpdateEnv     map[string]string
 	UpdateCookies bool
+	ClearCookies  bool
 }
 
 func evalJSReturnValue(val goja.Value) jsReturnEval {
@@ -971,6 +974,9 @@ func evalJSReturnValue(val goja.Value) jsReturnEval {
 		}
 		if cookieVal := obj.Get("update_cookies"); cookieVal != nil && !goja.IsUndefined(cookieVal) && !goja.IsNull(cookieVal) {
 			res.UpdateCookies = cookieVal.ToBoolean()
+		}
+		if clearVal := obj.Get("clear_cookies"); clearVal != nil && !goja.IsUndefined(clearVal) && !goja.IsNull(clearVal) {
+			res.ClearCookies = clearVal.ToBoolean()
 		}
 		return res
 	}

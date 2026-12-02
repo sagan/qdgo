@@ -215,11 +215,15 @@ export default function Logs() {
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5
-        }}>
-        <Typography variant="h5" sx={{
-          fontWeight: 700
-        }}>
+          gap: 1.5,
+        }}
+      >
+        <Typography
+          variant="h5"
+          sx={{
+            fontWeight: 700,
+          }}
+        >
           Execution Logs
         </Typography>
         <Stack
@@ -228,8 +232,9 @@ export default function Logs() {
           useFlexGap
           sx={{
             alignItems: "center",
-            flexWrap: "wrap"
-          }}>
+            flexWrap: "wrap",
+          }}
+        >
           <Autocomplete
             size="small"
             autoHighlight
@@ -243,9 +248,7 @@ export default function Logs() {
               const q = state.inputValue.trim().toLowerCase();
               if (!q) return options;
               const qNoHash = q.startsWith("#") ? q.slice(1) : q;
-              return options.filter(
-                (opt) => String(opt.id).includes(qNoHash) || opt.name.toLowerCase().includes(q),
-              );
+              return options.filter((opt) => String(opt.id).includes(qNoHash) || opt.name.toLowerCase().includes(q));
             }}
             clearOnEscape
             renderInput={(params) => (
@@ -337,9 +340,9 @@ export default function Logs() {
                 <TableCell>Task</TableCell>
                 <TableCell>Profile</TableCell>
                 <TableCell>Trigger</TableCell>
-                <TableCell>Status</TableCell>
                 <TableCell>Cookies</TableCell>
                 <TableCell>Duration</TableCell>
+                <TableCell>Status</TableCell>
                 <TableCell>Message</TableCell>
               </TableRow>
             </TableHead>
@@ -347,9 +350,13 @@ export default function Logs() {
               {logs.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
-                    <Typography sx={{
-                      color: "text.secondary"
-                    }}>No execution logs recorded yet.</Typography>
+                    <Typography
+                      sx={{
+                        color: "text.secondary",
+                      }}
+                    >
+                      No execution logs recorded yet.
+                    </Typography>
                   </TableCell>
                 </TableRow>
               ) : (
@@ -357,15 +364,18 @@ export default function Logs() {
                   <TableRow key={l.id} hover sx={{ cursor: "pointer" }} onClick={() => openDetail(l)}>
                     <TableCell>{new Date(l.created_at).toLocaleString()}</TableCell>
                     <TableCell>
-                      <Typography variant="body2">
+                      <Typography
+                        variant="body2"
+                        sx={{ color: l.status === "success" ? "success.main" : "error.main" }}
+                      >
                         <Typography
                           component="span"
                           variant="caption"
                           sx={{
-                            color: "text.secondary",
                             mr: 0.75,
-                            fontFamily: "monospace"
-                          }}>
+                            fontFamily: "monospace",
+                          }}
+                        >
                           #{l.task_id}
                         </Typography>
                         {l.task_name}
@@ -378,6 +388,8 @@ export default function Logs() {
                         <Chip size="small" label="debug" color="warning" variant="outlined" sx={{ ml: 0.75 }} />
                       )}
                     </TableCell>
+                    <TableCell>{l.cookies_used}</TableCell>
+                    <TableCell>{l.duration_ms}ms</TableCell>
                     <TableCell>
                       <Chip
                         size="small"
@@ -385,8 +397,6 @@ export default function Logs() {
                         color={l.status === "success" ? "success" : "error"}
                       />
                     </TableCell>
-                    <TableCell>{l.cookies_used}</TableCell>
-                    <TableCell>{l.duration_ms}ms</TableCell>
                     <TableCell>{l.message}</TableCell>
                   </TableRow>
                 ))
@@ -427,8 +437,9 @@ export default function Logs() {
                     sx={{
                       display: "flex",
                       justifyContent: "space-between",
-                      alignItems: "center"
-                    }}>
+                      alignItems: "center",
+                    }}
+                  >
                     <Typography variant="subtitle2">Debug Log (HTTP Request &amp; Response):</Typography>
                     {selected.debug_log && (
                       <Button

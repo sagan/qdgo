@@ -22,6 +22,8 @@ import {
   Tabs,
   TextField,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import UploadFileIcon from "@mui/icons-material/UploadFile";
 import SearchIcon from "@mui/icons-material/Search";
@@ -39,6 +41,8 @@ interface ImportQDModalProps {
 type ImportTab = "file" | "paste" | "url" | "repo";
 
 export default function ImportQDModal({ open, onClose, onImported }: ImportQDModalProps) {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const [tab, setTab] = useState<ImportTab>("file");
   const [name, setName] = useState("");
   const [fileName, setFileName] = useState("");
@@ -167,7 +171,13 @@ export default function ImportQDModal({ open, onClose, onImported }: ImportQDMod
       (tab === "url" && harUrl.trim().length > 0));
 
   return (
-    <Dialog open={open} onClose={() => !submitting && !importingKey && onClose()} maxWidth="lg" fullWidth>
+    <Dialog
+      open={open}
+      onClose={() => !submitting && !importingKey && onClose()}
+      maxWidth="lg"
+      fullWidth
+      fullScreen={isMobile}
+    >
       <DialogTitle>
         Import{" "}
         <Link href="https://github.com/qd-today/qd" underline="hover" target="_blank" rel="noopener noreferrer">
@@ -182,6 +192,8 @@ export default function ImportQDModal({ open, onClose, onImported }: ImportQDMod
             setTab(v);
             setError("");
           }}
+          variant="scrollable"
+          scrollButtons="auto"
           sx={{ borderBottom: 1, borderColor: "divider", mb: 2 }}
         >
           <Tab value="file" label="Upload File" />

@@ -21,6 +21,8 @@ import {
   Switch,
   TextField,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { api, Assertion, formatSaveError, Profile, Task, Template } from "../api/client";
@@ -131,6 +133,8 @@ export default function TaskFormDialog({
   onClose,
   onSaved,
 }: TaskFormDialogProps) {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const [form, setForm] = useState<TaskForm>(initialForm);
   const [initialSnapshot, setInitialSnapshot] = useState(() => JSON.stringify(initialForm));
   const [tagInput, setTagInput] = useState("");
@@ -233,8 +237,9 @@ export default function TaskFormDialog({
       {...makeDirtyDialogProps(isFormFieldsDirty || tagInput !== "", onClose)}
       maxWidth="sm"
       fullWidth
+      fullScreen={isMobile}
     >
-      <DialogTitle>{form.id ? "Edit Task #" + form.id : "Add Task"}</DialogTitle>
+      <DialogTitle>{form.id ? "Edit Task #" + form.id : "Create Task"}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
           <FormControl fullWidth>
@@ -317,7 +322,7 @@ export default function TaskFormDialog({
               fullWidth
               autoFocus
               slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-              helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean } to update task env / persist CookieJar cookies."
+              helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } to update task env / persist or clear cached cookies."
             />
           )}
 
@@ -594,9 +599,7 @@ export default function TaskFormDialog({
       )}
       <DialogActions sx={{ justifyContent: "space-between", px: 3, pb: 2 }}>
         <FormControlLabel
-          control={
-            <Switch checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
-          }
+          control={<Switch checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />}
           label="Enabled"
           sx={{ ml: 0 }}
         />

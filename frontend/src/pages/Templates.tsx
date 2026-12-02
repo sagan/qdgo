@@ -204,8 +204,13 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
           </Typography>
         </Box>
         <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
-          <Button variant="outlined" startIcon={<FileUploadIcon />} onClick={() => setImportOpen(true)}>
-            Import QD Template
+          <Button
+            variant="outlined"
+            title="Import QD Template"
+            startIcon={<FileUploadIcon />}
+            onClick={() => setImportOpen(true)}
+          >
+            Import QD
           </Button>
           <Button
             variant="contained"
