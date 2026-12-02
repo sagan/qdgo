@@ -42,6 +42,7 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import SyncIcon from "@mui/icons-material/Sync";
 import StorageIcon from "@mui/icons-material/Storage";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry, formatSaveError } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
@@ -165,6 +166,7 @@ export default function CookieSources() {
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<CSForm>(emptyCS);
   const [deleteTarget, setDeleteTarget] = useState<CookieSource | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
   const [testResult, setTestResult] = useState<{
@@ -211,6 +213,15 @@ export default function CookieSources() {
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -396,17 +407,21 @@ export default function CookieSources() {
             for zero-knowledge browser sync, or a built-in domain-scoped Cookie Store.
           </Typography>
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<AddIcon />}
-          onClick={() => {
-            setSaveError("");
-            openWith(emptyCS);
-          }}
-          sx={{ flexShrink: 0 }}
-        >
-          Add Cookie Source
-        </Button>
+        <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+          <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
+            Refresh
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={() => {
+              setSaveError("");
+              openWith(emptyCS);
+            }}
+          >
+            Add Cookie Source
+          </Button>
+        </Stack>
       </Box>
 
       {error && <Alert severity="error">{error}</Alert>}

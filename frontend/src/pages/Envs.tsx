@@ -28,6 +28,7 @@ import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, Env, formatSaveError } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
@@ -69,6 +70,7 @@ export default function Envs() {
   const [showValues, setShowValues] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Env | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
 
@@ -79,6 +81,15 @@ export default function Envs() {
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -208,9 +219,14 @@ export default function Envs() {
             tasks via <code>{"${VAR}"}</code> or <code>{"${VAR:-default}"}</code>.
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate} sx={{ flexShrink: 0 }}>
-          Add Env
-        </Button>
+        <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+          <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
+            Refresh
+          </Button>
+          <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate}>
+            Add Env
+          </Button>
+        </Stack>
       </Box>
 
       {error && <Alert severity="error">{error}</Alert>}

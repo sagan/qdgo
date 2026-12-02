@@ -26,6 +26,7 @@ import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import FileUploadIcon from "@mui/icons-material/FileUpload";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, Assertion, Profile, QDImportResult, Task, Template } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import ImportQDModal from "../components/ImportQDModal";
@@ -87,6 +88,7 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
   const [taskDialogOpen, setTaskDialogOpen] = useState(false);
   const [taskInitialForm, setTaskInitialForm] = useState<TaskForm>(() => emptyTaskForm());
   const [toast, setToast] = useState<{ severity: "success" | "error"; text: string } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
   const load = async () => {
@@ -105,6 +107,15 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -246,6 +257,9 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
           </Typography>
         </Box>
         <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+          <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
+            Refresh
+          </Button>
           <Button
             variant="outlined"
             title="Import QD Template"

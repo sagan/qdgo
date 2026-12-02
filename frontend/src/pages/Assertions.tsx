@@ -25,6 +25,7 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, Assertion, formatSaveError } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
@@ -66,6 +67,7 @@ export default function Assertions() {
   const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<AssertionForm>(emptyAssertion);
   const [deleteTarget, setDeleteTarget] = useState<Assertion | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
 
@@ -76,6 +78,15 @@ export default function Assertions() {
       setError("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -154,17 +165,21 @@ export default function Assertions() {
             Reusable HTTP status &amp; response regex rules to verify whether check-in requests actually succeeded.
           </Typography>
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<AddIcon />}
-          onClick={() => {
-            setSaveError("");
-            openWith(emptyAssertion);
-          }}
-          sx={{ flexShrink: 0 }}
-        >
-          Add Assertion
-        </Button>
+        <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+          <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
+            Refresh
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={() => {
+              setSaveError("");
+              openWith(emptyAssertion);
+            }}
+          >
+            Add Assertion
+          </Button>
+        </Stack>
       </Box>
 
       {error && <Alert severity="error">{error}</Alert>}
