@@ -29,7 +29,7 @@ By default, the web UI listens on `http://127.0.0.1:8171` (the Docker image list
 
 Pull and run the multi-arch image from GitHub Container Registry:
 
-Docker compose (with Traefik reverse proxy labels):
+Docker compose (with ipv6 and Traefik reverse proxy labels):
 
 ```yaml
 services:
@@ -47,6 +47,12 @@ services:
       - "traefik.http.routers.${COMPOSE_PROJECT_NAME}.entrypoints=websecure"
       - "traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls=true"
       - "traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=8171"
+    networks:
+      - app_net
+
+networks:
+  app_net:
+    enable_ipv6: true
 ```
 
 Docker run:
