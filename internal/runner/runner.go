@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -136,21 +137,49 @@ func lookupTLSPreset(id string) tlsPreset {
 	return tlsPresets[0]
 }
 
+var ErrTaskAlreadyQueued = errors.New("task is already queued for execution")
+
+type QueueStatus struct {
+	Pending int `json:"pending"`
+	Running int `json:"running"`
+}
+
+type queuedWaiter struct {
+	taskID   int64
+	readyCh  chan struct{}
+	canceled bool
+}
+
 type Runner struct {
-	store    *store.Store
-	notifier *notify.TelegramNotifier
-	dataDir  string
+	store           *store.Store
+	notifier        *notify.TelegramNotifier
+	dataDir         string
+	detectedBunPath string
 
 	mu         sync.Mutex
 	nextRunID  uint64
 	activeRuns map[int64]map[uint64]context.CancelFunc
+
+	queueMu        sync.Mutex
+	maxConcurrency int
+	runningCount   int
+	waitQueue      []*queuedWaiter
+	queuedTasks    map[int64]*queuedWaiter
 }
 
 func NewRunner(st *store.Store, notifier *notify.TelegramNotifier) *Runner {
+	maxConc := store.DefaultMaxConcurrentTasks
+	if st != nil {
+		if cfg, err := st.GetSettings(); err == nil && cfg.MaxConcurrentTasks > 0 {
+			maxConc = cfg.MaxConcurrentTasks
+		}
+	}
 	return &Runner{
-		store:      st,
-		notifier:   notifier,
-		activeRuns: make(map[int64]map[uint64]context.CancelFunc),
+		store:          st,
+		notifier:       notifier,
+		activeRuns:     make(map[int64]map[uint64]context.CancelFunc),
+		maxConcurrency: maxConc,
+		queuedTasks:    make(map[int64]*queuedWaiter),
 	}
 }
 
@@ -166,6 +195,20 @@ func (r *Runner) DataDir() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.dataDir
+}
+
+// SetDetectedBunPath stores the system-detected bun binary path in memory.
+func (r *Runner) SetDetectedBunPath(path string) {
+	r.mu.Lock()
+	r.detectedBunPath = strings.TrimSpace(path)
+	r.mu.Unlock()
+}
+
+// DetectedBunPath returns the in-memory system-detected bun binary path.
+func (r *Runner) DetectedBunPath() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.detectedBunPath
 }
 
 func (r *Runner) registerActiveRun(ctx context.Context, taskID int64) (context.Context, context.CancelFunc) {
@@ -222,6 +265,7 @@ func (r *Runner) CancelTask(taskID int64) {
 type RunOptions struct {
 	SuppressNotify bool
 	Debug          bool
+	BypassQueue    bool
 }
 
 func (r *Runner) RunTask(ctx context.Context, taskID int64, triggeredBy string) (store.TaskLog, error) {
@@ -236,11 +280,202 @@ func (r *Runner) RunTaskWithDebug(ctx context.Context, taskID int64, triggeredBy
 	return r.RunTaskWithConfig(ctx, taskID, triggeredBy, RunOptions{Debug: debug})
 }
 
+// SetMaxConcurrency updates the global maximum concurrent tasks allowed in the queue.
+func (r *Runner) SetMaxConcurrency(n int) {
+	if n < 1 {
+		n = 1
+	}
+	r.queueMu.Lock()
+	r.maxConcurrency = n
+	r.dispatchNextLocked()
+	r.queueMu.Unlock()
+}
+
+// MaxConcurrency returns the current global maximum concurrent tasks setting.
+func (r *Runner) MaxConcurrency() int {
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	if r.maxConcurrency < 1 {
+		return store.DefaultMaxConcurrentTasks
+	}
+	return r.maxConcurrency
+}
+
+// IsQueued reports whether taskID is currently waiting in the global execution queue.
+func (r *Runner) IsQueued(taskID int64) bool {
+	if taskID <= 0 {
+		return false
+	}
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	_, ok := r.queuedTasks[taskID]
+	return ok
+}
+
+// QueueStatus returns the number of tasks waiting in queue and currently running.
+func (r *Runner) QueueStatus() QueueStatus {
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	return QueueStatus{
+		Pending: len(r.waitQueue),
+		Running: r.runningCount,
+	}
+}
+
+func (r *Runner) ensureQueueInitLocked() {
+	if r.maxConcurrency < 1 {
+		r.maxConcurrency = store.DefaultMaxConcurrentTasks
+	}
+	if r.queuedTasks == nil {
+		r.queuedTasks = make(map[int64]*queuedWaiter)
+	}
+}
+
+func (r *Runner) dispatchNextLocked() {
+	for r.runningCount < r.maxConcurrency && len(r.waitQueue) > 0 {
+		w := r.waitQueue[0]
+		r.waitQueue = r.waitQueue[1:]
+		if w.canceled {
+			continue
+		}
+		delete(r.queuedTasks, w.taskID)
+		r.runningCount++
+		close(w.readyCh)
+	}
+}
+
+func (r *Runner) removeWaiterLocked(target *queuedWaiter) {
+	for i, w := range r.waitQueue {
+		if w == target {
+			r.waitQueue = append(r.waitQueue[:i], r.waitQueue[i+1:]...)
+			return
+		}
+	}
+}
+
+func (r *Runner) releaseSlot() {
+	r.queueMu.Lock()
+	if r.runningCount > 0 {
+		r.runningCount--
+	}
+	r.dispatchNextLocked()
+	r.queueMu.Unlock()
+}
+
+func (r *Runner) waitForSlot(ctx context.Context, taskID int64, w *queuedWaiter) (func(), error) {
+	select {
+	case <-w.readyCh:
+		return r.releaseSlot, nil
+	case <-ctx.Done():
+		r.queueMu.Lock()
+		select {
+		case <-w.readyCh:
+			r.queueMu.Unlock()
+			r.releaseSlot()
+			return nil, ctx.Err()
+		default:
+		}
+		w.canceled = true
+		if cur, ok := r.queuedTasks[taskID]; ok && cur == w {
+			delete(r.queuedTasks, taskID)
+		}
+		r.removeWaiterLocked(w)
+		r.queueMu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (r *Runner) acquireSlot(ctx context.Context, taskID int64) (func(), error) {
+	r.queueMu.Lock()
+	r.ensureQueueInitLocked()
+	if _, exists := r.queuedTasks[taskID]; exists {
+		r.queueMu.Unlock()
+		return nil, ErrTaskAlreadyQueued
+	}
+	if len(r.waitQueue) == 0 && r.runningCount < r.maxConcurrency {
+		r.runningCount++
+		r.queueMu.Unlock()
+		return r.releaseSlot, nil
+	}
+	w := &queuedWaiter{
+		taskID:  taskID,
+		readyCh: make(chan struct{}),
+	}
+	r.waitQueue = append(r.waitQueue, w)
+	r.queuedTasks[taskID] = w
+	r.queueMu.Unlock()
+
+	return r.waitForSlot(ctx, taskID, w)
+}
+
+// EnqueueBatch enqueues multiple task IDs into the global queue for asynchronous manual execution.
+// Duplicate IDs or tasks already waiting in the global queue are skipped.
+func (r *Runner) EnqueueBatch(ids []int64, debug bool) (int, QueueStatus) {
+	r.queueMu.Lock()
+	r.ensureQueueInitLocked()
+
+	queued := 0
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, exists := r.queuedTasks[id]; exists {
+			continue
+		}
+		runCtx, runCancel := r.registerActiveRun(context.Background(), id)
+		if len(r.waitQueue) == 0 && r.runningCount < r.maxConcurrency {
+			r.runningCount++
+			queued++
+			go func(taskID int64, ctx context.Context, cancel context.CancelFunc) {
+				defer cancel()
+				defer r.releaseSlot()
+				_, _ = r.runTaskDirect(ctx, taskID, "manual", RunOptions{Debug: debug})
+			}(id, runCtx, runCancel)
+			continue
+		}
+		w := &queuedWaiter{
+			taskID:  id,
+			readyCh: make(chan struct{}),
+		}
+		r.waitQueue = append(r.waitQueue, w)
+		r.queuedTasks[id] = w
+		queued++
+		go func(taskID int64, ctx context.Context, cancel context.CancelFunc, waiter *queuedWaiter) {
+			defer cancel()
+			release, err := r.waitForSlot(ctx, taskID, waiter)
+			if err != nil {
+				return
+			}
+			defer release()
+			_, _ = r.runTaskDirect(ctx, taskID, "manual", RunOptions{Debug: debug})
+		}(id, runCtx, runCancel, w)
+	}
+
+	status := QueueStatus{
+		Pending: len(r.waitQueue),
+		Running: r.runningCount,
+	}
+	r.queueMu.Unlock()
+	return queued, status
+}
+
 func (r *Runner) RunTaskWithConfig(ctx context.Context, taskID int64, triggeredBy string, opts RunOptions) (store.TaskLog, error) {
-	started := time.Now()
 	runCtx, runCancel := r.registerActiveRun(ctx, taskID)
 	defer runCancel()
-	ctx = runCtx
+
+	if !opts.BypassQueue {
+		release, err := r.acquireSlot(runCtx, taskID)
+		if err != nil {
+			return store.TaskLog{}, err
+		}
+		defer release()
+	}
+
+	return r.runTaskDirect(runCtx, taskID, triggeredBy, opts)
+}
+
+func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy string, opts RunOptions) (store.TaskLog, error) {
+	started := time.Now()
 
 	task, err := r.store.GetTask(taskID)
 	if err != nil {
@@ -1081,4 +1316,81 @@ func evalStringMap(m map[string]string, mapping func(string) (string, bool), pre
 		out[k] = rv
 	}
 	return out, nil
+}
+
+// ProxyTestResult holds the outcome of testing a profile's proxy URL.
+type ProxyTestResult struct {
+	OK         bool   `json:"ok"`
+	IP         string `json:"ip,omitempty"`
+	Location   string `json:"location,omitempty"`
+	LatencyMs  int64  `json:"latency_ms"`
+	StatusCode int    `json:"status_code"`
+	TargetURL  string `json:"target_url"`
+}
+
+// TestProxy verifies proxy connectivity using tls-client (matching HTTP/JS task execution).
+func TestProxy(ctx context.Context, proxyURL, tlsProfile, targetURL string) (ProxyTestResult, error) {
+	trimmedProxy := strings.TrimSpace(proxyURL)
+	if trimmedProxy == "" {
+		return ProxyTestResult{}, fmt.Errorf("proxy_url is required")
+	}
+	target := strings.TrimSpace(targetURL)
+	if target == "" {
+		target = "https://cloudflare.com/cdn-cgi/trace"
+	}
+
+	preset := lookupTLSPreset(tlsProfile)
+	options := []tls_client.HttpClientOption{
+		tls_client.WithTimeoutSeconds(10),
+		tls_client.WithClientProfile(preset.Profile),
+		tls_client.WithProxyUrl(trimmedProxy),
+	}
+	client, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), options...)
+	if err != nil {
+		return ProxyTestResult{}, fmt.Errorf("invalid proxy or tls client error: %w", err)
+	}
+
+	testCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(testCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return ProxyTestResult{}, fmt.Errorf("invalid test target url: %w", err)
+	}
+	req.Header.Set("User-Agent", preset.Info.DefaultUA)
+
+	start := time.Now()
+	resp, err := client.Do(req)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		return ProxyTestResult{}, fmt.Errorf("proxy request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		return ProxyTestResult{}, fmt.Errorf("proxy returned HTTP %d", resp.StatusCode)
+	}
+
+	ip, loc := parseTraceInfo(string(bodyBytes))
+	return ProxyTestResult{
+		OK:         true,
+		IP:         ip,
+		Location:   loc,
+		LatencyMs:  latencyMs,
+		StatusCode: resp.StatusCode,
+		TargetURL:  target,
+	}, nil
+}
+
+func parseTraceInfo(body string) (ip, loc string) {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "ip=") {
+			ip = strings.TrimSpace(strings.TrimPrefix(line, "ip="))
+		} else if strings.HasPrefix(line, "loc=") {
+			loc = strings.TrimSpace(strings.TrimPrefix(line, "loc="))
+		}
+	}
+	return ip, loc
 }

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -79,15 +78,9 @@ func main() {
 	taskRunner := runner.NewRunner(st, notifier)
 	taskRunner.SetDataDir(resolvedDir)
 
-	if cfg, err := st.GetSettings(); err == nil && strings.TrimSpace(cfg.BunPath) == "" {
-		if detected := runner.DetectBunRuntimes(resolvedDir); len(detected) > 0 {
-			cfg.BunPath = detected[0].Path
-			if err := st.SaveSettings(cfg); err != nil {
-				logger.Printf("warning: failed to persist detected bun_path %s: %v", detected[0].Path, err)
-			} else {
-				logger.Printf("detected bun runtime: %s (v%s)", detected[0].Path, detected[0].Version)
-			}
-		}
+	if detected := runner.DetectBunRuntimes(resolvedDir); len(detected) > 0 {
+		taskRunner.SetDetectedBunPath(detected[0].Path)
+		logger.Printf("detected bun runtime: %s (v%s)", detected[0].Path, detected[0].Version)
 	}
 
 	sched := scheduler.New(st, taskRunner, logger)

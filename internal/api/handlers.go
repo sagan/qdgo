@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,15 +24,14 @@ import (
 )
 
 type Server struct {
-	store      *store.Store
-	auth       *auth.Manager
-	runner     *runner.Runner
-	scheduler  *scheduler.Scheduler
-	notifier   *notify.TelegramNotifier
-	batchQueue *BatchRunQueue
-	mcpHTTP    http.Handler
-	spaFS      fs.FS
-	version    string
+	store     *store.Store
+	auth      *auth.Manager
+	runner    *runner.Runner
+	scheduler *scheduler.Scheduler
+	notifier  *notify.TelegramNotifier
+	mcpHTTP   http.Handler
+	spaFS     fs.FS
+	version   string
 }
 
 func NewServer(
@@ -55,25 +52,15 @@ func NewServer(
 	})
 	mcpHandler := server.NewStreamableHTTPServer(mcpSrv, server.WithStateLess(true))
 
-	batchQueue := NewBatchRunQueue(3, func(ctx context.Context, taskID int64) {
-		if r == nil {
-			return
-		}
-		if _, err := r.RunTaskWithDebug(ctx, taskID, "manual", false); err != nil {
-			log.Printf("[batch-run] task #%d error: %v", taskID, err)
-		}
-	})
-
 	return &Server{
-		store:      st,
-		auth:       authMgr,
-		runner:     r,
-		scheduler:  sched,
-		notifier:   notifier,
-		batchQueue: batchQueue,
-		mcpHTTP:    mcpHandler,
-		spaFS:      spaFS,
-		version:    version,
+		store:     st,
+		auth:      authMgr,
+		runner:    r,
+		scheduler: sched,
+		notifier:  notifier,
+		mcpHTTP:   mcpHandler,
+		spaFS:     spaFS,
+		version:   version,
 	}
 }
 
@@ -94,6 +81,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/v1/profiles", s.handleCreateProfile)
 	apiMux.HandleFunc("PUT /api/v1/profiles/{id}", s.handleUpdateProfile)
 	apiMux.HandleFunc("DELETE /api/v1/profiles/{id}", s.handleDeleteProfile)
+	apiMux.HandleFunc("POST /api/v1/profiles/{id}/test-proxy", s.handleTestProfileProxy)
 
 	apiMux.HandleFunc("GET /api/v1/cookies", s.handleListCookieSources)
 	apiMux.HandleFunc("POST /api/v1/cookies", s.handleCreateCookieSource)
@@ -147,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("PUT /api/v1/settings", s.handleSaveSettings)
 	apiMux.HandleFunc("PUT /api/v1/settings/auth", s.handleUpdateAuthSettings)
 	apiMux.HandleFunc("POST /api/v1/settings/test-telegram", s.handleTestTelegram)
+	apiMux.HandleFunc("POST /api/v1/settings/browser/test", s.handleTestBrowserCDP)
 	apiMux.HandleFunc("GET /api/v1/settings/bun/detect", s.handleDetectBun)
 	apiMux.HandleFunc("POST /api/v1/settings/bun/download", s.handleDownloadBun)
 	apiMux.HandleFunc("POST /api/v1/settings/ai/models", s.handleListAIModels)
@@ -386,6 +375,39 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		_ = s.scheduler.Reload()
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleTestProfileProxy(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	p, err := s.store.GetProfile(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "profile not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if strings.TrimSpace(p.ProxyURL) == "" {
+		writeError(w, http.StatusBadRequest, "profile has no proxy configured")
+		return
+	}
+	var body struct {
+		TargetURL string `json:"target_url"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	res, err := runner.TestProxy(r.Context(), p.ProxyURL, p.TLSProfile, body.TargetURL)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // --- Cookies ---
@@ -1488,7 +1510,10 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 	}
 	debugParam := strings.TrimSpace(r.URL.Query().Get("debug"))
 	debug := debugParam == "true" || debugParam == "1"
-	logEntry, err := s.runner.RunTaskWithDebug(r.Context(), id, "manual", debug)
+	logEntry, err := s.runner.RunTaskWithConfig(r.Context(), id, "manual", runner.RunOptions{
+		Debug:       debug,
+		BypassQueue: true,
+	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "task not found")
@@ -1512,7 +1537,7 @@ func (s *Server) handleRunTasksBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "task_ids must not be empty")
 		return
 	}
-	queued, status := s.batchQueue.Enqueue(req.TaskIDs)
+	queued, status := s.runner.EnqueueBatch(req.TaskIDs, false)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"queued":  queued,
 		"pending": status.Pending,
@@ -1521,7 +1546,7 @@ func (s *Server) handleRunTasksBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBatchRunStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.batchQueue.Status())
+	writeJSON(w, http.StatusOK, s.runner.QueueStatus())
 }
 
 func (s *Server) handleBatchTasks(w http.ResponseWriter, r *http.Request) {
@@ -1713,6 +1738,9 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if s.runner != nil {
+		cfg.DetectedBunPath = s.runner.DetectedBunPath()
+	}
 	writeJSON(w, http.StatusOK, cfg)
 }
 
@@ -1734,6 +1762,10 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if saved.LogRetentionDays > 0 {
 		_, _ = s.store.PruneTaskLogs(saved.LogRetentionDays)
 	}
+	if s.runner != nil {
+		s.runner.SetMaxConcurrency(saved.MaxConcurrentTasks)
+		saved.DetectedBunPath = s.runner.DetectedBunPath()
+	}
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -1751,6 +1783,31 @@ func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"sent": true})
 }
 
+func (s *Server) handleTestBrowserCDP(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BrowserCDPURL string `json:"browser_cdp_url"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	cdpURL := strings.TrimSpace(body.BrowserCDPURL)
+	if cdpURL == "" {
+		cfg, _ := s.store.GetSettings()
+		cdpURL = strings.TrimSpace(cfg.BrowserCDPURL)
+	}
+	info, err := runner.TestBrowserCDP(r.Context(), cdpURL)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"product":          info.Product,
+		"protocol_version": info.ProtocolVersion,
+		"user_agent":       info.UserAgent,
+	})
+}
+
 func (s *Server) handleDetectBun(w http.ResponseWriter, r *http.Request) {
 	dataDir := ""
 	if s.runner != nil {
@@ -1760,8 +1817,16 @@ func (s *Server) handleDetectBun(w http.ResponseWriter, r *http.Request) {
 	if runtimes == nil {
 		runtimes = []runner.BunRuntimeInfo{}
 	}
+	detectedPath := ""
+	if len(runtimes) > 0 {
+		detectedPath = runtimes[0].Path
+	}
+	if s.runner != nil {
+		s.runner.SetDetectedBunPath(detectedPath)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"runtimes": runtimes,
+		"runtimes":          runtimes,
+		"detected_bun_path": detectedPath,
 	})
 }
 
@@ -1774,6 +1839,9 @@ func (s *Server) handleDownloadBun(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	if s.runner != nil {
+		s.runner.SetDetectedBunPath(info.Path)
 	}
 	if cfg, err := s.store.GetSettings(); err == nil {
 		cfg.BunPath = info.Path

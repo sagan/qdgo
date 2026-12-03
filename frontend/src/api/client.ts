@@ -220,7 +220,9 @@ export interface Settings {
   telegram_notify_mode: "on_failure" | "always" | "never";
   browser_cdp_url: string;
   bun_path: string;
+  detected_bun_path?: string;
   log_retention_days: number;
+  max_concurrent_tasks: number;
   ai_base_url: string;
   ai_api_token: string;
   ai_model_id: string;
@@ -309,6 +311,11 @@ export const api = {
   updateProfile: (id: number, p: Partial<Profile>) =>
     request<Profile>(`/api/v1/profiles/${id}`, { method: "PUT", body: JSON.stringify(p) }),
   deleteProfile: (id: number) => request<{ deleted: boolean }>(`/api/v1/profiles/${id}`, { method: "DELETE" }),
+  testProfileProxy: (id: number) =>
+    request<{ ok: boolean; ip?: string; location?: string; latency_ms: number; status_code: number; target_url: string }>(
+      `/api/v1/profiles/${id}/test-proxy`,
+      { method: "POST" },
+    ),
 
   listCookieSources: () => request<CookieSource[]>("/api/v1/cookies"),
   createCookieSource: (cs: Partial<CookieSource>) =>
@@ -432,7 +439,15 @@ export const api = {
   getSettings: () => request<Settings>("/api/v1/settings"),
   saveSettings: (s: Settings) => request<Settings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(s) }),
   testTelegram: () => request<{ sent: boolean }>("/api/v1/settings/test-telegram", { method: "POST" }),
-  detectBun: () => request<{ runtimes: BunRuntimeInfo[] }>("/api/v1/settings/bun/detect"),
+  testBrowserCDP: (payload: { browser_cdp_url: string }) =>
+    request<{ ok: boolean; product?: string; protocol_version?: string; user_agent?: string }>(
+      "/api/v1/settings/browser/test",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  detectBun: () => request<{ runtimes: BunRuntimeInfo[]; detected_bun_path: string }>("/api/v1/settings/bun/detect"),
   downloadBun: () => request<BunRuntimeInfo>("/api/v1/settings/bun/download", { method: "POST" }),
   listAIModels: (payload: { ai_base_url: string; ai_api_token: string }) =>
     request<{ models: string[] }>("/api/v1/settings/ai/models", {

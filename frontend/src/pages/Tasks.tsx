@@ -36,6 +36,8 @@ import {
   ToggleButtonGroup,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import ClearIcon from "@mui/icons-material/Clear";
@@ -213,6 +215,8 @@ interface TasksCacheData {
 }
 
 export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) => void }) {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
   const [initialCached] = useState<TasksCacheData | undefined>(() =>
     isPopState ? pageCache.getData<TasksCacheData>(pageCache.getCurrentUrl()) : undefined,
@@ -514,6 +518,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
   const handleBatchEnableDisable = async (enable: boolean) => {
     setMoreAnchorEl(null);
+    if (!confirm(`${enable ? "Enable" : "Disable"} all current filtered tasks?`)) {
+      return;
+    }
     if (filteredTasks.length === 0) return;
     setBatchUpdating(true);
     try {
@@ -838,9 +845,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       <Box
         sx={{
           display: "flex",
-          flexDirection: { xs: "column", sm: "row" },
           justifyContent: "space-between",
-          alignItems: { xs: "stretch", sm: "center" },
+          alignItems: "center",
+          flexWrap: "wrap",
           gap: 1.5,
         }}
       >
@@ -859,7 +866,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               color: "text.secondary",
             }}
           >
-            Add a new url / js task
+            Manage url / js tasks
           </Typography>
         </Box>
         <Stack
@@ -867,21 +874,22 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           spacing={1}
           useFlexGap
           sx={{
-            flexWrap: "wrap",
-            alignItems: "center",
+            flexShrink: 0,
           }}
         >
-          <Button
-            variant="outlined"
-            color="secondary"
-            startIcon={<PlayArrowIcon />}
-            onClick={handleRunAllClick}
-            disabled={filteredTasks.length === 0 || runningBatch}
-          >
-            {batchStatus.pending + batchStatus.running > 0
-              ? `Run All (${batchStatus.pending + batchStatus.running} queued)`
-              : `Run All (${filteredTasks.length})`}
-          </Button>
+          {!isMobile && (
+            <Button
+              variant="outlined"
+              color="secondary"
+              startIcon={<PlayArrowIcon />}
+              onClick={handleRunAllClick}
+              disabled={filteredTasks.length === 0 || runningBatch}
+            >
+              {batchStatus.pending + batchStatus.running > 0
+                ? `Run All (${batchStatus.pending + batchStatus.running} queued)`
+                : `Run All (${filteredTasks.length})`}
+            </Button>
+          )}
           <Button
             variant="outlined"
             endIcon={<ArrowDropDownIcon />}
@@ -891,15 +899,40 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             More
           </Button>
           <Menu anchorEl={moreAnchorEl} open={Boolean(moreAnchorEl)} onClose={() => setMoreAnchorEl(null)}>
+            {isMobile && (
+              <MenuItem
+                onClick={() => {
+                  setMoreAnchorEl(null);
+                  handleRefresh();
+                }}
+              >
+                Refresh
+              </MenuItem>
+            )}
+            {isMobile && (
+              <MenuItem
+                disabled={filteredTasks.length === 0 || runningBatch}
+                onClick={() => {
+                  setMoreAnchorEl(null);
+                  handleRunAllClick();
+                }}
+              >
+                {batchStatus.pending + batchStatus.running > 0
+                  ? `Run All (${batchStatus.pending + batchStatus.running} queued)`
+                  : `Run All (${filteredTasks.length})`}
+              </MenuItem>
+            )}
             <MenuItem onClick={() => handleBatchEnableDisable(true)}>Enable All ({filteredTasks.length})</MenuItem>
             <MenuItem onClick={() => handleBatchEnableDisable(false)}>Disable All ({filteredTasks.length})</MenuItem>
             <MenuItem onClick={handleOpenEditTags}>Edit Tags ({filteredTasks.length})</MenuItem>
           </Menu>
-          <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
-            Refresh
-          </Button>
+          {!isMobile && (
+            <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
+              Refresh
+            </Button>
+          )}
           <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate}>
-            Add Task
+            {isMobile ? "Add" : "Add Task"}
           </Button>
         </Stack>
       </Box>
@@ -913,68 +946,72 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               alignItems: { sm: "center" },
             }}
           >
-            <TextField
-              size="small"
-              fullWidth
-              placeholder="Filter tasks by name, URL, or note..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              slotProps={{
-                input: {
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <SearchIcon fontSize="small" color="action" />
-                    </InputAdornment>
-                  ),
-                  endAdornment: searchQuery ? (
-                    <InputAdornment position="end">
-                      <IconButton size="small" aria-label="Clear search" onClick={() => setSearchQuery("")}>
-                        <ClearIcon fontSize="small" />
-                      </IconButton>
-                    </InputAdornment>
-                  ) : null,
-                },
-              }}
-            />
-            <FormControl size="small" sx={{ minWidth: { sm: 220 }, flexShrink: 0 }}>
-              <InputLabel>Profile</InputLabel>
-              <Select label="Profile" value={profileFilter} onChange={(e) => setProfileFilter(e.target.value)}>
-                <MenuItem value="all">All Profiles</MenuItem>
-                {profiles.map((p) => (
-                  <MenuItem key={p.id} value={String(p.id)}>
-                    {p.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-            <Button
-              size="small"
-              onClick={() => {
-                setSearchQuery("");
-                setProfileFilter("all");
-                setStatusFilter("all");
-                setEnableFilter("all");
-                setSelectedTags([]);
-                setTemplateFilter(0);
-                setTaskIdFilter(0);
-              }}
-              disabled={!hasActiveFilter}
-              sx={{ flexShrink: 0 }}
-            >
-              Clear all ({filteredTasks.length}/{tasks.length})
-            </Button>
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<BookmarkAddIcon />}
-              onClick={() => {
-                setSaveFilterName("");
-                setSaveFilterOpen(true);
-              }}
-              sx={{ flexShrink: 0 }}
-            >
-              Save filter
-            </Button>
+            <Stack direction="row" spacing={1} sx={{ flex: 1 }}>
+              <TextField
+                size="small"
+                sx={{ flex: 1 }}
+                placeholder="Filter tasks by name, URL, or note..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                slotProps={{
+                  input: {
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <SearchIcon fontSize="small" color="action" />
+                      </InputAdornment>
+                    ),
+                    endAdornment: searchQuery ? (
+                      <InputAdornment position="end">
+                        <IconButton size="small" aria-label="Clear search" onClick={() => setSearchQuery("")}>
+                          <ClearIcon fontSize="small" />
+                        </IconButton>
+                      </InputAdornment>
+                    ) : null,
+                  },
+                }}
+              />
+              <FormControl size="small" sx={{ minWidth: { sm: 220 }, flexShrink: 0 }}>
+                <InputLabel>Profile</InputLabel>
+                <Select label="Profile" value={profileFilter} onChange={(e) => setProfileFilter(e.target.value)}>
+                  <MenuItem value="all">All Profiles</MenuItem>
+                  {profiles.map((p) => (
+                    <MenuItem key={p.id} value={String(p.id)}>
+                      {p.name}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Stack>
+            <Stack direction="row" spacing={1}>
+              <Button
+                size="small"
+                onClick={() => {
+                  setSearchQuery("");
+                  setProfileFilter("all");
+                  setStatusFilter("all");
+                  setEnableFilter("all");
+                  setSelectedTags([]);
+                  setTemplateFilter(0);
+                  setTaskIdFilter(0);
+                }}
+                disabled={!hasActiveFilter}
+                sx={{ flexShrink: 0 }}
+              >
+                Clear all ({filteredTasks.length}/{tasks.length})
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<BookmarkAddIcon />}
+                onClick={() => {
+                  setSaveFilterName("");
+                  setSaveFilterOpen(true);
+                }}
+                sx={{ flexShrink: 0 }}
+              >
+                Save filter
+              </Button>
+            </Stack>
           </Stack>
 
           <Stack
@@ -1056,43 +1093,34 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 sx={{ ml: 1.5 }}
               />
             )}
+            {allTags.length > 0 && (
+              <>
+                <Typography
+                  variant="caption"
+                  sx={{
+                    color: "text.secondary",
+                    mr: 0.5,
+                  }}
+                >
+                  Tags:
+                </Typography>
+                {allTags.map((tag) => {
+                  const active = selectedTags.includes(tag);
+                  return (
+                    <Chip
+                      key={tag}
+                      size="small"
+                      label={tag}
+                      clickable
+                      color={active ? "primary" : "default"}
+                      variant={active ? "filled" : "outlined"}
+                      onClick={() => toggleTag(tag)}
+                    />
+                  );
+                })}
+              </>
+            )}
           </Stack>
-
-          {allTags.length > 0 && (
-            <Stack
-              direction="row"
-              spacing={1}
-              useFlexGap
-              sx={{
-                flexWrap: "wrap",
-                alignItems: "center",
-              }}
-            >
-              <Typography
-                variant="caption"
-                sx={{
-                  color: "text.secondary",
-                  mr: 0.5,
-                }}
-              >
-                Tags:
-              </Typography>
-              {allTags.map((tag) => {
-                const active = selectedTags.includes(tag);
-                return (
-                  <Chip
-                    key={tag}
-                    size="small"
-                    label={tag}
-                    clickable
-                    color={active ? "primary" : "default"}
-                    variant={active ? "filled" : "outlined"}
-                    onClick={() => toggleTag(tag)}
-                  />
-                );
-              })}
-            </Stack>
-          )}
 
           {savedFilters.length > 0 && (
             <Stack
@@ -1140,7 +1168,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           <Table size="small" sx={{ tableLayout: "fixed", minWidth: 1180 }}>
             <TableHead>
               <TableRow>
-                <TableCell sx={{ width: 76 }}>
+                {/* 表格每列的宽度是仔细设计的。
+                    目标是桌面环境 PC 1920*1080 分辨率 150% DPI Chrome 100% zoom level 显示时表格区域不出现水平滚动条 */}
+                <TableCell sx={{ width: 80 }}>
                   <TableSortLabel
                     active={sortBy === "id"}
                     direction={sortBy === "id" ? sortDir : "asc"}
@@ -1149,7 +1179,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     ID
                   </TableSortLabel>
                 </TableCell>
-                <TableCell sx={{ width: 115 }}>
+                <TableCell sx={{ width: 110 }}>
                   <TableSortLabel
                     active={sortBy === "name"}
                     direction={sortBy === "name" ? sortDir : "asc"}
@@ -1158,7 +1188,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     Name
                   </TableSortLabel>
                 </TableCell>
-                <TableCell sx={{ width: 140 }}>
+                <TableCell sx={{ width: 130 }}>
                   <TableSortLabel
                     active={sortBy === "url"}
                     direction={sortBy === "url" ? sortDir : "asc"}
@@ -1185,7 +1215,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     Assertion
                   </TableSortLabel>
                 </TableCell>
-                <TableCell sx={{ width: 160 }}>
+                <TableCell sx={{ width: 174 }}>
                   <TableSortLabel
                     active={sortBy === "cron"}
                     direction={sortBy === "cron" ? sortDir : "asc"}
@@ -1194,7 +1224,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                     Cron
                   </TableSortLabel>
                 </TableCell>
-                <TableCell sx={{ width: 200 }}>
+                <TableCell sx={{ width: 210 }}>
                   <TableSortLabel
                     active={sortBy === "last_result"}
                     direction={sortBy === "last_result" ? sortDir : "asc"}
@@ -1215,7 +1245,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 <TableCell align="right" sx={{ width: 100 }}>
                   Actions
                 </TableCell>
-                <TableCell sx={{ width: 140 }}>
+                <TableCell sx={{ width: 120 }}>
                   <TableSortLabel
                     active={sortBy === "note"}
                     direction={sortBy === "note" ? sortDir : "asc"}
@@ -1298,11 +1328,18 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                             color: "text.secondary",
                             display: "block",
                             lineHeight: "20px",
+                            textDecoration: t.full_runtime
+                              ? "underline wavy"
+                              : t.real_browser
+                                ? "underline double"
+                                : "unset",
+                            fontWeight: t.debug_mode ? "bold" : "unset",
                           }}
+                          title={`${t.task_type === "js" ? "JS" : t.method}${
+                            t.real_browser ? " · CDP" : t.full_runtime ? " · FULL" : ""
+                          }${t.debug_mode ? " · DBG" : ""}`}
                         >
                           {t.task_type === "js" ? "JS" : t.method}
-                          {t.real_browser ? " · CDP" : ""}
-                          {t.debug_mode ? " · DBG" : ""}
                         </Typography>
                       </TableCell>
 
@@ -1711,11 +1748,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         }}
       />
 
-      <LogDetailDialog
-        log={latestLogDialog}
-        onClose={() => setLatestLogDialog(null)}
-        onError={handleLogDetailError}
-      />
+      <LogDetailDialog log={latestLogDialog} onClose={() => setLatestLogDialog(null)} onError={handleLogDetailError} />
 
       <Dialog open={!!debugLogDialog} onClose={() => setDebugLogDialog(null)} maxWidth="md" fullWidth>
         <DialogTitle>

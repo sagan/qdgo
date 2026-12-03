@@ -138,7 +138,7 @@ export default function TemplateFormDialog({
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
             fullWidth
-            autoFocus
+            autoFocus={!form.id}
           />
           <FormControl fullWidth>
             <InputLabel>Type</InputLabel>

@@ -2,8 +2,10 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -18,32 +20,42 @@ const (
 	defaultMaxDelay  = 60 * time.Minute
 )
 
-type Scheduler struct {
-	store     *store.Store
-	runner    *runner.Runner
-	logger    *log.Logger
-	baseDelay time.Duration
-	maxDelay  time.Duration
-	nowFn     func() time.Time
+type activeRunEntry struct {
+	seq    uint64
+	cancel context.CancelFunc
+}
 
-	mu          sync.Mutex
-	cron        *cron.Cron
-	entries     map[int64]cron.EntryID
-	activeRuns  map[int64]context.CancelFunc
-	ctx         context.Context
-	cancel      context.CancelFunc
+type Scheduler struct {
+	store          *store.Store
+	runner         *runner.Runner
+	logger         *log.Logger
+	baseDelay      time.Duration
+	maxDelay       time.Duration
+	nowFn          func() time.Time
+	secondJitterFn func() time.Duration
+
+	mu         sync.Mutex
+	cron       *cron.Cron
+	entries    map[int64]cron.EntryID
+	activeSeq  uint64
+	activeRuns map[int64]activeRunEntry
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 func New(st *store.Store, r *runner.Runner, logger *log.Logger) *Scheduler {
 	return &Scheduler{
-		store:      st,
-		runner:     r,
-		logger:     logger,
-		baseDelay:  defaultBaseDelay,
-		maxDelay:   defaultMaxDelay,
-		nowFn:      time.Now,
+		store:     st,
+		runner:    r,
+		logger:    logger,
+		baseDelay: defaultBaseDelay,
+		maxDelay:  defaultMaxDelay,
+		nowFn:     time.Now,
+		secondJitterFn: func() time.Duration {
+			return time.Duration(rand.IntN(60)) * time.Second
+		},
 		entries:    make(map[int64]cron.EntryID),
-		activeRuns: make(map[int64]context.CancelFunc),
+		activeRuns: make(map[int64]activeRunEntry),
 	}
 }
 
@@ -103,8 +115,8 @@ func (s *Scheduler) pruneLogs() {
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for taskID, cancelRun := range s.activeRuns {
-		cancelRun()
+	for taskID, entry := range s.activeRuns {
+		entry.cancel()
 		delete(s.activeRuns, taskID)
 	}
 	if s.cancel != nil {
@@ -121,8 +133,8 @@ func (s *Scheduler) CancelTask(taskID int64) {
 		return
 	}
 	s.mu.Lock()
-	if cancelRun, ok := s.activeRuns[taskID]; ok {
-		cancelRun()
+	if entry, ok := s.activeRuns[taskID]; ok {
+		entry.cancel()
 		delete(s.activeRuns, taskID)
 	}
 	s.mu.Unlock()
@@ -148,8 +160,8 @@ func (s *Scheduler) Reload() error {
 		s.cron.Remove(entryID)
 		delete(s.entries, taskID)
 	}
-	for taskID, cancelRun := range s.activeRuns {
-		cancelRun()
+	for taskID, entry := range s.activeRuns {
+		entry.cancel()
 		delete(s.activeRuns, taskID)
 	}
 
@@ -197,22 +209,62 @@ func (s *Scheduler) NextRunTimes() map[int64]time.Time {
 }
 
 func (s *Scheduler) triggerScheduled(taskID int64, taskName, expr string) {
-	s.mu.Lock()
-	if prevCancel, ok := s.activeRuns[taskID]; ok {
-		prevCancel()
+	if s.runner != nil && s.runner.IsQueued(taskID) {
+		if s.logger != nil {
+			s.logger.Printf("cron skipping task #%d (%s): already queued", taskID, taskName)
+		}
+		return
 	}
-	runCtx, runCancel := context.WithCancel(s.ctx)
-	s.activeRuns[taskID] = runCancel
+
+	s.mu.Lock()
+	if prev, ok := s.activeRuns[taskID]; ok {
+		prev.cancel()
+	}
+	baseCtx := s.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	runCtx, runCancel := context.WithCancel(baseCtx)
+	s.activeSeq++
+	seq := s.activeSeq
+	s.activeRuns[taskID] = activeRunEntry{seq: seq, cancel: runCancel}
+	jitterFn := s.secondJitterFn
 	s.mu.Unlock()
 
 	defer func() {
 		runCancel()
 		s.mu.Lock()
-		delete(s.activeRuns, taskID)
+		if cur, ok := s.activeRuns[taskID]; ok && cur.seq == seq {
+			delete(s.activeRuns, taskID)
+		}
 		s.mu.Unlock()
 	}()
 
-	s.logger.Printf("cron triggering task #%d (%s)", taskID, taskName)
+	if jitterFn != nil {
+		if jitter := jitterFn(); jitter > 0 {
+			if s.logger != nil {
+				s.logger.Printf("cron delaying task #%d (%s) by %s (random second offset)", taskID, taskName, jitter)
+			}
+			timer := time.NewTimer(jitter)
+			select {
+			case <-runCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}
+
+	if s.runner != nil && s.runner.IsQueued(taskID) {
+		if s.logger != nil {
+			s.logger.Printf("cron skipping task #%d (%s): already queued", taskID, taskName)
+		}
+		return
+	}
+
+	if s.logger != nil {
+		s.logger.Printf("cron triggering task #%d (%s)", taskID, taskName)
+	}
 	s.runWithRetry(runCtx, taskID, expr, s.nowFn())
 }
 
@@ -225,7 +277,15 @@ func (s *Scheduler) runWithRetry(ctx context.Context, taskID int64, cronExpr str
 
 	logEntry, err := s.runner.RunTaskWithOptions(ctx, taskID, "cron", true)
 	if err != nil {
-		s.logger.Printf("cron task #%d error: %v", taskID, err)
+		if errors.Is(err, runner.ErrTaskAlreadyQueued) {
+			if s.logger != nil {
+				s.logger.Printf("cron skipping task #%d: already queued", taskID)
+			}
+			return
+		}
+		if s.logger != nil {
+			s.logger.Printf("cron task #%d error: %v", taskID, err)
+		}
 		return
 	}
 

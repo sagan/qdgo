@@ -3,10 +3,13 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1208,5 +1211,155 @@ func TestCDPProxyDelayedCookieInjection(t *testing.T) {
 	sess.maybeInjectCookiesForClientCommand([]byte(`{"id":2,"method":"Target.createTarget","params":{"url":"https://example.com/login"}}`))
 	if got := sess.pickInitialNavigationURL(""); got != "https://example.com/login" {
 		t.Fatalf("expected https://example.com/login, got %q", got)
+	}
+}
+
+func TestRunnerGlobalQueueConcurrencyAndDedup(t *testing.T) {
+	var current atomic.Int32
+	var maxSeen atomic.Int32
+	gate := make(chan struct{})
+	started1 := make(chan struct{}, 4)
+	bypassStarted := make(chan struct{}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bypass" {
+			select {
+			case bypassStarted <- struct{}{}:
+			default:
+			}
+			<-gate
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		c := current.Add(1)
+		for {
+			prev := maxSeen.Load()
+			if c <= prev || maxSeen.CompareAndSwap(prev, c) {
+				break
+			}
+		}
+		select {
+		case started1 <- struct{}{}:
+		default:
+		}
+		<-gate
+		current.Add(-1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	profiles, _ := st.ListProfiles()
+
+	var taskIDs []int64
+	for i := 0; i < 4; i++ {
+		tk := store.Task{
+			Name:      fmt.Sprintf("q-task-%d", i),
+			URL:       srv.URL,
+			ProfileID: profiles[0].ID,
+			CronExpr:  "0 8 * * *",
+			Enabled:   true,
+		}
+		if err := st.CreateTask(&tk); err != nil {
+			t.Fatal(err)
+		}
+		taskIDs = append(taskIDs, tk.ID)
+	}
+
+	r := NewRunner(st, nil)
+	r.SetMaxConcurrency(1)
+
+	// Start task 0 -> takes the single running slot
+	done0 := make(chan error, 1)
+	go func() {
+		_, err := r.RunTask(context.Background(), taskIDs[0], "cron")
+		done0 <- err
+	}()
+	<-started1
+
+	// Enqueue task 1 -> should wait in queue
+	done1 := make(chan error, 1)
+	go func() {
+		_, err := r.RunTask(context.Background(), taskIDs[1], "manual")
+		done1 <- err
+	}()
+
+	// Wait until task 1 is queued
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !r.IsQueued(taskIDs[1]) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !r.IsQueued(taskIDs[1]) {
+		t.Fatalf("expected task %d to be queued", taskIDs[1])
+	}
+
+	// Attempting to queue task 1 again should be rejected with ErrTaskAlreadyQueued
+	if _, err := r.RunTask(context.Background(), taskIDs[1], "cron"); !errors.Is(err, ErrTaskAlreadyQueued) {
+		t.Fatalf("expected ErrTaskAlreadyQueued, got %v", err)
+	}
+
+	// BypassQueue (manual single / MCP) should execute immediately without waiting in the global queue
+	bypassTask := store.Task{
+		Name:      "bypass-task",
+		URL:       srv.URL + "/bypass",
+		ProfileID: profiles[0].ID,
+		CronExpr:  "0 8 * * *",
+		Enabled:   true,
+	}
+	if err := st.CreateTask(&bypassTask); err != nil {
+		t.Fatal(err)
+	}
+	immediateDone := make(chan error, 1)
+	go func() {
+		_, err := r.RunTaskWithConfig(context.Background(), bypassTask.ID, "manual", RunOptions{BypassQueue: true})
+		immediateDone <- err
+	}()
+	select {
+	case <-bypassStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected BypassQueue task to start immediately even when queue is full")
+	}
+
+	// EnqueueBatch should skip task 1 (already queued) and dedup task 2
+	queued, status := r.EnqueueBatch([]int64{taskIDs[1], taskIDs[2], taskIDs[2], taskIDs[3]}, false)
+	if queued != 2 || status.Running != 1 || status.Pending != 3 {
+		t.Fatalf("unexpected EnqueueBatch result: queued=%d status=%+v", queued, status)
+	}
+
+	// Increasing concurrency to 2 should immediately dispatch task 1
+	r.SetMaxConcurrency(2)
+	<-started1
+
+	close(gate)
+	if err := <-done0; err != nil {
+		t.Fatalf("task 0 err: %v", err)
+	}
+	if err := <-done1; err != nil {
+		t.Fatalf("task 1 err: %v", err)
+	}
+	if err := <-immediateDone; err != nil {
+		t.Fatalf("immediate bypass task err: %v", err)
+	}
+
+	// Wait for batch tasks to finish
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := r.QueueStatus()
+		if st.Pending == 0 && st.Running == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := r.QueueStatus(); st.Pending != 0 || st.Running != 0 {
+		t.Fatalf("expected empty queue, got %+v", st)
+	}
+	if maxSeen.Load() > 2 {
+		t.Fatalf("expected max concurrency <= 2, got %d", maxSeen.Load())
 	}
 }

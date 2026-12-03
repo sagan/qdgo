@@ -308,7 +308,7 @@ export default function Assertions() {
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               fullWidth
-              autoFocus
+              autoFocus={!form.id}
             />
             <TextFieldWithCopy
               label="Description"

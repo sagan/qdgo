@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -87,7 +89,6 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 	notifier := notify.NewTelegramNotifier()
 	taskRunner := runner.NewRunner(st, notifier)
 	srv := NewServer(st, authMgr, taskRunner, nil, notifier, nil, "test")
-	defer srv.batchQueue.Close()
 	handler := srv.Handler()
 
 	// Create saved filter
@@ -728,7 +729,6 @@ func TestAPICASOptimisticLocking(t *testing.T) {
 		t.Fatalf("SetAdminToken: %v", err)
 	}
 	srv := NewServer(st, authMgr, nil, nil, nil, nil, "test")
-	defer srv.batchQueue.Close()
 	handler := srv.Handler()
 
 	doReq := func(method, path, body string) *httptest.ResponseRecorder {
@@ -882,7 +882,6 @@ func TestDisableOrDeleteTaskCancelsRunningInstances(t *testing.T) {
 	defer sched.Stop()
 
 	srv := NewServer(st, authMgr, r, sched, nil, nil, "test")
-	defer srv.batchQueue.Close()
 	handler := srv.Handler()
 
 	createTask := func(name string) store.Task {
@@ -972,5 +971,146 @@ func TestDisableOrDeleteTaskCancelsRunningInstances(t *testing.T) {
 	case <-done3:
 	case <-time.After(3 * time.Second):
 		t.Fatalf("running task was not stopped on delete")
+	}
+}
+
+func TestHandleTestProfileProxy(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	authMgr, _, err := auth.NewManager(st)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if err := authMgr.SetAdminToken("test-token"); err != nil {
+		t.Fatalf("SetAdminToken: %v", err)
+	}
+	srv := NewServer(st, authMgr, nil, nil, nil, nil, "test")
+	handler := srv.Handler()
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Not found
+	rec := doReq(http.MethodPost, "/api/v1/profiles/99999/test-proxy", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing profile, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Profile without proxy -> 400
+	noProxy := store.Profile{Name: "no-proxy", TLSProfile: "latest", AcceptLanguage: "en-US"}
+	if err := st.CreateProfile(&noProxy); err != nil {
+		t.Fatalf("create no-proxy profile: %v", err)
+	}
+	rec = doReq(http.MethodPost, fmt.Sprintf("/api/v1/profiles/%d/test-proxy", noProxy.ID), "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when profile has no proxy, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Profile with mock HTTP proxy -> 200
+	mockProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "ip=203.0.113.10\nloc=JP\n")
+	}))
+	defer mockProxy.Close()
+
+	withProxy := store.Profile{
+		Name:           "with-proxy",
+		TLSProfile:     "latest",
+		AcceptLanguage: "en-US",
+		ProxyURL:       mockProxy.URL,
+	}
+	if err := st.CreateProfile(&withProxy); err != nil {
+		t.Fatalf("create with-proxy profile: %v", err)
+	}
+	rec = doReq(http.MethodPost, fmt.Sprintf("/api/v1/profiles/%d/test-proxy", withProxy.ID), `{"target_url":"http://example.com/cdn-cgi/trace"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for working proxy, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var res runner.ProxyTestResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !res.OK || res.IP != "203.0.113.10" || res.Location != "JP" || res.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected proxy test result: %+v", res)
+	}
+}
+
+func TestSettingsDetectedBunPathInMemory(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	dataDir := t.TempDir()
+	binDir := filepath.Join(dataDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	mockBun := filepath.Join(binDir, "bun")
+	if err := os.WriteFile(mockBun, []byte("#!/bin/sh\necho '1.2.3'\n"), 0o755); err != nil {
+		t.Fatalf("write mock bun: %v", err)
+	}
+
+	r := runner.NewRunner(st, notify.NewTelegramNotifier())
+	r.SetDataDir(dataDir)
+	r.SetDetectedBunPath("/startup/bun")
+
+	srv := &Server{store: st, runner: r}
+
+	// GET /api/v1/settings returns in-memory detected_bun_path while bun_path stays empty
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)
+	rec := httptest.NewRecorder()
+	srv.handleGetSettings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("handleGetSettings: %d %s", rec.Code, rec.Body.String())
+	}
+	var cfg store.Settings
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	if cfg.BunPath != "" {
+		t.Fatalf("expected persisted bun_path to remain empty, got %q", cfg.BunPath)
+	}
+	if cfg.DetectedBunPath != "/startup/bun" {
+		t.Fatalf("expected detected_bun_path=/startup/bun, got %q", cfg.DetectedBunPath)
+	}
+
+	// GET /api/v1/settings/bun/detect updates in-memory detected_bun_path without persisting bun_path
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/settings/bun/detect", nil)
+	rec = httptest.NewRecorder()
+	srv.handleDetectBun(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("handleDetectBun: %d %s", rec.Code, rec.Body.String())
+	}
+	var detectRes struct {
+		Runtimes        []runner.BunRuntimeInfo `json:"runtimes"`
+		DetectedBunPath string                  `json:"detected_bun_path"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detectRes); err != nil {
+		t.Fatalf("unmarshal detect response: %v", err)
+	}
+	if detectRes.DetectedBunPath != mockBun {
+		t.Fatalf("expected detected_bun_path=%q, got %q", mockBun, detectRes.DetectedBunPath)
+	}
+	if r.DetectedBunPath() != mockBun {
+		t.Fatalf("expected runner.DetectedBunPath()=%q, got %q", mockBun, r.DetectedBunPath())
+	}
+	dbCfg, err := st.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	if dbCfg.BunPath != "" {
+		t.Fatalf("expected DB bun_path to remain empty after detect, got %q", dbCfg.BunPath)
 	}
 }

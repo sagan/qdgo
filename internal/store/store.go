@@ -171,7 +171,10 @@ type TaskLog struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
-const DefaultLogRetentionDays = 31
+const (
+	DefaultLogRetentionDays   = 31
+	DefaultMaxConcurrentTasks = 20
+)
 
 type Settings struct {
 	TelegramBotToken   string `json:"telegram_bot_token"`
@@ -179,7 +182,9 @@ type Settings struct {
 	TelegramNotifyMode string `json:"telegram_notify_mode"` // "on_failure" | "always" | "never"
 	BrowserCDPURL      string `json:"browser_cdp_url"`
 	BunPath            string `json:"bun_path"`
-	LogRetentionDays   int    `json:"log_retention_days"` // >0: days to keep; 0 or -1: keep permanently
+	DetectedBunPath    string `json:"detected_bun_path"`
+	LogRetentionDays   int    `json:"log_retention_days"`   // >0: days to keep; 0 or -1: keep permanently
+	MaxConcurrentTasks int    `json:"max_concurrent_tasks"` // >=1: max concurrent tasks in global queue
 	AIBaseURL          string `json:"ai_base_url"`
 	AIAPIToken         string `json:"ai_api_token"`
 	AIModelID          string `json:"ai_model_id"`
@@ -1556,6 +1561,7 @@ func (s *Store) GetSettings() (Settings, error) {
 	cfg := Settings{
 		TelegramNotifyMode: "on_failure",
 		LogRetentionDays:   DefaultLogRetentionDays,
+		MaxConcurrentTasks: DefaultMaxConcurrentTasks,
 	}
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
@@ -1594,6 +1600,10 @@ func (s *Store) GetSettings() (Settings, error) {
 				}
 				cfg.LogRetentionDays = n
 			}
+		case "max_concurrent_tasks":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
+				cfg.MaxConcurrentTasks = n
+			}
 		}
 	}
 	return cfg, rows.Err()
@@ -1606,6 +1616,9 @@ func (s *Store) SaveSettings(cfg Settings) error {
 	if cfg.LogRetentionDays < -1 {
 		cfg.LogRetentionDays = -1
 	}
+	if cfg.MaxConcurrentTasks <= 0 {
+		cfg.MaxConcurrentTasks = DefaultMaxConcurrentTasks
+	}
 	pairs := map[string]string{
 		"telegram_bot_token":   strings.TrimSpace(cfg.TelegramBotToken),
 		"telegram_chat_id":     strings.TrimSpace(cfg.TelegramChatID),
@@ -1616,6 +1629,7 @@ func (s *Store) SaveSettings(cfg Settings) error {
 		"ai_api_token":         strings.TrimSpace(cfg.AIAPIToken),
 		"ai_model_id":          strings.TrimSpace(cfg.AIModelID),
 		"log_retention_days":   strconv.Itoa(cfg.LogRetentionDays),
+		"max_concurrent_tasks": strconv.Itoa(cfg.MaxConcurrentTasks),
 	}
 	tx, err := s.db.Begin()
 	if err != nil {

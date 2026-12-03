@@ -245,6 +245,38 @@ func resolveCDPWebSocketURL(ctx context.Context, rawURL string) (string, error) 
 	return wsParsed.String(), nil
 }
 
+// CDPVersionInfo holds browser version metadata returned by CDP Browser.getVersion.
+type CDPVersionInfo struct {
+	ProtocolVersion string `json:"protocolVersion"`
+	Product         string `json:"product"`
+	Revision        string `json:"revision"`
+	UserAgent       string `json:"userAgent"`
+	JSVersion       string `json:"jsVersion"`
+}
+
+// TestBrowserCDP verifies connectivity to the configured Chrome DevTools Protocol
+// endpoint by resolving its WebSocket URL, dialing it, and calling Browser.getVersion.
+func TestBrowserCDP(ctx context.Context, rawURL string) (CDPVersionInfo, error) {
+	testCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	wsURL, err := resolveCDPWebSocketURL(testCtx, rawURL)
+	if err != nil {
+		return CDPVersionInfo{}, err
+	}
+	cdp, err := dialCDP(testCtx, wsURL)
+	if err != nil {
+		return CDPVersionInfo{}, err
+	}
+	defer cdp.Close()
+
+	var info CDPVersionInfo
+	if err := cdp.call(testCtx, "", "Browser.getVersion", nil, &info); err != nil {
+		return CDPVersionInfo{}, err
+	}
+	return info, nil
+}
+
 func parseProxyForCDP(rawProxy string) (proxyServer, username, password string, err error) {
 	trimmed := strings.TrimSpace(rawProxy)
 	if trimmed == "" {

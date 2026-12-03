@@ -648,12 +648,22 @@ func TestLogRetentionAndPagination(t *testing.T) {
 
 	// SaveSettings persists -1 and 0 properly
 	cfg.LogRetentionDays = -1
+	cfg.MaxConcurrentTasks = 7
 	if err := st.SaveSettings(cfg); err != nil {
 		t.Fatalf("SaveSettings(-1): %v", err)
 	}
 	gotCfg, err := st.GetSettings()
-	if err != nil || gotCfg.LogRetentionDays != -1 {
-		t.Fatalf("expected LogRetentionDays=-1, got %d err=%v", gotCfg.LogRetentionDays, err)
+	if err != nil || gotCfg.LogRetentionDays != -1 || gotCfg.MaxConcurrentTasks != 7 {
+		t.Fatalf("expected LogRetentionDays=-1 and MaxConcurrentTasks=7, got %+v err=%v", gotCfg, err)
+	}
+	// Invalid <=0 MaxConcurrentTasks falls back to DefaultMaxConcurrentTasks
+	cfg.MaxConcurrentTasks = 0
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatalf("SaveSettings(0): %v", err)
+	}
+	gotCfg, err = st.GetSettings()
+	if err != nil || gotCfg.MaxConcurrentTasks != DefaultMaxConcurrentTasks {
+		t.Fatalf("expected default MaxConcurrentTasks=%d, got %d err=%v", DefaultMaxConcurrentTasks, gotCfg.MaxConcurrentTasks, err)
 	}
 }
 

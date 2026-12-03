@@ -74,10 +74,18 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
         {displayDetail && (
           <Stack spacing={1.5} sx={{ mt: 1 }}>
             <Typography variant="body2">
-              <strong>Task:</strong> {displayDetail.task_name} | <strong>Profile:</strong> {displayDetail.profile_name}
+              <strong>Task:</strong>{" "}
+              <Box component="span" sx={{ color: displayDetail.status === "success" ? "success.main" : "error.main" }}>
+                #{displayDetail.task_id} {displayDetail.task_name}
+              </Box>{" "}
+              | <strong>Profile:</strong> {displayDetail.profile_name}
             </Typography>
             <Typography variant="body2">
-              <strong>Status:</strong> {displayDetail.status} (HTTP {displayDetail.http_status}) — {displayDetail.message}
+              <strong>Status:</strong>{" "}
+              <Box component="span" sx={{ color: displayDetail.status === "success" ? "success.main" : "error.main" }}>
+                {displayDetail.status}
+              </Box>{" "}
+              (HTTP {displayDetail.http_status}) — {displayDetail.message}
             </Typography>
             <Typography variant="subtitle2">Response Snippet:</Typography>
             <Box

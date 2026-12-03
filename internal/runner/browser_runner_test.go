@@ -556,3 +556,78 @@ func TestParseProxyForCDP(t *testing.T) {
 		})
 	}
 }
+
+func TestTestBrowserCDP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	srvURL := "http://" + ln.Addr().String()
+	wsBase := "ws://" + ln.Addr().String()
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *fhttp.Request) bool { return true }}
+	handler := fhttp.HandlerFunc(func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		if r.URL.Path == "/json/version" {
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"webSocketDebuggerUrl": wsBase + "/devtools/browser/test-cdp",
+			})
+			return
+		}
+		if r.URL.Path != "/devtools/browser/test-cdp" {
+			fhttp.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			if req.Method == "Browser.getVersion" {
+				_ = conn.WriteJSON(map[string]any{
+					"id": req.ID,
+					"result": map[string]string{
+						"protocolVersion": "1.3",
+						"product":         "Chrome/125.0.0.0",
+						"userAgent":       "Mozilla/5.0 Test",
+					},
+				})
+			}
+		}
+	})
+	go func() {
+		_ = fhttp.Serve(ln, handler)
+	}()
+
+	info, err := TestBrowserCDP(context.Background(), srvURL)
+	if err != nil {
+		t.Fatalf("TestBrowserCDP HTTP error: %v", err)
+	}
+	if info.Product != "Chrome/125.0.0.0" || info.ProtocolVersion != "1.3" {
+		t.Fatalf("unexpected CDP version info: %+v", info)
+	}
+
+	wsInfo, err := TestBrowserCDP(context.Background(), wsBase+"/devtools/browser/test-cdp")
+	if err != nil {
+		t.Fatalf("TestBrowserCDP WS error: %v", err)
+	}
+	if wsInfo.Product != "Chrome/125.0.0.0" {
+		t.Fatalf("unexpected CDP WS version info: %+v", wsInfo)
+	}
+
+	if _, err := TestBrowserCDP(context.Background(), ""); err == nil {
+		t.Fatalf("expected error for empty CDP URL")
+	}
+}

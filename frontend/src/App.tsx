@@ -72,14 +72,18 @@ const NAV_ITEMS: { key: NavKey; path: string; label: string; icon: React.ReactNo
   { key: "settings", path: "/settings", label: "Settings", icon: <SettingsIcon fontSize="small" /> },
 ];
 
-function pathToNavKey(pathname: string): NavKey {
-  const clean = pathname.replace(/\/+$/, "") || "/";
+function resolveNavFromLocation(): NavKey {
+  const clean = window.location.pathname.replace(/\/+$/, "") || "/";
   const found = NAV_ITEMS.find((item) => item.path === clean);
-  return found ? found.key : "tasks";
+  if (!found) {
+    window.history.replaceState({}, "", "/tasks");
+    return "tasks";
+  }
+  return found.key;
 }
 
 export default function App() {
-  const [nav, setNav] = useState<NavKey>(() => pathToNavKey(window.location.pathname));
+  const [nav, setNav] = useState<NavKey>(() => resolveNavFromLocation());
   const [navMeta, setNavMeta] = useState<{ isPopState: boolean; navSeq: number }>({
     isPopState: false,
     navSeq: 0,
@@ -145,12 +149,9 @@ export default function App() {
     if ("scrollRestoration" in window.history) {
       window.history.scrollRestoration = "manual";
     }
-    if (window.location.pathname === "/" || window.location.pathname === "") {
-      window.history.replaceState({}, "", "/tasks");
-    }
     const onPopState = () => {
       isTransitioningRef.current = true;
-      setNav(pathToNavKey(window.location.pathname));
+      setNav(resolveNavFromLocation());
       setNavMeta((prev) => ({ isPopState: true, navSeq: prev.navSeq + 1 }));
       window.setTimeout(() => {
         isTransitioningRef.current = false;

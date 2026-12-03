@@ -45,7 +45,9 @@ const DEFAULT_SETTINGS: Settings = {
   telegram_notify_mode: "on_failure",
   browser_cdp_url: "",
   bun_path: "",
+  detected_bun_path: "",
   log_retention_days: 31,
+  max_concurrent_tasks: 20,
   ai_base_url: "",
   ai_api_token: "",
   ai_model_id: "",
@@ -57,6 +59,8 @@ export default function SettingsPage() {
     isPopState ? pageCache.getData<SettingsCacheData>(pageCache.getCurrentUrl()) : undefined,
   );
   const [cfg, setCfg] = useState<Settings>(() => initialCached?.cfg ?? DEFAULT_SETTINGS);
+  const [testingCDP, setTestingCDP] = useState(false);
+  const [cdpMsg, setCdpMsg] = useState<{ severity: "success" | "warning" | "error"; text: string } | null>(null);
   const [detectedBuns, setDetectedBuns] = useState<BunRuntimeInfo[] | null>(null);
   const [detectingBun, setDetectingBun] = useState(false);
   const [downloadingBun, setDownloadingBun] = useState(false);
@@ -128,20 +132,36 @@ export default function SettingsPage() {
     }
   };
 
+  const handleTestCDP = async () => {
+    setTestingCDP(true);
+    setCdpMsg(null);
+    try {
+      const res = await api.testBrowserCDP({ browser_cdp_url: cfg.browser_cdp_url });
+      setCdpMsg({
+        severity: "success",
+        text: `CDP connection succeeded${res.product ? ` (${res.product})` : ""}.`,
+      });
+    } catch (e: unknown) {
+      setCdpMsg({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setTestingCDP(false);
+    }
+  };
+
   const handleDetectBun = async () => {
     setDetectingBun(true);
     setBunMsg(null);
     try {
       const res = await api.detectBun();
-      setDetectedBuns(res.runtimes || []);
-      if (res.runtimes && res.runtimes.length > 0 && !cfg.bun_path) {
-        setCfg((prev) => ({ ...prev, bun_path: res.runtimes[0].path }));
-      }
+      const runtimes = res.runtimes || [];
+      const detectedPath = res.detected_bun_path ?? (runtimes.length > 0 ? runtimes[0].path : "");
+      setDetectedBuns(runtimes);
+      setCfg((prev) => ({ ...prev, detected_bun_path: detectedPath }));
       setBunMsg({
-        severity: res.runtimes.length > 0 ? "success" : "warning",
+        severity: runtimes.length > 0 ? "success" : "warning",
         text:
-          res.runtimes.length > 0
-            ? `Detected ${res.runtimes.length} Bun runtime(s).`
+          runtimes.length > 0
+            ? `Detected ${runtimes.length} Bun runtime(s).`
             : "No Bun runtime detected on this system. You can click Download Bun below.",
       });
     } catch (e: unknown) {
@@ -156,7 +176,7 @@ export default function SettingsPage() {
     setBunMsg(null);
     try {
       const info = await api.downloadBun();
-      setCfg((prev) => ({ ...prev, bun_path: info.path }));
+      setCfg((prev) => ({ ...prev, bun_path: info.path, detected_bun_path: info.path }));
       setDetectedBuns([info]);
       setBunMsg({
         severity: "success",
@@ -365,11 +385,11 @@ export default function SettingsPage() {
                 gap: 2,
               }}
             >
-              <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
-                Save Settings
-              </Button>
               <Button variant="outlined" startIcon={<SendIcon />} onClick={handleTest}>
                 Send Test Message
+              </Button>
+              <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
+                Save Settings
               </Button>
             </Box>
           </Stack>
@@ -404,12 +424,21 @@ export default function SettingsPage() {
               onChange={(e) => setCfg({ ...cfg, browser_cdp_url: e.target.value })}
               fullWidth
             />
+            {cdpMsg && (
+              <Alert severity={cdpMsg.severity} onClose={() => setCdpMsg(null)}>
+                {cdpMsg.text}
+              </Alert>
+            )}
             <Box
               sx={{
                 display: "flex",
                 gap: 2,
+                flexWrap: "wrap",
               }}
             >
+              <Button variant="outlined" startIcon={<SendIcon />} onClick={handleTestCDP} disabled={testingCDP}>
+                {testingCDP ? "Testing..." : "Test"}
+              </Button>
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
               </Button>
@@ -450,6 +479,18 @@ export default function SettingsPage() {
               onChange={(e) => setCfg({ ...cfg, bun_path: e.target.value })}
               fullWidth
             />
+            {!cfg.bun_path.trim() && (
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Detected System Bun Path:
+                </Typography>
+                {cfg.detected_bun_path ? (
+                  <Chip size="small" label={cfg.detected_bun_path} color="success" variant="outlined" />
+                ) : (
+                  <Chip size="small" label="Not Found" color="default" variant="outlined" />
+                )}
+              </Box>
+            )}
             {detectedBuns && detectedBuns.length > 0 && (
               <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" }}>
                 <Typography variant="body2" sx={{ color: "text.secondary" }}>
@@ -656,6 +697,53 @@ export default function SettingsPage() {
                   ? "Logs will be retained permanently until manually cleared."
                   : `Logs older than ${cfg.log_retention_days} day(s) will be automatically deleted.`
               }
+              fullWidth
+            />
+            <Box
+              sx={{
+                display: "flex",
+                gap: 2,
+              }}
+            >
+              <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
+                Save Settings
+              </Button>
+            </Box>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2}>
+            <Typography variant="h6">Task Queue Concurrency</Typography>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+              }}
+            >
+              Maximum number of tasks executed concurrently across the global queue (cron, retry, and batch runs).
+              Single manual runs and MCP triggers execute immediately without waiting in the queue. Excess queued tasks
+              wait in line, and each task can appear in the waiting queue at most once.
+            </Typography>
+            <TextField
+              label="Max Concurrent Tasks"
+              type="number"
+              slotProps={{ htmlInput: { min: 1, step: 1 } }}
+              value={cfg.max_concurrent_tasks}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw === "") {
+                  setCfg({ ...cfg, max_concurrent_tasks: 1 });
+                  return;
+                }
+                const parsed = Number(raw);
+                if (Number.isFinite(parsed)) {
+                  setCfg({ ...cfg, max_concurrent_tasks: Math.max(1, Math.trunc(parsed)) });
+                }
+              }}
+              helperText={`Up to ${cfg.max_concurrent_tasks} queued task(s) can run at the same time. Default is 20.`}
               fullWidth
             />
             <Box

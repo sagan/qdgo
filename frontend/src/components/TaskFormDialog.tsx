@@ -324,7 +324,7 @@ export default function TaskFormDialog({
               multiline
               minRows={8}
               fullWidth
-              autoFocus
+              autoFocus={!form.id}
               slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
               helperText="Supports fetch() (profile TLS/HTTP2 fingerprint, per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals (including process.env.OCR_URL for multimodal OCR via POST/PUT with image URL, data URL, binary bytes, or base64). Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } to update task env / persist or clear cached cookies."
             />

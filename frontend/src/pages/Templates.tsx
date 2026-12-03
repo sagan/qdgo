@@ -21,6 +21,8 @@ import {
   TableSortLabel,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
@@ -67,6 +69,8 @@ interface TemplatesCacheData {
 }
 
 export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: number) => void }) {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
   const [initialCached] = useState<TemplatesCacheData | undefined>(() =>
     isPopState ? pageCache.getData<TemplatesCacheData>(pageCache.getCurrentUrl()) : undefined,
@@ -253,15 +257,10 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
               color: "text.secondary",
             }}
           >
-            Reusable task property units. Currently supports JavaScript task scripts shared across tasks.
+            Reusable JavaScript scripts shared across "js" tasks.
           </Typography>
         </Box>
-        <Stack
-          direction="row"
-          spacing={1}
-          useFlexGap
-          sx={{ flexShrink: 0, flexWrap: "wrap", alignItems: "center", width: "100%" }}
-        >
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexShrink: 0 }}>
           <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
             Refresh
           </Button>
@@ -271,18 +270,19 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
             startIcon={<FileUploadIcon />}
             onClick={() => setImportOpen(true)}
           >
-            Import QD
+            {isMobile ? "Import" : "Import QD"}
           </Button>
           <Button
             variant="contained"
             startIcon={<AddIcon />}
+            title="Add Template"
             onClick={() => {
               setImportNotice(null);
               setTemplateInitialForm(emptyTemplateForm());
               setTemplateDialogOpen(true);
             }}
           >
-            Add Template
+            {isMobile ? "Add" : "Add Template"}
           </Button>
         </Stack>
       </Box>

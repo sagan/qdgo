@@ -57,7 +57,15 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 		}
 	}
 	dataDir := r.DataDir()
-	bunBin, err := ResolveBunBinary(cfg.BunPath, dataDir)
+	var bunBin string
+	if strings.TrimSpace(cfg.BunPath) == "" {
+		if detected := r.DetectedBunPath(); detected != "" {
+			bunBin, err = ResolveBunBinary(detected, dataDir)
+		}
+	}
+	if bunBin == "" {
+		bunBin, err = ResolveBunBinary(cfg.BunPath, dataDir)
+	}
 	if err != nil {
 		return jsRunResult{
 			Success: false,

@@ -29,6 +29,7 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
+import NetworkCheckIcon from "@mui/icons-material/NetworkCheck";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, CookieSource, Env, formatSaveError, Profile, TLSProfileInfo } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
@@ -82,6 +83,8 @@ export default function Profiles() {
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [testingProxyId, setTestingProxyId] = useState<number | null>(null);
+  const [proxyTestResults, setProxyTestResults] = useState<Record<number, { ok: boolean; message: string }>>({});
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
 
@@ -186,6 +189,34 @@ export default function Profiles() {
 
   const envName = (id: number | null) => (id ? envs.find((e) => e.id === id)?.name || `#${id}` : "None");
 
+  const handleTestProxy = async (p: Profile) => {
+    setTestingProxyId(p.id);
+    setProxyTestResults((prev) => {
+      const next = { ...prev };
+      delete next[p.id];
+      return next;
+    });
+    try {
+      const res = await api.testProfileProxy(p.id);
+      const parts = [
+        res.ip ? `Exit IP: ${res.ip}${res.location ? ` (${res.location})` : ""}` : "Connected",
+        `${res.latency_ms} ms`,
+        `HTTP ${res.status_code}`,
+      ];
+      setProxyTestResults((prev) => ({
+        ...prev,
+        [p.id]: { ok: true, message: parts.join(" · ") },
+      }));
+    } catch (e: unknown) {
+      setProxyTestResults((prev) => ({
+        ...prev,
+        [p.id]: { ok: false, message: e instanceof Error ? e.message : String(e) },
+      }));
+    } finally {
+      setTestingProxyId(null);
+    }
+  };
+
   return (
     <Stack spacing={2.5}>
       <Box
@@ -212,7 +243,7 @@ export default function Profiles() {
               color: "text.secondary",
             }}
           >
-            Manage separate self-use identities with distinct TLS/HTTP2 fingerprints, User-Agents, proxies, and cookies.
+            Manage multiple identities with distinct fingerprints, proxies, and cookies.
           </Typography>
         </Box>
         <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
@@ -232,18 +263,24 @@ export default function Profiles() {
         </Stack>
       </Box>
 
-      {error && <Alert severity="error">{error}</Alert>}
+      {error && (
+        <Alert severity="error" onClose={() => setError("")}>
+          {error}
+        </Alert>
+      )}
 
       <Card>
         <TableContainer>
-          <Table sx={{ minWidth: 780 }}>
+          <Table sx={{ minWidth: 900, tableLayout: "fixed" }}>
             <TableHead>
               <TableRow sx={{ "& th": { whiteSpace: "nowrap" } }}>
-                <TableCell>Name / Description</TableCell>
-                <TableCell>TLS / HTTP2 Fingerprint</TableCell>
-                <TableCell>Cookie Source / Env</TableCell>
+                <TableCell sx={{ width: "16%" }}>Name / Description</TableCell>
+                <TableCell sx={{ width: "24%" }}>TLS / HTTP2 Fingerprint</TableCell>
+                <TableCell sx={{ width: "16%" }}>Cookie Source / Env</TableCell>
                 <TableCell>Language / Proxy</TableCell>
-                <TableCell align="right">Actions</TableCell>
+                <TableCell align="right" sx={{ width: 240 }}>
+                  Actions
+                </TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -316,39 +353,83 @@ export default function Profiles() {
                       <Typography
                         variant="caption"
                         sx={{
+                          display: "block",
                           color: "text.secondary",
+                          overflowWrap: "anywhere",
                         }}
                       >
                         Proxy: {p.proxy_url || "None"}
                       </Typography>
+                      {proxyTestResults[p.id] && (
+                        <Alert
+                          severity={proxyTestResults[p.id].ok ? "success" : "error"}
+                          onClose={() =>
+                            setProxyTestResults((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            })
+                          }
+                          sx={{
+                            mt: 0.75,
+                            py: 0,
+                            px: 1,
+                            fontSize: "0.75rem",
+                            "& .MuiAlert-icon": { py: 0.5, mr: 0.75, fontSize: "1rem" },
+                            "& .MuiAlert-message": {
+                              py: 0.5,
+                              minWidth: 0,
+                              overflowWrap: "anywhere",
+                              wordBreak: "break-word",
+                            },
+                            "& .MuiAlert-action": { pt: 0, pl: 0.5 },
+                          }}
+                        >
+                          {proxyTestResults[p.id].message}
+                        </Alert>
+                      )}
                     </TableCell>
                     <TableCell align="right">
-                      <IconButton
-                        onClick={() => {
-                          setSaveError("");
-                          openWith({
-                            id: p.id,
-                            name: p.name,
-                            description: p.description,
-                            tls_profile: p.tls_profile,
-                            user_agent: p.user_agent,
-                            accept_language: p.accept_language,
-                            cookie_source_id: p.cookie_source_id ?? "",
-                            env_id: p.env_id ?? "",
-                            proxy_url: p.proxy_url,
-                            updated_at: p.updated_at,
-                          });
-                        }}
-                      >
-                        <EditIcon />
-                      </IconButton>
-                      <Tooltip title={deleteTooltip}>
-                        <span>
-                          <IconButton color="error" disabled={deleteDisabled} onClick={() => setDeleteTarget(p)}>
-                            <DeleteIcon />
-                          </IconButton>
-                        </span>
-                      </Tooltip>
+                      <Stack direction="row" spacing={0.5} sx={{ justifyContent: "flex-end", alignItems: "center" }}>
+                        {p.proxy_url?.trim() && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<NetworkCheckIcon />}
+                            onClick={() => handleTestProxy(p)}
+                            disabled={testingProxyId !== null}
+                            sx={{ whiteSpace: "nowrap", mr: 0.5 }}
+                          >
+                            {testingProxyId === p.id ? "Testing..." : "Test Proxy"}
+                          </Button>
+                        )}
+                        <IconButton
+                          onClick={() => {
+                            setSaveError("");
+                            openWith({
+                              id: p.id,
+                              name: p.name,
+                              description: p.description,
+                              tls_profile: p.tls_profile,
+                              user_agent: p.user_agent,
+                              accept_language: p.accept_language,
+                              cookie_source_id: p.cookie_source_id ?? "",
+                              env_id: p.env_id ?? "",
+                              proxy_url: p.proxy_url,
+                              updated_at: p.updated_at,
+                            });
+                          }}
+                        >
+                          <EditIcon />
+                        </IconButton>
+                        <Tooltip title={deleteTooltip}>
+                          <span>
+                            <IconButton color="error" disabled={deleteDisabled} onClick={() => setDeleteTarget(p)}>
+                              <DeleteIcon />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      </Stack>
                     </TableCell>
                   </TableRow>
                 );
@@ -367,6 +448,7 @@ export default function Profiles() {
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               fullWidth
+              autoFocus={!form.id}
             />
             <TextFieldWithCopy
               label="Description"

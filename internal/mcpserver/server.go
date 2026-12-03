@@ -751,7 +751,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := int64(req.GetInt("id", 0))
-		logEntry, err := deps.Runner.RunTask(ctx, id, "mcp")
+		logEntry, err := deps.Runner.RunTaskWithConfig(ctx, id, "mcp", runner.RunOptions{BypassQueue: true})
 		if err != nil {
 			return errResult(err), nil
 		}
@@ -794,6 +794,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("ai_api_token", mcp.Description("Optional API token for the OpenAI-compatible AI endpoint")),
 		mcp.WithString("ai_model_id", mcp.Description("Multimodal model ID used for OCR")),
 		mcp.WithNumber("log_retention_days", mcp.Description("Task execution log retention days (default 31; 0 or -1 to retain permanently)")),
+		mcp.WithNumber("max_concurrent_tasks", mcp.Description("Maximum number of tasks executing concurrently in the global queue (default 20, minimum 1)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		cfg, err := deps.Store.GetSettings()
 		if err != nil {
@@ -824,8 +825,14 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		if _, ok := args["log_retention_days"]; ok {
 			cfg.LogRetentionDays = req.GetInt("log_retention_days", cfg.LogRetentionDays)
 		}
+		if _, ok := args["max_concurrent_tasks"]; ok {
+			cfg.MaxConcurrentTasks = req.GetInt("max_concurrent_tasks", cfg.MaxConcurrentTasks)
+		}
 		if err := deps.Store.SaveSettings(cfg); err != nil {
 			return errResult(err), nil
+		}
+		if deps.Runner != nil {
+			deps.Runner.SetMaxConcurrency(cfg.MaxConcurrentTasks)
 		}
 		if cfg.LogRetentionDays > 0 {
 			_, _ = deps.Store.PruneTaskLogs(cfg.LogRetentionDays)

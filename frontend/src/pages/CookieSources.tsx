@@ -610,6 +610,7 @@ export default function CookieSources() {
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               fullWidth
+              autoFocus={!form.id}
             />
             <TextFieldWithCopy
               label="Description"
