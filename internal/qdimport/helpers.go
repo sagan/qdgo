@@ -3,13 +3,14 @@ package qdimport
 import "strings"
 
 var helperDeps = map[string][]string{
-	"_qdApiUnicode":    {"_qdUnicode"},
+	"_qdApiUnicode":    {"_qdUnicode", "_qdJsonDumps"},
+	"_qdApiUrldecode":  {"_qdUrldecode", "_qdJsonDumps"},
 	"_qdToUuid":        {"_qdHash"},
 	"_qdB2aBase64":     {"_qdB64Encode"},
 	"_qdA2bBase64":     {"_qdB64Decode"},
-	"_qdApiTimestamp":  {"_qdTimestamp", "_qdDateTime"},
-	"_qdApiRegex":      {"_qdRegexMatch"},
-	"_qdApiStrReplace": {"_qdRegexReplace"},
+	"_qdApiTimestamp":  {"_qdTimestamp", "_qdDateTime", "_qdJsonDumps"},
+	"_qdApiRegex":      {"_qdRegexMatch", "_qdJsonDumps"},
+	"_qdApiStrReplace": {"_qdRegexReplace", "_qdJsonDumps"},
 }
 
 var helperOrder = []string{
@@ -55,6 +56,7 @@ var helperOrder = []string{
 	"_qdWordwrap",
 	"_qdRandom",
 	"_qdShuffle",
+	"_qdJsonDumps",
 	"_qdApiUnicode",
 	"_qdApiUrldecode",
 	"_qdApiRegex",
@@ -541,18 +543,26 @@ var helperCode = map[string]string{
   return a;
 }`,
 
+	"_qdJsonDumps": `function _qdJsonDumps(val) {
+  if (Array.isArray(val)) return "[" + val.map(v => v === undefined ? "null" : _qdJsonDumps(v)).join(", ") + "]";
+  if (val && typeof val === "object") {
+    return "{" + Object.entries(val).filter(([, v]) => v !== undefined).map(([k, v]) => JSON.stringify(k) + ": " + _qdJsonDumps(v)).join(", ") + "}";
+  }
+  return JSON.stringify(val);
+}`,
+
 	"_qdApiUnicode": `function _qdApiUnicode(params) {
   const content = params.content ?? "";
   const htmlUnescape = String(params.html_unescape ?? "").toLowerCase() === "true";
   const result = _qdUnicode(content, htmlUnescape);
-  return JSON.stringify({ "状态": "200", "转换后": result });
+  return _qdJsonDumps({ "状态": "200", "转换后": result });
 }`,
 
 	"_qdApiUrldecode": `function _qdApiUrldecode(params) {
   const content = params.content ?? "";
   const unquotePlus = String(params.unquote_plus ?? "").toLowerCase() === "true";
   const result = _qdUrldecode(content, unquotePlus);
-  return JSON.stringify({ "状态": "200", "转换后": result });
+  return _qdJsonDumps({ "状态": "200", "转换后": result });
 }`,
 
 	"_qdApiRegex": `function _qdApiRegex(params) {
@@ -561,18 +571,18 @@ var helperCode = map[string]string{
   if (m) {
     for (let i = 0; i < m.length; i++) out[String(i)] = m[i] ?? "";
   }
-  return JSON.stringify(out);
+  return _qdJsonDumps(out);
 }`,
 
 	"_qdApiStrReplace": `function _qdApiStrReplace(params) {
   const res = _qdRegexReplace(params.s ?? "", params.p ?? "", params.t ?? "");
   if (params.r === "text") return res;
-  return JSON.stringify({ "状态": "200", "转换后": res });
+  return _qdJsonDumps({ "状态": "200", "转换后": res });
 }`,
 
 	"_qdApiTimestamp": `function _qdApiTimestamp(params) {
   const now = Date.now();
-  return JSON.stringify({
+  return _qdJsonDumps({
     "时间戳": Math.floor(now / 1000),
     "时间": _qdDateTime(1, 1, 0),
     "10位时间戳": Math.floor(now / 1000),

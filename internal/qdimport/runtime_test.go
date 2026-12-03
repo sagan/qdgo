@@ -103,3 +103,110 @@ func TestConvertedHelpersRuntimeExecution(t *testing.T) {
 		t.Fatalf("script failed: status=%q msg=%q\nscript:\n%s", logEntry.Status, logEntry.Message, script)
 	}
 }
+
+func TestApiHelpersPythonJsonSpacing(t *testing.T) {
+	harJSON := `[
+		{
+			"comment": "Unicode转换",
+			"request": {
+				"method": "POST",
+				"url": "api://util/unicode",
+				"data": "content=\\u4f60\\u597d"
+			},
+			"rule": {
+				"success_asserts": [
+					{"re": "200", "from": "status"},
+					{"re": "\"状态\": \"200\"", "from": "content"}
+				],
+				"failed_asserts": [],
+				"extract_variables": [
+					{"name": "__log__", "re": "\"转换后\": \"(.*)\"", "from": "content"}
+				]
+			}
+		},
+		{
+			"comment": "Timestamp",
+			"request": {"method": "GET", "url": "api://util/timestamp"},
+			"rule": {
+				"success_asserts": [{"re": "\"13位时间戳\": \\d{13}", "from": "content"}]
+			}
+		},
+		{
+			"comment": "Urldecode",
+			"request": {
+				"method": "POST",
+				"url": "api://util/urldecode",
+				"data": "content=a%20b"
+			},
+			"rule": {
+				"success_asserts": [{"re": "\"状态\": \"200\", \"转换后\": \"a b\"", "from": "content"}]
+			}
+		},
+		{
+			"comment": "Regex",
+			"request": {
+				"method": "POST",
+				"url": "api://util/regex",
+				"data": "p=(foo)&data=foobar"
+			},
+			"rule": {
+				"success_asserts": [
+					{"re": "\"状态\": \"OK\"", "from": "content"},
+					{"re": "\"0\": \"foo\"", "from": "content"},
+					{"re": "\"1\": \"foo\"", "from": "content"}
+				]
+			}
+		},
+		{
+			"comment": "StrReplace",
+			"request": {
+				"method": "POST",
+				"url": "api://util/string/replace",
+				"data": "s=hello:world&p=hello&t=hi"
+			},
+			"rule": {
+				"success_asserts": [{"re": "\"状态\": \"200\", \"转换后\": \"hi:world\"", "from": "content"}]
+			}
+		}
+	]`
+
+	entries, err := qdimport.ParseHAR([]byte(harJSON))
+	if err != nil {
+		t.Fatalf("ParseHAR failed: %v", err)
+	}
+	res, err := qdimport.ConvertHAR(entries, qdimport.ConvertOptions{Name: "API JSON Spacing Test"})
+	if err != nil {
+		t.Fatalf("ConvertHAR failed: %v", err)
+	}
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	script := strings.Replace(res.Script, "return 0;",
+		`if (__log__ !== "你好") throw new Error("unexpected __log__: " + __log__);`+"\n  return 0;", 1)
+
+	task := store.Task{
+		Name:      "API JSON Spacing Test",
+		TaskType:  "js",
+		ProfileID: profiles[0].ID,
+		Script:    script,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	r := runner.NewRunner(st, nil)
+	logEntry, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if logEntry.Status != "success" {
+		t.Fatalf("script failed: status=%q msg=%q\nscript:\n%s", logEntry.Status, logEntry.Message, script)
+	}
+}
