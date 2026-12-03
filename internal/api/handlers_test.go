@@ -348,6 +348,48 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 		t.Fatalf("unmarshal template: %+v err=%v", tpl, err)
 	}
 
+	// Duplicate template name on POST returns 409 with existing template metadata, allowing overwrite via PUT preserving ID.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/templates", bytes.NewBufferString(`{"name":"tpl1","type":"js","script":"return 1;","note":"n2"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST duplicate /api/v1/templates status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var dupResp struct {
+		Code       string         `json:"code"`
+		ExistingID int64          `json:"existing_id"`
+		Existing   store.Template `json:"existing"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dupResp); err != nil {
+		t.Fatalf("unmarshal duplicate response: %v", err)
+	}
+	if dupResp.Code != "duplicate_name" || dupResp.ExistingID != tpl.ID || dupResp.Existing.ID != tpl.ID {
+		t.Fatalf("unexpected duplicate response: %+v (want existing id %d)", dupResp, tpl.ID)
+	}
+	overwriteBody, _ := json.Marshal(map[string]any{
+		"name":         "tpl1",
+		"type":         "js",
+		"script":       "return 1;",
+		"note":         "n2",
+		"full_runtime": true,
+		"updated_at":   dupResp.Existing.UpdatedAt,
+	})
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/templates/%d", dupResp.Existing.ID), bytes.NewReader(overwriteBody))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT overwrite /api/v1/templates/%d status=%d body=%s", dupResp.Existing.ID, rec.Code, rec.Body.String())
+	}
+	var overwritten store.Template
+	if err := json.Unmarshal(rec.Body.Bytes(), &overwritten); err != nil {
+		t.Fatalf("unmarshal overwritten template: %v", err)
+	}
+	if overwritten.ID != tpl.ID || overwritten.Script != "return 1;" || overwritten.Note != "n2" || !overwritten.FullRuntime {
+		t.Fatalf("unexpected overwritten template: %+v", overwritten)
+	}
+
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/templates", nil)
 	req.Header.Set("Authorization", "Bearer test-token")
 	rec = httptest.NewRecorder()

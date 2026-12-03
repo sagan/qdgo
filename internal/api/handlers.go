@@ -1105,6 +1105,19 @@ func (s *Server) handleCreateTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.CreateTemplate(&tpl); err != nil {
+		if errors.Is(err, store.ErrDuplicateName) {
+			if existing, lookupErr := s.store.GetTemplateByName(tpl.Name); lookupErr == nil {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":       fmt.Sprintf("template %q already exists", existing.Name),
+					"code":        "duplicate_name",
+					"existing_id": existing.ID,
+					"existing":    existing,
+				})
+				return
+			}
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

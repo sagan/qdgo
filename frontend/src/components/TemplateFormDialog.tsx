@@ -14,10 +14,11 @@ import {
   Select,
   Stack,
   Switch,
+  Typography,
   useMediaQuery,
   useTheme,
 } from "@mui/material";
-import { api, formatSaveError, QDImportResult, Template } from "../api/client";
+import { api, ApiError, formatSaveError, QDImportResult, Template } from "../api/client";
 import { makeDirtyDialogProps } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "./TextFieldWithCopy";
 
@@ -72,29 +73,36 @@ export default function TemplateFormDialog({
   const [form, setForm] = useState<TemplateForm>(initialForm);
   const [initialSnapshot, setInitialSnapshot] = useState(() => JSON.stringify(initialForm));
   const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [overwriteTarget, setOverwriteTarget] = useState<Template | null>(null);
 
   useEffect(() => {
     if (open) {
       setForm(initialForm);
       setInitialSnapshot(JSON.stringify(initialForm));
       setSaveError("");
+      setSaving(false);
+      setOverwriteTarget(null);
     }
   }, [open, initialForm]);
 
   const isDirty = useMemo(() => open && JSON.stringify(form) !== initialSnapshot, [open, form, initialSnapshot]);
 
+  const buildPayload = (updatedAt?: string): Partial<Template> => ({
+    name: form.name.trim(),
+    type: form.type,
+    script: form.script,
+    note: form.note,
+    full_runtime: form.full_runtime,
+    ...(updatedAt ? { updated_at: updatedAt } : {}),
+  });
+
   const handleSave = async () => {
     setSaveError("");
+    setSaving(true);
     try {
       const isEdit = Boolean(form.id);
-      const payload: Partial<Template> = {
-        name: form.name.trim(),
-        type: form.type,
-        script: form.script,
-        note: form.note,
-        full_runtime: form.full_runtime,
-        ...(form.id ? { updated_at: form.updated_at } : {}),
-      };
+      const payload = buildPayload(form.id ? form.updated_at : undefined);
       if (isEdit) {
         await api.updateTemplate(form.id!, payload);
       } else {
@@ -103,7 +111,38 @@ export default function TemplateFormDialog({
       onClose();
       await onSaved(`${payload.name} template ${isEdit ? "updated" : "created"}.`);
     } catch (e: unknown) {
+      if (
+        !form.id &&
+        e instanceof ApiError &&
+        e.status === 409 &&
+        e.code === "duplicate_name" &&
+        e.data?.existing &&
+        typeof (e.data.existing as Template).id === "number"
+      ) {
+        setOverwriteTarget(e.data.existing as Template);
+        return;
+      }
       setSaveError(formatSaveError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmOverwrite = async () => {
+    if (!overwriteTarget) return;
+    setSaveError("");
+    setSaving(true);
+    try {
+      const payload = buildPayload(overwriteTarget.updated_at);
+      await api.updateTemplate(overwriteTarget.id, payload);
+      setOverwriteTarget(null);
+      onClose();
+      await onSaved(`${payload.name} template overwritten (#${overwriteTarget.id}).`);
+    } catch (e: unknown) {
+      setOverwriteTarget(null);
+      setSaveError(formatSaveError(e));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -197,11 +236,42 @@ export default function TemplateFormDialog({
         </Box>
       )}
       <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" onClick={handleSave} disabled={!form.name.trim() || !form.script.trim()}>
+        <Button onClick={onClose} disabled={saving}>
+          Cancel
+        </Button>
+        <Button
+          variant="contained"
+          onClick={handleSave}
+          disabled={saving || !form.name.trim() || !form.script.trim()}
+        >
           Save
         </Button>
       </DialogActions>
+
+      <Dialog
+        open={Boolean(overwriteTarget)}
+        onClose={() => !saving && setOverwriteTarget(null)}
+        maxWidth="xs"
+        fullWidth
+        sx={{ zIndex: (theme) => theme.zIndex.modal + 2 }}
+      >
+        <DialogTitle>Overwrite Existing Template?</DialogTitle>
+        <DialogContent>
+          <Typography>
+            A template named &ldquo;{overwriteTarget?.name}&rdquo; (#{overwriteTarget?.id}) already exists. Do you want
+            to overwrite it? Its original ID (#{overwriteTarget?.id}) will be preserved and its content will be
+            replaced.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setOverwriteTarget(null)} disabled={saving}>
+            Cancel
+          </Button>
+          <Button variant="contained" color="warning" onClick={handleConfirmOverwrite} disabled={saving}>
+            Overwrite
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Dialog>
   );
 }

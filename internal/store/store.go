@@ -23,6 +23,7 @@ var migrationsFS embed.FS
 var (
 	ErrNotFound          = errors.New("record not found")
 	ErrConflict          = errors.New("record was modified by another client")
+	ErrDuplicateName     = errors.New("template name already exists")
 	ErrProfileInUse      = errors.New("profile is in use by tasks")
 	ErrCookieSourceInUse = errors.New("cookie source is in use by profiles")
 	ErrEnvInUse          = errors.New("env is in use by profiles")
@@ -897,19 +898,26 @@ func (s *Store) ListTemplates() ([]Template, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) GetTemplate(id int64) (Template, error) {
+func (s *Store) getTemplateWhere(where string, arg any) (Template, error) {
 	row := s.db.QueryRow(`
 		SELECT tpl.id, tpl.name, tpl.type, tpl.script, tpl.note, tpl.full_runtime,
 		       (SELECT COUNT(*) FROM tasks t WHERE t.template_id = tpl.id) AS task_count,
 		       tpl.created_at, tpl.updated_at
 		FROM templates tpl
-		WHERE tpl.id = ?
-	`, id)
+		WHERE `+where, arg)
 	tpl, err := scanTemplate(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tpl, ErrNotFound
 	}
 	return tpl, err
+}
+
+func (s *Store) GetTemplate(id int64) (Template, error) {
+	return s.getTemplateWhere("tpl.id = ?", id)
+}
+
+func (s *Store) GetTemplateByName(name string) (Template, error) {
+	return s.getTemplateWhere("tpl.name = ?", strings.TrimSpace(name))
 }
 
 func validateTemplate(tpl *Template) error {
@@ -940,6 +948,9 @@ func (s *Store) CreateTemplate(tpl *Template) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`, tpl.Name, tpl.Type, tpl.Script, tpl.Note, boolToInt(tpl.FullRuntime), now, now)
 	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: templates.name") {
+			return fmt.Errorf("%w: %s", ErrDuplicateName, tpl.Name)
+		}
 		return err
 	}
 	id, _ := res.LastInsertId()

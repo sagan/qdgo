@@ -254,15 +254,19 @@ export interface BatchRunStatus {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  data?: Record<string, unknown>;
+  constructor(message: string, status: number, data?: Record<string, unknown>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = typeof data?.code === "string" ? data.code : undefined;
+    this.data = data;
   }
 }
 
 export function formatSaveError(err: unknown): string {
-  if (err instanceof ApiError && err.status === 409) {
+  if (err instanceof ApiError && err.status === 409 && !err.code) {
     return "Save rejected: this item has been modified by another client. Please close, refresh, and try again.";
   }
   return err instanceof Error ? err.message : String(err);
@@ -279,7 +283,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
+    throw new ApiError(data.error || `Request failed (${res.status})`, res.status, data);
   }
   return data as T;
 }

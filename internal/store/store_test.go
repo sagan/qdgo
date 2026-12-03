@@ -838,6 +838,14 @@ func TestStoreCASOptimisticLocking(t *testing.T) {
 	if err := st.UpdateTemplate(&staleTpl); !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected ErrConflict for stale template, got %v", err)
 	}
+	dupTpl := Template{Name: "cas-tpl", Type: "js", Script: "return 1;"}
+	if err := st.CreateTemplate(&dupTpl); !errors.Is(err, ErrDuplicateName) {
+		t.Fatalf("expected ErrDuplicateName for duplicate template name, got %v", err)
+	}
+	byName, err := st.GetTemplateByName("cas-tpl")
+	if err != nil || byName.ID != tpl.ID {
+		t.Fatalf("GetTemplateByName: got %+v err=%v (want id=%d)", byName, err, tpl.ID)
+	}
 
 	// 6. Task
 	task := Task{Name: "cas-task", ProfileID: p.ID, URL: "https://example.com"}
