@@ -563,6 +563,86 @@ INLINE=val # inline comment
 	}
 }
 
+func TestCreateJSTaskWithTemplateExtractsURL(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+
+	tplWithURL := Template{
+		Name:   "Checkin With URL",
+		Type:   "js",
+		Script: "await fetch('https://checkin.example.com/api/sign');\nawait fetch('http://second.example.com/other');",
+	}
+	if err := st.CreateTemplate(&tplWithURL); err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+
+	// Empty URL and empty Name -> extracts first http(s) URL and derives task name
+	t1 := Task{
+		TaskType:   "js",
+		TemplateID: &tplWithURL.ID,
+		ProfileID:  profiles[0].ID,
+		CronExpr:   "0 8 * * *",
+	}
+	if err := st.CreateTask(&t1); err != nil {
+		t.Fatalf("CreateTask t1: %v", err)
+	}
+	if t1.URL != "https://checkin.example.com/api/sign" {
+		t.Fatalf("expected extracted URL, got %q", t1.URL)
+	}
+	if t1.Name != "checkin.example.com" {
+		t.Fatalf("expected derived Name %q, got %q", "checkin.example.com", t1.Name)
+	}
+
+	// Explicit URL provided -> preserves explicit URL
+	t2 := Task{
+		Name:       "custom-url-task",
+		TaskType:   "js",
+		TemplateID: &tplWithURL.ID,
+		ProfileID:  profiles[0].ID,
+		URL:        "https://override.example.com/sign",
+		CronExpr:   "0 8 * * *",
+	}
+	if err := st.CreateTask(&t2); err != nil {
+		t.Fatalf("CreateTask t2: %v", err)
+	}
+	if t2.URL != "https://override.example.com/sign" {
+		t.Fatalf("expected explicit URL preserved, got %q", t2.URL)
+	}
+
+	// Template without any http(s) URL -> URL stays empty, Name defaults to "JS Task"
+	tplNoURL := Template{
+		Name:   "No URL",
+		Type:   "js",
+		Script: "console.log(process.env.URL || 'none');",
+	}
+	if err := st.CreateTemplate(&tplNoURL); err != nil {
+		t.Fatalf("CreateTemplate no URL: %v", err)
+	}
+	t3 := Task{
+		TaskType:   "js",
+		TemplateID: &tplNoURL.ID,
+		ProfileID:  profiles[0].ID,
+		CronExpr:   "0 8 * * *",
+	}
+	if err := st.CreateTask(&t3); err != nil {
+		t.Fatalf("CreateTask t3: %v", err)
+	}
+	if t3.URL != "" {
+		t.Fatalf("expected empty URL, got %q", t3.URL)
+	}
+	if t3.Name != "JS Task" {
+		t.Fatalf("expected default Name %q, got %q", "JS Task", t3.Name)
+	}
+}
+
 func TestLogRetentionAndPagination(t *testing.T) {
 	st, err := Open(":memory:")
 	if err != nil {

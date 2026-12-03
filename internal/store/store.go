@@ -1066,6 +1066,7 @@ func validateTask(t *Task) error {
 }
 
 func (s *Store) CreateTask(t *Task) error {
+	nameEmpty := strings.TrimSpace(t.Name) == ""
 	applyTaskDefaults(t)
 	if t.ProfileID <= 0 {
 		return errors.New("profile_id is required")
@@ -1080,6 +1081,14 @@ func (s *Store) CreateTask(t *Task) error {
 		}
 		if tpl.Type != t.TaskType {
 			return fmt.Errorf("template %q type %q does not match task_type %q", tpl.Name, tpl.Type, t.TaskType)
+		}
+		if t.TaskType == "js" && t.URL == "" {
+			if u := extractFirstURL(tpl.Script); u != "" {
+				t.URL = u
+				if nameEmpty {
+					t.Name = deriveTaskName(t.URL)
+				}
+			}
 		}
 	}
 	if err := validateTask(t); err != nil {
