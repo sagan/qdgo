@@ -258,7 +258,6 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [refreshing, setRefreshing] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [debugLogDialog, setDebugLogDialog] = useState<TaskLog | null>(null);
   const [latestLogDialog, setLatestLogDialog] = useState<TaskLog | null>(null);
   const latestLogReqRef = useRef(0);
   const [cachedCookieDialog, setCachedCookieDialog] = useState<{
@@ -478,8 +477,8 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         text: `[${t.name}] ${log.status.toUpperCase()} — HTTP ${log.http_status} (${log.duration_ms}ms, ${log.cookies_used} cookies): ${log.message}`,
         log,
       });
-      if (debug && log.debug_log) {
-        setDebugLogDialog(log);
+      if (debug && (log.debug_log || log.has_screenshot)) {
+        setLatestLogDialog(log);
       }
       await load();
     } catch (e: unknown) {
@@ -1750,42 +1749,6 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
 
       <LogDetailDialog log={latestLogDialog} onClose={() => setLatestLogDialog(null)} onError={handleLogDetailError} />
 
-      <Dialog open={!!debugLogDialog} onClose={() => setDebugLogDialog(null)} maxWidth="md" fullWidth>
-        <DialogTitle>
-          Debug Log — {debugLogDialog?.task_name} ({debugLogDialog?.status} / HTTP {debugLogDialog?.http_status || "-"})
-        </DialogTitle>
-        <DialogContent>
-          {debugLogDialog && (
-            <Stack spacing={1} sx={{ mt: 1 }}>
-              <Typography variant="body2">
-                <strong>Message:</strong> {debugLogDialog.message}
-              </Typography>
-              <Box
-                component="pre"
-                sx={{
-                  p: 1.5,
-                  bgcolor: "action.hover",
-                  borderRadius: 1,
-                  overflow: "auto",
-                  maxHeight: 460,
-                  fontSize: 12,
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-all",
-                }}
-              >
-                {debugLogDialog.debug_log || "(empty)"}
-              </Box>
-            </Stack>
-          )}
-        </DialogContent>
-        <DialogActions>
-          {debugLogDialog?.debug_log && (
-            <Button onClick={() => navigator.clipboard?.writeText(debugLogDialog.debug_log || "")}>Copy</Button>
-          )}
-          <Button onClick={() => setDebugLogDialog(null)}>Close</Button>
-        </DialogActions>
-      </Dialog>
-
       <Dialog open={!!cachedCookieDialog} onClose={() => setCachedCookieDialog(null)} maxWidth="md" fullWidth>
         <DialogTitle>Cached Cookies — {cachedCookieDialog?.task.name}</DialogTitle>
         <DialogContent>
@@ -2092,12 +2055,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             variant="filled"
             onClose={() => setToast(null)}
             action={
-              toast.log?.debug_log ? (
+              toast.log?.debug_log || toast.log?.has_screenshot ? (
                 <Button
                   color="inherit"
                   size="small"
                   onClick={() => {
-                    setDebugLogDialog(toast.log!);
+                    setLatestLogDialog(toast.log!);
                     setToast(null);
                   }}
                 >
