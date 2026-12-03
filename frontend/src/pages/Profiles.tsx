@@ -410,7 +410,10 @@ export default function Profiles() {
                               id: p.id,
                               name: p.name,
                               description: p.description,
-                              tls_profile: p.tls_profile,
+                              tls_profile:
+                                tlsProfiles.length > 0 && !tlsProfiles.some((tp) => tp.id === p.tls_profile)
+                                  ? tlsProfiles[0].id
+                                  : p.tls_profile,
                               user_agent: p.user_agent,
                               accept_language: p.accept_language,
                               cookie_source_id: p.cookie_source_id ?? "",
@@ -460,7 +463,11 @@ export default function Profiles() {
               <InputLabel>TLS / HTTP2 Fingerprint</InputLabel>
               <Select
                 label="TLS / HTTP2 Fingerprint"
-                value={form.tls_profile}
+                value={
+                  tlsProfiles.some((tp) => tp.id === form.tls_profile)
+                    ? form.tls_profile
+                    : (tlsProfiles[0]?.id ?? "")
+                }
                 onChange={(e) => setForm({ ...form, tls_profile: e.target.value })}
               >
                 {tlsProfiles.map((tp) => (

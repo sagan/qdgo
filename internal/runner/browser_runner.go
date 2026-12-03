@@ -345,7 +345,7 @@ func (r *Runner) runRealBrowserTask(
 	profile store.Profile,
 	cookieRes resolvedCookies,
 	debugEnabled bool,
-) (statusCode int, headersText string, respText string, debugLog string, err error) {
+) (statusCode int, headersText string, respText string, debugLog string, screenshotData []byte, err error) {
 	timeout := task.TimeoutSeconds
 	if timeout <= 0 {
 		timeout = 30
@@ -355,18 +355,18 @@ func (r *Runner) runRealBrowserTask(
 
 	wsURL, err := resolveCDPWebSocketURL(runCtx, cdpURL)
 	if err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
 	}
 
 	cdp, err := dialCDP(runCtx, wsURL)
 	if err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
 	}
 	defer cdp.Close()
 
 	proxyServer, proxyUser, proxyPass, err := parseProxyForCDP(profile.ProxyURL)
 	if err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
 	}
 
 	ctxParams := map[string]any{
@@ -379,7 +379,7 @@ func (r *Runner) runRealBrowserTask(
 		BrowserContextID string `json:"browserContextId"`
 	}
 	if err := cdp.call(runCtx, "", "Target.createBrowserContext", ctxParams, &ctxRes); err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
 	}
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -396,7 +396,7 @@ func (r *Runner) runRealBrowserTask(
 		"url":              "about:blank",
 		"browserContextId": ctxRes.BrowserContextID,
 	}, &targetRes); err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
 	}
 
 	var attachRes struct {
@@ -406,15 +406,31 @@ func (r *Runner) runRealBrowserTask(
 		"targetId": targetRes.TargetID,
 		"flatten":  true,
 	}, &attachRes); err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
 	}
 	sid := attachRes.SessionID
 
 	if err := cdp.call(runCtx, sid, "Network.enable", map[string]any{}, nil); err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
 	}
 	if err := cdp.call(runCtx, sid, "Page.enable", map[string]any{}, nil); err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
+	}
+	if debugEnabled {
+		defer func() {
+			shotCtx, shotCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shotCancel()
+			var shotRes struct {
+				Data string `json:"data"`
+			}
+			if shotErr := cdp.call(shotCtx, sid, "Page.captureScreenshot", map[string]any{
+				"format": "png",
+			}, &shotRes); shotErr == nil && shotRes.Data != "" {
+				if decoded, decErr := base64.StdEncoding.DecodeString(shotRes.Data); decErr == nil && len(decoded) > 0 {
+					screenshotData = decoded
+				}
+			}
+		}()
 	}
 
 	// Merge custom headers (profile first, task overrides).
@@ -452,7 +468,7 @@ func (r *Runner) runRealBrowserTask(
 		if err := cdp.call(runCtx, sid, "Network.setExtraHTTPHeaders", map[string]any{
 			"headers": extraHeaders,
 		}, nil); err != nil {
-			return 0, "", "", "", err
+			return 0, "", "", "", nil, err
 		}
 	}
 
@@ -479,7 +495,7 @@ func (r *Runner) runRealBrowserTask(
 			uaParams["acceptLanguage"] = acceptLang
 		}
 		if err := cdp.call(runCtx, sid, "Emulation.setUserAgentOverride", uaParams, nil); err != nil {
-			return 0, "", "", "", err
+			return 0, "", "", "", nil, err
 		}
 	}
 
@@ -510,7 +526,7 @@ func (r *Runner) runRealBrowserTask(
 		if err := cdp.call(runCtx, sid, "Network.setCookies", map[string]any{
 			"cookies": cdpCookies,
 		}, nil); err != nil {
-			return 0, "", "", "", err
+			return 0, "", "", "", nil, err
 		}
 	}
 
@@ -541,7 +557,7 @@ func (r *Runner) runRealBrowserTask(
 			"patterns":           patterns,
 			"handleAuthRequests": proxyHasAuth,
 		}, nil); err != nil {
-			return 0, "", "", "", err
+			return 0, "", "", "", nil, err
 		}
 	}
 
@@ -553,10 +569,10 @@ func (r *Runner) runRealBrowserTask(
 	if err := cdp.call(runCtx, sid, "Page.navigate", map[string]any{
 		"url": task.URL,
 	}, &navRes); err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", nil, err
 	}
 	if navRes.ErrorText != "" {
-		return 0, "", "", "", fmt.Errorf("browser navigation error: %s", navRes.ErrorText)
+		return 0, "", "", "", nil, fmt.Errorf("browser navigation error: %s", navRes.ErrorText)
 	}
 
 	var (
@@ -572,9 +588,9 @@ func (r *Runner) runRealBrowserTask(
 	for !loadFired && !redirectStopped {
 		select {
 		case <-runCtx.Done():
-			return statusCode, formatCDPHeaders(respHeaders), "", "", fmt.Errorf("browser page load timeout: %w", runCtx.Err())
+			return statusCode, formatCDPHeaders(respHeaders), "", "", nil, fmt.Errorf("browser page load timeout: %w", runCtx.Err())
 		case <-cdp.done:
-			return statusCode, formatCDPHeaders(respHeaders), "", "", errors.New("CDP connection closed during page load")
+			return statusCode, formatCDPHeaders(respHeaders), "", "", nil, errors.New("CDP connection closed during page load")
 		case ev := <-cdp.events:
 			if ev.SessionID != sid {
 				continue
@@ -686,7 +702,7 @@ func (r *Runner) runRealBrowserTask(
 					delete(inFlight, p.RequestID)
 					if p.Type == "Document" && (p.RequestID == docRequestID || docRequestID == "") {
 						if !redirectStopped {
-							return statusCode, formatCDPHeaders(respHeaders), "", "", fmt.Errorf("browser request failed: %s", p.ErrorText)
+							return statusCode, formatCDPHeaders(respHeaders), "", "", nil, fmt.Errorf("browser request failed: %s", p.ErrorText)
 						}
 					}
 				}
@@ -738,7 +754,7 @@ func (r *Runner) runRealBrowserTask(
 			case <-maxIdleTimer.C:
 				idleDone = true
 			case <-runCtx.Done():
-				return statusCode, headersText, "", "", fmt.Errorf("browser page load timeout: %w", runCtx.Err())
+				return statusCode, headersText, "", "", nil, fmt.Errorf("browser page load timeout: %w", runCtx.Err())
 			case <-cdp.done:
 				idleDone = true
 			case ev := <-cdp.events:
@@ -784,7 +800,7 @@ func (r *Runner) runRealBrowserTask(
 				"expression":    `document.documentElement ? document.documentElement.innerHTML : (document.body ? document.body.innerHTML : "")`,
 				"returnByValue": true,
 			}, &evalRes); err != nil {
-				return statusCode, headersText, "", "", fmt.Errorf("read DOM innerHTML: %w", err)
+				return statusCode, headersText, "", "", nil, fmt.Errorf("read DOM innerHTML: %w", err)
 			}
 			respText = evalRes.Result.Value
 		} else if docRequestID != "" {
@@ -810,7 +826,7 @@ func (r *Runner) runRealBrowserTask(
 		debugLog = formatRealBrowserDebugLog(cdpURL, method, task.URL, cookieRes.Count, proxyServer, ua, extraHeaders, statusCode, mimeType, isHTML, headersText, respText)
 	}
 
-	return statusCode, headersText, respText, debugLog, nil
+	return statusCode, headersText, respText, debugLog, screenshotData, nil
 }
 
 func formatRealBrowserDebugLog(

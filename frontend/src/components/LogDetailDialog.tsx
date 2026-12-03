@@ -13,9 +13,11 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
   const [cachedDetail, setCachedDetail] = useState<TaskLog | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [screenshotError, setScreenshotError] = useState(false);
 
   useEffect(() => {
     setCopied(false);
+    setScreenshotError(false);
     if (!log || !log.has_debug_log || log.debug_log) {
       setLoadingDetail(false);
       return;
@@ -87,6 +89,60 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
               </Box>{" "}
               (HTTP {displayDetail.http_status}) — {displayDetail.message}
             </Typography>
+            {displayDetail.has_screenshot && (
+              <>
+                <Box
+                  sx={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <Typography variant="subtitle2">Screenshot:</Typography>
+                  {!screenshotError && (
+                    <Button
+                      size="small"
+                      component="a"
+                      href={api.getLogScreenshotUrl(displayDetail.id)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Open Full Size
+                    </Button>
+                  )}
+                </Box>
+                {screenshotError ? (
+                  <Typography variant="body2" color="text.secondary">
+                    (screenshot unavailable)
+                  </Typography>
+                ) : (
+                  <Box
+                    sx={{
+                      p: 1,
+                      bgcolor: "action.hover",
+                      borderRadius: 1,
+                      border: "1px solid",
+                      borderColor: "divider",
+                    }}
+                  >
+                    <Box
+                      component="img"
+                      src={api.getLogScreenshotUrl(displayDetail.id)}
+                      alt={`Screenshot for log #${displayDetail.id}`}
+                      onError={() => setScreenshotError(true)}
+                      sx={{
+                        display: "block",
+                        maxWidth: "100%",
+                        maxHeight: 480,
+                        objectFit: "contain",
+                        mx: "auto",
+                        borderRadius: 0.5,
+                      }}
+                    />
+                  </Box>
+                )}
+              </>
+            )}
             <Typography variant="subtitle2">Response Snippet:</Typography>
             <Box
               component="pre"

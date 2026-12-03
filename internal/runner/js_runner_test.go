@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
@@ -895,5 +897,58 @@ return 0;
 	}
 	if seenCookies[0] != "" || !strings.Contains(seenCookies[1], "sid=fresh_1") || seenCookies[2] != "" {
 		t.Fatalf("unexpected cookie sequence: %v", seenCookies)
+	}
+}
+
+func TestJSFetchDecompressesGzipResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			t.Errorf("expected Accept-Encoding to include gzip, got %q", r.Header.Get("Accept-Encoding"))
+		}
+		if r.Header.Get("Sec-Ch-Ua-Platform") != `"Windows"` {
+			t.Errorf("expected Sec-Ch-Ua-Platform Windows, got %q", r.Header.Get("Sec-Ch-Ua-Platform"))
+		}
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		_, _ = gz.Write([]byte(`{"hello":"world"}`))
+		_ = gz.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	r := NewRunner(st, nil)
+	task := store.Task{
+		Name:      "js-gzip-fetch",
+		TaskType:  "js",
+		ProfileID: profiles[0].ID,
+		Enabled:   true,
+		Script: `
+			const resp = await fetch(` + "`" + srv.URL + "`" + `);
+			const data = await resp.json();
+			if (data.hello !== "world") {
+				throw new Error("unexpected payload: " + JSON.stringify(data));
+			}
+			return 0;
+		`,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+	logEntry, err := r.RunTask(context.Background(), task.ID, "test")
+	if err != nil || logEntry.Status != "success" {
+		t.Fatalf("expected success, got log=%+v err=%v", logEntry, err)
 	}
 }

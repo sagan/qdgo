@@ -728,7 +728,7 @@ func (r *Runner) runJSTask(ctx context.Context, task store.Task, profile store.P
 					return
 				}
 
-				data, err := io.ReadAll(io.LimitReader(resp.Body, maxJSFetchBodyBytes))
+				data, err := readDecompressedResponseBody(resp, maxJSFetchBodyBytes)
 				if err != nil {
 					if debugEnabled {
 						reqCopy := *req
@@ -1151,35 +1151,13 @@ func applyFetchBrowserHeaders(
 	cookieHeader string,
 	userHeaders map[string]string,
 ) {
-	ua := strings.TrimSpace(profile.UserAgent)
-	if ua == "" {
-		ua = preset.Info.DefaultUA
-	}
-	acceptLang := strings.TrimSpace(profile.AcceptLanguage)
-	if acceptLang == "" {
-		acceptLang = "en-US,en;q=0.9"
-	}
+	applyCommonChromeHeaders(req, preset, profile, targetURL, cookieHeader)
 
-	major := preset.Info.ChromeMajor
-	secCHUA := fmt.Sprintf(`"Chromium";v="%s", "Google Chrome";v="%s", "Not-A.Brand";v="99"`, major, major)
-
-	req.Header.Set("sec-ch-ua", secCHUA)
-	req.Header.Set("sec-ch-ua-mobile", "?0")
-	req.Header.Set("sec-ch-ua-platform", `"Windows"`)
-	req.Header.Set("user-agent", ua)
 	req.Header.Set("accept", "*/*")
 	req.Header.Set("sec-fetch-site", "same-origin")
 	req.Header.Set("sec-fetch-mode", "cors")
 	req.Header.Set("sec-fetch-dest", "empty")
-	req.Header.Set("accept-encoding", "gzip, deflate, br, zstd")
-	req.Header.Set("accept-language", acceptLang)
-
-	if parsed, err := url.Parse(targetURL); err == nil && parsed.Host != "" {
-		req.Header.Set("host", parsed.Host)
-	}
-	if cookieHeader != "" {
-		req.Header.Set("cookie", cookieHeader)
-	}
+	req.Header.Set("priority", "u=1, i")
 
 	for k, v := range profile.CustomHeaders {
 		if cleanKey := sanitizeHTTPHeaderText(k); cleanKey != "" {
@@ -1192,21 +1170,7 @@ func applyFetchBrowserHeaders(
 		}
 	}
 
-	req.Header[http.HeaderOrderKey] = []string{
-		"host",
-		"connection",
-		"sec-ch-ua",
-		"sec-ch-ua-mobile",
-		"sec-ch-ua-platform",
-		"user-agent",
-		"accept",
-		"sec-fetch-site",
-		"sec-fetch-mode",
-		"sec-fetch-dest",
-		"accept-encoding",
-		"accept-language",
-		"cookie",
-	}
+	req.Header[http.HeaderOrderKey] = append([]string(nil), chromeHeaderOrder...)
 }
 
 func buildJSResponse(

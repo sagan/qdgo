@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -130,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/v1/logs", s.handleListLogs)
 	apiMux.HandleFunc("DELETE /api/v1/logs", s.handleClearLogs)
 	apiMux.HandleFunc("GET /api/v1/logs/{id}", s.handleGetLog)
+	apiMux.HandleFunc("GET /api/v1/logs/{id}/screenshot", s.handleGetLogScreenshot)
 
 	apiMux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
 	apiMux.HandleFunc("PUT /api/v1/settings", s.handleSaveSettings)
@@ -1413,6 +1415,7 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	files, _ := s.store.ListTaskLogScreenshots(id)
 	if err := s.store.DeleteTask(id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "task not found")
@@ -1421,6 +1424,7 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.runner.DeleteScreenshots(files)
 	if s.scheduler != nil {
 		_ = s.scheduler.Reload()
 	}
@@ -1716,6 +1720,40 @@ func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (s *Server) handleGetLogScreenshot(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	item, err := s.store.GetTaskLog(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "log not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if strings.TrimSpace(item.Screenshot) == "" {
+		writeError(w, http.StatusNotFound, "screenshot not found")
+		return
+	}
+	filePath := s.runner.ScreenshotFilePath(item.Screenshot)
+	if filePath == "" {
+		writeError(w, http.StatusNotFound, "screenshot not found")
+		return
+	}
+	info, err := os.Stat(filePath)
+	if err != nil || info.IsDir() {
+		writeError(w, http.StatusNotFound, "screenshot not found")
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	http.ServeFile(w, r, filePath)
+}
+
 func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 	var taskID int64
 	if raw := r.URL.Query().Get("task_id"); raw != "" {
@@ -1723,10 +1761,12 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 			taskID = v
 		}
 	}
+	files, _ := s.store.ListTaskLogScreenshots(taskID)
 	if err := s.store.ClearTaskLogs(taskID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.runner.DeleteScreenshots(files)
 	writeJSON(w, http.StatusOK, map[string]bool{"cleared": true})
 }
 

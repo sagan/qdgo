@@ -167,6 +167,8 @@ type TaskLog struct {
 	ResponseSnippet string    `json:"response_snippet"`
 	DebugLog        string    `json:"debug_log,omitempty"`
 	HasDebugLog     bool      `json:"has_debug_log"`
+	Screenshot      string    `json:"screenshot,omitempty"`
+	HasScreenshot   bool      `json:"has_screenshot"`
 	TriggeredBy     string    `json:"triggered_by"` // "cron" | "manual" | "mcp"
 	CreatedAt       time.Time `json:"created_at"`
 }
@@ -1429,10 +1431,11 @@ func (s *Store) SetTaskCloudCookieSlotState(taskID int64, cookieSourceID int64, 
 func (s *Store) InsertTaskLog(l *TaskLog) error {
 	now := time.Now().UTC()
 	l.HasDebugLog = l.DebugLog != ""
+	l.HasScreenshot = l.Screenshot != ""
 	res, err := s.db.Exec(`
-		INSERT INTO task_logs (task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, debug_log, triggered_by, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, l.TaskID, l.TaskName, l.ProfileName, l.Status, l.HTTPStatus, l.DurationMs, l.CookiesUsed, l.Message, l.ResponseSnippet, l.DebugLog, l.TriggeredBy, now)
+		INSERT INTO task_logs (task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, debug_log, screenshot, triggered_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, l.TaskID, l.TaskName, l.ProfileName, l.Status, l.HTTPStatus, l.DurationMs, l.CookiesUsed, l.Message, l.ResponseSnippet, l.DebugLog, l.Screenshot, l.TriggeredBy, now)
 	if err != nil {
 		return err
 	}
@@ -1472,12 +1475,12 @@ func (s *Store) ListTaskLogsPage(taskID int64, limit, offset int) ([]TaskLog, in
 	)
 	if taskID > 0 {
 		rows, err = s.db.Query(`
-			SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, (debug_log != '') AS has_debug_log, triggered_by, created_at
+			SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, (debug_log != '') AS has_debug_log, (screenshot != '') AS has_screenshot, triggered_by, created_at
 			FROM task_logs WHERE task_id = ? ORDER BY id DESC LIMIT ? OFFSET ?
 		`, taskID, limit, offset)
 	} else {
 		rows, err = s.db.Query(`
-			SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, (debug_log != '') AS has_debug_log, triggered_by, created_at
+			SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, (debug_log != '') AS has_debug_log, (screenshot != '') AS has_screenshot, triggered_by, created_at
 			FROM task_logs ORDER BY id DESC LIMIT ? OFFSET ?
 		`, limit, offset)
 	}
@@ -1490,10 +1493,12 @@ func (s *Store) ListTaskLogsPage(taskID int64, limit, offset int) ([]TaskLog, in
 	for rows.Next() {
 		var l TaskLog
 		var hasDebug int
-		if err := rows.Scan(&l.ID, &l.TaskID, &l.TaskName, &l.ProfileName, &l.Status, &l.HTTPStatus, &l.DurationMs, &l.CookiesUsed, &l.Message, &l.ResponseSnippet, &hasDebug, &l.TriggeredBy, &l.CreatedAt); err != nil {
+		var hasScreenshot int
+		if err := rows.Scan(&l.ID, &l.TaskID, &l.TaskName, &l.ProfileName, &l.Status, &l.HTTPStatus, &l.DurationMs, &l.CookiesUsed, &l.Message, &l.ResponseSnippet, &hasDebug, &hasScreenshot, &l.TriggeredBy, &l.CreatedAt); err != nil {
 			return nil, 0, err
 		}
 		l.HasDebugLog = hasDebug != 0
+		l.HasScreenshot = hasScreenshot != 0
 		out = append(out, l)
 	}
 	return out, total, rows.Err()
@@ -1502,9 +1507,9 @@ func (s *Store) ListTaskLogsPage(taskID int64, limit, offset int) ([]TaskLog, in
 func (s *Store) GetTaskLog(id int64) (TaskLog, error) {
 	var l TaskLog
 	err := s.db.QueryRow(`
-		SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, debug_log, triggered_by, created_at
+		SELECT id, task_id, task_name, profile_name, status, http_status, duration_ms, cookies_used, message, response_snippet, debug_log, screenshot, triggered_by, created_at
 		FROM task_logs WHERE id = ?
-	`, id).Scan(&l.ID, &l.TaskID, &l.TaskName, &l.ProfileName, &l.Status, &l.HTTPStatus, &l.DurationMs, &l.CookiesUsed, &l.Message, &l.ResponseSnippet, &l.DebugLog, &l.TriggeredBy, &l.CreatedAt)
+	`, id).Scan(&l.ID, &l.TaskID, &l.TaskName, &l.ProfileName, &l.Status, &l.HTTPStatus, &l.DurationMs, &l.CookiesUsed, &l.Message, &l.ResponseSnippet, &l.DebugLog, &l.Screenshot, &l.TriggeredBy, &l.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l, ErrNotFound
 	}
@@ -1512,7 +1517,52 @@ func (s *Store) GetTaskLog(id int64) (TaskLog, error) {
 		return l, err
 	}
 	l.HasDebugLog = l.DebugLog != ""
+	l.HasScreenshot = l.Screenshot != ""
 	return l, nil
+}
+
+// ListTaskLogScreenshots returns non-empty screenshot filenames for taskID (or all tasks if taskID <= 0).
+func (s *Store) ListTaskLogScreenshots(taskID int64) ([]string, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if taskID > 0 {
+		rows, err = s.db.Query(`SELECT screenshot FROM task_logs WHERE task_id = ? AND screenshot != ''`, taskID)
+	} else {
+		rows, err = s.db.Query(`SELECT screenshot FROM task_logs WHERE screenshot != ''`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var files []string
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			return nil, err
+		}
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, rows.Err()
+}
+
+// ClearTaskLogScreenshots clears screenshot references for taskID and returns the previously referenced filenames.
+func (s *Store) ClearTaskLogScreenshots(taskID int64) ([]string, error) {
+	files, err := s.ListTaskLogScreenshots(taskID)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	if _, err := s.db.Exec(`UPDATE task_logs SET screenshot = '' WHERE task_id = ? AND screenshot != ''`, taskID); err != nil {
+		return nil, err
+	}
+	return files, nil
 }
 
 func (s *Store) ClearTaskLogs(taskID int64) error {

@@ -2,10 +2,13 @@ package runner
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -629,5 +632,240 @@ func TestTestBrowserCDP(t *testing.T) {
 
 	if _, err := TestBrowserCDP(context.Background(), ""); err == nil {
 		t.Fatalf("expected error for empty CDP URL")
+	}
+}
+
+func TestRealBrowserDebugScreenshotLifecycle(t *testing.T) {
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *fhttp.Request) bool { return true },
+	}
+	fakePNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x01, 0x02, 0x03}
+	fakePNGB64 := base64.StdEncoding.EncodeToString(fakePNG)
+	var screenshotCalls atomic.Int32
+	var failPageLoad atomic.Bool
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	srvURL := "http://" + ln.Addr().String()
+
+	handler := fhttp.HandlerFunc(func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		if r.URL.Path == "/json/version" {
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"webSocketDebuggerUrl": "ws://" + r.Host + "/devtools/browser/shot-test",
+			})
+			return
+		}
+		if r.URL.Path != "/devtools/browser/shot-test" {
+			fhttp.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID        int64           `json:"id"`
+				Method    string          `json:"method"`
+				Params    json.RawMessage `json:"params"`
+				SessionID string          `json:"sessionId"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			sendResult := func(res any) {
+				b, _ := json.Marshal(res)
+				_ = conn.WriteJSON(map[string]any{
+					"id":        req.ID,
+					"sessionId": req.SessionID,
+					"result":    json.RawMessage(b),
+				})
+			}
+			sendEvent := func(method string, params any) {
+				b, _ := json.Marshal(params)
+				_ = conn.WriteJSON(map[string]any{
+					"method":    method,
+					"sessionId": req.SessionID,
+					"params":    json.RawMessage(b),
+				})
+			}
+
+			switch req.Method {
+			case "Target.createBrowserContext":
+				sendResult(map[string]string{"browserContextId": "ctx-1"})
+			case "Target.disposeBrowserContext":
+				sendResult(map[string]any{})
+			case "Target.createTarget":
+				sendResult(map[string]string{"targetId": "target-1"})
+			case "Target.attachToTarget":
+				sendResult(map[string]string{"sessionId": "session-1"})
+			case "Network.enable", "Page.enable":
+				sendResult(map[string]any{})
+			case "Page.navigate":
+				sendResult(map[string]string{"frameId": "frame-1", "loaderId": "loader-1"})
+				go func() {
+					if failPageLoad.Load() {
+						sendEvent("Network.loadingFailed", map[string]any{
+							"requestId": "doc-1",
+							"type":      "Document",
+							"errorText": "net::ERR_CONNECTION_REFUSED",
+						})
+						return
+					}
+					sendEvent("Network.responseReceived", map[string]any{
+						"requestId": "doc-1",
+						"frameId":   "frame-1",
+						"type":      "Document",
+						"response": map[string]any{
+							"status":   200,
+							"mimeType": "text/html",
+							"headers":  map[string]any{"Content-Type": "text/html"},
+						},
+					})
+					sendEvent("Network.loadingFinished", map[string]any{"requestId": "doc-1"})
+					sendEvent("Page.loadEventFired", map[string]any{"timestamp": 1.0})
+				}()
+			case "Runtime.evaluate":
+				sendResult(map[string]any{
+					"result": map[string]any{"value": "<html><body>ok</body></html>"},
+				})
+			case "Page.captureScreenshot":
+				screenshotCalls.Add(1)
+				sendResult(map[string]string{"data": fakePNGB64})
+			default:
+				sendResult(map[string]any{})
+			}
+		}
+	})
+	go func() {
+		_ = fhttp.Serve(ln, handler)
+	}()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cfg, err := st.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	cfg.BrowserCDPURL = srvURL
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	p := &store.Profile{Name: "p-shot", TLSProfile: "chrome_120"}
+	if err := st.CreateProfile(p); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	task := &store.Task{
+		Name:           "shot-task",
+		ProfileID:      p.ID,
+		TaskType:       "url",
+		URL:            "https://example.com/",
+		Method:         "GET",
+		TimeoutSeconds: 10,
+		RealBrowser:    true,
+		DebugMode:      false,
+		Enabled:        true,
+	}
+	if err := st.CreateTask(task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	dataDir := t.TempDir()
+	r := NewRunner(st, nil)
+	r.SetDataDir(dataDir)
+
+	// 1. Manual Run Debug when task.DebugMode is false -> captures screenshot.
+	log1, err := r.RunTaskWithDebug(context.Background(), task.ID, "manual", true)
+	if err != nil {
+		t.Fatalf("RunTaskWithDebug #1 err: %v", err)
+	}
+	if !log1.HasScreenshot || log1.Screenshot == "" {
+		t.Fatalf("expected screenshot on log1, got %+v", log1)
+	}
+	shot1Path := filepath.Join(dataDir, "screenshots", log1.Screenshot)
+	gotBytes, err := os.ReadFile(shot1Path)
+	if err != nil {
+		t.Fatalf("read shot1: %v", err)
+	}
+	if string(gotBytes) != string(fakePNG) {
+		t.Fatalf("unexpected screenshot bytes: %v", gotBytes)
+	}
+
+	// 2. Task fails during page load in debug mode -> still captures screenshot, and deletes shot1.
+	failPageLoad.Store(true)
+	log2, err := r.RunTaskWithDebug(context.Background(), task.ID, "manual", true)
+	if err != nil {
+		t.Fatalf("RunTaskWithDebug #2 err: %v", err)
+	}
+	if log2.Status != "failed" {
+		t.Fatalf("expected failed status on log2, got %s", log2.Status)
+	}
+	if !log2.HasScreenshot || log2.Screenshot == "" {
+		t.Fatalf("expected screenshot on failed debug log2, got %+v", log2)
+	}
+	if _, err := os.Stat(shot1Path); !os.IsNotExist(err) {
+		t.Fatalf("expected old screenshot %s to be deleted, stat err=%v", shot1Path, err)
+	}
+	oldLog1, err := st.GetTaskLog(log1.ID)
+	if err != nil {
+		t.Fatalf("GetTaskLog(log1): %v", err)
+	}
+	if oldLog1.HasScreenshot || oldLog1.Screenshot != "" {
+		t.Fatalf("expected log1 screenshot cleared in DB, got %+v", oldLog1)
+	}
+	shot2Path := filepath.Join(dataDir, "screenshots", log2.Screenshot)
+	if _, err := os.Stat(shot2Path); err != nil {
+		t.Fatalf("expected shot2 to exist: %v", err)
+	}
+
+	// 3. Task has debug_mode=true in properties -> normal RunTask captures screenshot and deletes shot2.
+	failPageLoad.Store(false)
+	task.DebugMode = true
+	if err := st.UpdateTask(task); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	log3, err := r.RunTask(context.Background(), task.ID, "cron")
+	if err != nil {
+		t.Fatalf("RunTask #3 err: %v", err)
+	}
+	if !log3.HasScreenshot || log3.Screenshot == "" {
+		t.Fatalf("expected screenshot on log3 with task.DebugMode=true, got %+v", log3)
+	}
+	if _, err := os.Stat(shot2Path); !os.IsNotExist(err) {
+		t.Fatalf("expected shot2 to be deleted, stat err=%v", err)
+	}
+	shot3Path := filepath.Join(dataDir, "screenshots", log3.Screenshot)
+
+	// 4. Re-run with debug disabled -> no new screenshot, and shot3 is deleted.
+	task.DebugMode = false
+	if err := st.UpdateTask(task); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	log4, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask #4 err: %v", err)
+	}
+	if log4.HasScreenshot || log4.Screenshot != "" {
+		t.Fatalf("expected no screenshot on non-debug log4, got %+v", log4)
+	}
+	if _, err := os.Stat(shot3Path); !os.IsNotExist(err) {
+		t.Fatalf("expected shot3 to be deleted on non-debug re-run, stat err=%v", err)
+	}
+	if screenshotCalls.Load() != 3 {
+		t.Fatalf("expected 3 CDP Page.captureScreenshot calls, got %d", screenshotCalls.Load())
 	}
 }

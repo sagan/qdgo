@@ -365,7 +365,7 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 			return
 		}
 
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxJSFetchBodyBytes))
+		data, err := readDecompressedResponseBody(resp, maxJSFetchBodyBytes)
 		if err != nil {
 			if debugEnabled {
 				reqCopy := *freq

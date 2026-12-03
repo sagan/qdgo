@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,6 +29,7 @@ type TLSProfileInfo struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	ChromeMajor string `json:"chrome_major"`
+	FullVersion string `json:"full_version"`
 	DefaultUA   string `json:"default_ua"`
 }
 
@@ -39,83 +42,22 @@ var tlsPresets = []tlsPreset{
 	{
 		Info: TLSProfileInfo{
 			ID:          "latest",
-			Label:       "Latest Built-in Chrome (Windows 11 x86_64) [Chrome 154]",
-			ChromeMajor: "154",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36",
+			Label:       "Latest Built-in Chrome (Windows 11 x86_64) [Chrome 158]",
+			ChromeMajor: "158",
+			FullVersion: "158.0.8127.108",
+			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
 		},
 		Profile: profiles.Chrome_154,
 	},
 	{
 		Info: TLSProfileInfo{
-			ID:          "chrome_154",
-			Label:       "Chrome 154 (Windows 11 x86_64)",
-			ChromeMajor: "154",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36",
+			ID:          "chrome_158",
+			Label:       "Chrome 158 (Windows 11 x86_64)",
+			ChromeMajor: "158",
+			FullVersion: "158.0.8127.108",
+			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
 		},
 		Profile: profiles.Chrome_154,
-	},
-	{
-		Info: TLSProfileInfo{
-			ID:          "chrome_154_psk",
-			Label:       "Chrome 154 PSK (Windows 11 x86_64)",
-			ChromeMajor: "154",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36",
-		},
-		Profile: profiles.Chrome_154_PSK,
-	},
-	{
-		Info: TLSProfileInfo{
-			ID:          "chrome_152",
-			Label:       "Chrome 152 (Windows 11 x86_64)",
-			ChromeMajor: "152",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
-		},
-		Profile: profiles.Chrome_152,
-	},
-	{
-		Info: TLSProfileInfo{
-			ID:          "chrome_150",
-			Label:       "Chrome 150 (Windows 11 x86_64)",
-			ChromeMajor: "150",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
-		},
-		Profile: profiles.Chrome_150,
-	},
-	{
-		Info: TLSProfileInfo{
-			ID:          "chrome_146",
-			Label:       "Chrome 146 (Windows 11 x86_64)",
-			ChromeMajor: "146",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
-		},
-		Profile: profiles.Chrome_146,
-	},
-	{
-		Info: TLSProfileInfo{
-			ID:          "chrome_144",
-			Label:       "Chrome 144 (Windows 11 x86_64)",
-			ChromeMajor: "144",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
-		},
-		Profile: profiles.Chrome_144,
-	},
-	{
-		Info: TLSProfileInfo{
-			ID:          "chrome_133",
-			Label:       "Chrome 133 (Windows 11 x86_64)",
-			ChromeMajor: "133",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-		},
-		Profile: profiles.Chrome_133,
-	},
-	{
-		Info: TLSProfileInfo{
-			ID:          "chrome_131",
-			Label:       "Chrome 131 (Windows 11 x86_64)",
-			ChromeMajor: "131",
-			DefaultUA:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-		},
-		Profile: profiles.Chrome_131,
 	},
 }
 
@@ -195,6 +137,47 @@ func (r *Runner) DataDir() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.dataDir
+}
+
+func (r *Runner) screenshotsDir() string {
+	baseDir := strings.TrimSpace(r.DataDir())
+	if baseDir == "" {
+		baseDir = os.TempDir()
+	}
+	return filepath.Join(baseDir, "screenshots")
+}
+
+// ScreenshotFilePath returns the safe on-disk path for a stored screenshot filename.
+func (r *Runner) ScreenshotFilePath(filename string) string {
+	clean := filepath.Base(strings.TrimSpace(filename))
+	if clean == "" || clean == "." || clean == string(filepath.Separator) {
+		return ""
+	}
+	return filepath.Join(r.screenshotsDir(), clean)
+}
+
+// DeleteScreenshots removes stored screenshot files from disk.
+func (r *Runner) DeleteScreenshots(files []string) {
+	for _, f := range files {
+		if p := r.ScreenshotFilePath(f); p != "" {
+			_ = os.Remove(p)
+		}
+	}
+}
+
+func (r *Runner) saveScreenshot(taskID int64, data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	dir := r.screenshotsDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ""
+	}
+	filename := fmt.Sprintf("task_%d_%d.png", taskID, time.Now().UnixNano())
+	if err := os.WriteFile(filepath.Join(dir, filename), data, 0o644); err != nil {
+		return ""
+	}
+	return filename
 }
 
 // SetDetectedBunPath stores the system-detected bun binary path in memory.
@@ -496,7 +479,10 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		TriggeredBy: triggeredBy,
 	}
 
-	var cookieRes resolvedCookies
+	var (
+		cookieRes      resolvedCookies
+		screenshotData []byte
+	)
 
 	finalize := func(status string, httpStatus int, cookiesUsed int, msg string, snippet string, debugLog string) (store.TaskLog, error) {
 		if cookieRes.IsCloudCookie && cookieRes.CookieSourceSlot == -1 && cookieRes.Payload != nil && cookieRes.Payload.Slot > 0 {
@@ -515,6 +501,14 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		if debugEnabled {
 			logEntry.DebugLog = debugLog
 			logEntry.HasDebugLog = debugLog != ""
+		}
+
+		if oldScreenshots, clearErr := r.store.ClearTaskLogScreenshots(task.ID); clearErr == nil {
+			r.DeleteScreenshots(oldScreenshots)
+		}
+		if len(screenshotData) > 0 {
+			logEntry.Screenshot = r.saveScreenshot(task.ID, screenshotData)
+			logEntry.HasScreenshot = logEntry.Screenshot != ""
 		}
 
 		_ = r.store.InsertTaskLog(&logEntry)
@@ -629,7 +623,7 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		if cdpURL == "" {
 			return finalize("failed", 0, cookiesUsed, "real browser mode requires browser_cdp_url to be configured in Settings", "", "")
 		}
-		statusCode, headersText, respText, debugLog, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, debugEnabled)
+		statusCode, headersText, respText, debugLog, screenshotData, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, debugEnabled)
 		snippet = truncateSnippet(respText, 1000)
 		if err != nil {
 			return finalize("failed", statusCode, cookiesUsed, err.Error(), snippet, debugLog)
@@ -695,7 +689,7 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		if debugEnabled {
 			readLimit = maxDebugBodyBytes + 1
 		}
-		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, readLimit))
+		respBytes, err := readDecompressedResponseBody(resp, readLimit)
 		if err != nil {
 			var dbg string
 			if debugEnabled {
@@ -1122,7 +1116,44 @@ func (r *Runner) resolveCookies(ctx context.Context, task store.Task, rawURL str
 	}
 }
 
-func applyBrowserHeaders(req *http.Request, preset tlsPreset, profile store.Profile, task store.Task, cookieHeader string) {
+// chromeHeaderOrder defines the wire header order for Windows 11 x86_64 Chrome en-US.
+var chromeHeaderOrder = []string{
+	"content-type",
+	"content-length",
+	"host",
+	"connection",
+	"cache-control",
+	"device-memory",
+	"dpr",
+	"viewport-width",
+	"rtt",
+	"downlink",
+	"ect",
+	"sec-ch-ua",
+	"sec-ch-ua-mobile",
+	"sec-ch-ua-full-version",
+	"sec-ch-ua-arch",
+	"sec-ch-ua-platform",
+	"sec-ch-ua-platform-version",
+	"sec-ch-ua-model",
+	"sec-ch-prefers-color-scheme",
+	"sec-ch-prefers-reduced-motion",
+	"dnt",
+	"upgrade-insecure-requests",
+	"user-agent",
+	"accept",
+	"sec-fetch-site",
+	"sec-fetch-mode",
+	"sec-fetch-user",
+	"sec-fetch-dest",
+	"referer",
+	"accept-encoding",
+	"accept-language",
+	"priority",
+	"cookie",
+}
+
+func applyCommonChromeHeaders(req *http.Request, preset tlsPreset, profile store.Profile, targetURL string, cookieHeader string) {
 	ua := strings.TrimSpace(profile.UserAgent)
 	if ua == "" {
 		ua = preset.Info.DefaultUA
@@ -1133,27 +1164,43 @@ func applyBrowserHeaders(req *http.Request, preset tlsPreset, profile store.Prof
 	}
 
 	major := preset.Info.ChromeMajor
-	secCHUA := fmt.Sprintf(`"Chromium";v="%s", "Google Chrome";v="%s", "Not-A.Brand";v="99"`, major, major)
+	fullVer := preset.Info.FullVersion
+	if fullVer == "" {
+		fullVer = major + ".0.0.0"
+	}
+	secCHUA := fmt.Sprintf(`"Chromium";v="%s", "Not.A/Brand";v="24", "Google Chrome";v="%s"`, major, major)
 
+	if parsed, err := url.Parse(targetURL); err == nil && parsed.Host != "" {
+		req.Header.Set("host", parsed.Host)
+	}
 	req.Header.Set("sec-ch-ua", secCHUA)
 	req.Header.Set("sec-ch-ua-mobile", "?0")
+	req.Header.Set("sec-ch-ua-full-version", fmt.Sprintf(`"%s"`, fullVer))
+	req.Header.Set("sec-ch-ua-arch", `"x86"`)
 	req.Header.Set("sec-ch-ua-platform", `"Windows"`)
-	req.Header.Set("upgrade-insecure-requests", "1")
+	req.Header.Set("sec-ch-ua-platform-version", `"15.0.0"`)
+	req.Header.Set("sec-ch-ua-model", `""`)
+	req.Header.Set("sec-ch-prefers-color-scheme", "light")
+	req.Header.Set("sec-ch-prefers-reduced-motion", "reduce")
 	req.Header.Set("user-agent", ua)
-	req.Header.Set("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
+	req.Header.Set("accept-encoding", "gzip, deflate, br, zstd")
+	req.Header.Set("accept-language", acceptLang)
+
+	if cookieHeader != "" {
+		req.Header.Set("cookie", cookieHeader)
+	}
+}
+
+func applyBrowserHeaders(req *http.Request, preset tlsPreset, profile store.Profile, task store.Task, cookieHeader string) {
+	applyCommonChromeHeaders(req, preset, profile, task.URL, cookieHeader)
+
+	req.Header.Set("upgrade-insecure-requests", "1")
+	req.Header.Set("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
 	req.Header.Set("sec-fetch-site", "none")
 	req.Header.Set("sec-fetch-mode", "navigate")
 	req.Header.Set("sec-fetch-user", "?1")
 	req.Header.Set("sec-fetch-dest", "document")
-	req.Header.Set("accept-encoding", "gzip, deflate, br, zstd")
-	req.Header.Set("accept-language", acceptLang)
-
-	if parsed, err := url.Parse(task.URL); err == nil && parsed.Host != "" {
-		req.Header.Set("host", parsed.Host)
-	}
-	if cookieHeader != "" {
-		req.Header.Set("cookie", cookieHeader)
-	}
+	req.Header.Set("priority", "u=0, i")
 
 	// Profile custom headers
 	for k, v := range profile.CustomHeaders {
@@ -1168,23 +1215,26 @@ func applyBrowserHeaders(req *http.Request, preset tlsPreset, profile store.Prof
 		}
 	}
 
-	req.Header[http.HeaderOrderKey] = []string{
-		"host",
-		"connection",
-		"sec-ch-ua",
-		"sec-ch-ua-mobile",
-		"sec-ch-ua-platform",
-		"upgrade-insecure-requests",
-		"user-agent",
-		"accept",
-		"sec-fetch-site",
-		"sec-fetch-mode",
-		"sec-fetch-user",
-		"sec-fetch-dest",
-		"accept-encoding",
-		"accept-language",
-		"cookie",
+	req.Header[http.HeaderOrderKey] = append([]string(nil), chromeHeaderOrder...)
+}
+
+// readDecompressedResponseBody transparently decompresses gzip, deflate, br, and zstd
+// responses when tls-client did not already decompress them.
+func readDecompressedResponseBody(resp *http.Response, limit int64) ([]byte, error) {
+	if resp == nil || resp.Body == nil {
+		return nil, nil
 	}
+	var reader io.ReadCloser = resp.Body
+	if !resp.Uncompressed {
+		reader = http.DecompressBody(resp)
+		if reader != resp.Body {
+			defer reader.Close()
+		}
+	}
+	if limit > 0 {
+		return io.ReadAll(io.LimitReader(reader, limit))
+	}
+	return io.ReadAll(reader)
 }
 
 // sanitizeHTTPHeaderText strips CR, LF, and NUL characters and trims whitespace
@@ -1367,7 +1417,7 @@ func TestProxy(ctx context.Context, proxyURL, tlsProfile, targetURL string) (Pro
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	bodyBytes, _ := readDecompressedResponseBody(resp, 16*1024)
 	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 		return ProxyTestResult{}, fmt.Errorf("proxy returned HTTP %d", resp.StatusCode)
 	}

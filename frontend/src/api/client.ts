@@ -177,6 +177,7 @@ export interface TaskLog {
   response_snippet: string;
   debug_log?: string;
   has_debug_log?: boolean;
+  has_screenshot?: boolean;
   triggered_by: string;
   created_at: string;
 }
@@ -429,6 +430,7 @@ export const api = {
     return request<TaskLogPage>(`/api/v1/logs?${params.toString()}`);
   },
   getLog: (id: number) => request<TaskLog>(`/api/v1/logs/${id}`),
+  getLogScreenshotUrl: (id: number) => `/api/v1/logs/${id}/screenshot`,
   clearLogs: (taskId?: number) => {
     const params = new URLSearchParams();
     if (taskId && taskId > 0) params.set("task_id", String(taskId));

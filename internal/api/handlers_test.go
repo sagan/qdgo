@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1112,5 +1113,77 @@ func TestSettingsDetectedBunPathInMemory(t *testing.T) {
 	}
 	if dbCfg.BunPath != "" {
 		t.Fatalf("expected DB bun_path to remain empty after detect, got %q", dbCfg.BunPath)
+	}
+}
+
+func TestLogScreenshotEndpointAndCleanup(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	dataDir := t.TempDir()
+	r := runner.NewRunner(st, notify.NewTelegramNotifier())
+	r.SetDataDir(dataDir)
+	srv := &Server{store: st, runner: r}
+
+	p := &store.Profile{Name: "p1", TLSProfile: "chrome_120"}
+	if err := st.CreateProfile(p); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	task := &store.Task{Name: "t1", ProfileID: p.ID, TaskType: "url", URL: "https://example.com", Method: "GET", Enabled: true}
+	if err := st.CreateTask(task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	shotsDir := filepath.Join(dataDir, "screenshots")
+	if err := os.MkdirAll(shotsDir, 0o755); err != nil {
+		t.Fatalf("mkdir screenshots: %v", err)
+	}
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00}
+	shotName := "task_1_test.png"
+	shotPath := filepath.Join(shotsDir, shotName)
+	if err := os.WriteFile(shotPath, pngBytes, 0o644); err != nil {
+		t.Fatalf("write screenshot: %v", err)
+	}
+
+	logEntry := store.TaskLog{
+		TaskID:      task.ID,
+		TaskName:    task.Name,
+		ProfileName: p.Name,
+		Status:      "success",
+		HTTPStatus:  200,
+		Screenshot:  shotName,
+		TriggeredBy: "manual",
+	}
+	if err := st.InsertTaskLog(&logEntry); err != nil {
+		t.Fatalf("InsertTaskLog: %v", err)
+	}
+
+	// 1. GET /api/v1/logs/{id}/screenshot returns 200 image/png
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/"+strconv.FormatInt(logEntry.ID, 10)+"/screenshot", nil)
+	req.SetPathValue("id", strconv.FormatInt(logEntry.ID, 10))
+	rec := httptest.NewRecorder()
+	srv.handleGetLogScreenshot(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("expected image/png, got %q", ct)
+	}
+	if string(rec.Body.Bytes()) != string(pngBytes) {
+		t.Fatalf("unexpected screenshot body")
+	}
+
+	// 2. DELETE /api/v1/logs?task_id=... removes both log and screenshot file
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/logs?task_id="+strconv.FormatInt(task.ID, 10), nil)
+	delRec := httptest.NewRecorder()
+	srv.handleClearLogs(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from handleClearLogs, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+	if _, err := os.Stat(shotPath); !os.IsNotExist(err) {
+		t.Fatalf("expected screenshot file to be deleted after ClearTaskLogs, stat err=%v", err)
 	}
 }

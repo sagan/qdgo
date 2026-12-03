@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,14 +51,30 @@ func TestEvaluateResponse(t *testing.T) {
 	}
 }
 
+func TestAvailableTLSProfiles(t *testing.T) {
+	profiles := AvailableTLSProfiles()
+	if len(profiles) != 2 {
+		t.Fatalf("expected 2 TLS profiles (latest + chrome_158), got %d: %+v", len(profiles), profiles)
+	}
+	if profiles[0].ID != "latest" || profiles[0].ChromeMajor != "158" {
+		t.Fatalf("unexpected default TLS profile: %+v", profiles[0])
+	}
+	if profiles[1].ID != "chrome_158" || profiles[1].ChromeMajor != "158" {
+		t.Fatalf("unexpected Chrome 158 TLS profile: %+v", profiles[1])
+	}
+	if profiles[1].Label != "Chrome 158 (Windows 11 x86_64)" {
+		t.Fatalf("unexpected TLS profile label: %q", profiles[1].Label)
+	}
+}
+
 func TestApplyBrowserHeadersWin11Chrome(t *testing.T) {
 	req, err := fhttp.NewRequest(fhttp.MethodGet, "https://example.com/checkin", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	preset := lookupTLSPreset("chrome_154")
+	preset := lookupTLSPreset("chrome_158")
 	profile := store.Profile{
-		TLSProfile:     "chrome_154",
+		TLSProfile:     "chrome_158",
 		AcceptLanguage: "en-US,en;q=0.9",
 	}
 	task := store.Task{
@@ -65,14 +83,89 @@ func TestApplyBrowserHeadersWin11Chrome(t *testing.T) {
 	applyBrowserHeaders(req, preset, profile, task, "sid=abc")
 
 	ua := req.Header.Get("user-agent")
-	if !strings.Contains(ua, "Windows NT 10.0; Win64; x64") || !strings.Contains(ua, "Chrome/154.0.0.0") {
+	if !strings.Contains(ua, "Windows NT 10.0; Win64; x64") || !strings.Contains(ua, "Chrome/158.0.0.0") {
 		t.Fatalf("unexpected default UA: %q", ua)
 	}
-	if req.Header.Get("sec-ch-ua-platform") != `"Windows"` {
-		t.Fatalf("unexpected platform: %q", req.Header.Get("sec-ch-ua-platform"))
+	checks := map[string]string{
+		"sec-ch-ua":                     `"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"`,
+		"sec-ch-ua-mobile":              "?0",
+		"sec-ch-ua-full-version":        `"158.0.8127.108"`,
+		"sec-ch-ua-arch":                `"x86"`,
+		"sec-ch-ua-platform":            `"Windows"`,
+		"sec-ch-ua-platform-version":    `"15.0.0"`,
+		"sec-ch-ua-model":               `""`,
+		"sec-ch-prefers-color-scheme":   "light",
+		"sec-ch-prefers-reduced-motion": "reduce",
+		"upgrade-insecure-requests":     "1",
+		"accept":                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+		"sec-fetch-site":                "none",
+		"sec-fetch-mode":                "navigate",
+		"sec-fetch-user":                "?1",
+		"sec-fetch-dest":                "document",
+		"accept-encoding":               "gzip, deflate, br, zstd",
+		"accept-language":               "en-US,en;q=0.9",
+		"priority":                      "u=0, i",
+		"cookie":                        "sid=abc",
 	}
-	if req.Header.Get("cookie") != "sid=abc" {
-		t.Fatalf("unexpected cookie: %q", req.Header.Get("cookie"))
+	for k, want := range checks {
+		if got := req.Header.Get(k); got != want {
+			t.Fatalf("header %s = %q, want %q", k, got, want)
+		}
+	}
+	order := req.Header[fhttp.HeaderOrderKey]
+	if len(order) == 0 || order[0] != "content-type" || order[len(order)-1] != "cookie" {
+		t.Fatalf("unexpected HeaderOrderKey: %v", order)
+	}
+}
+
+func TestRunnerDecompressesGzipResponse(t *testing.T) {
+	const wantBody = `{"ok":true,"compressed":"gzip"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			t.Errorf("expected Accept-Encoding to include gzip, got %q", r.Header.Get("Accept-Encoding"))
+		}
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		_, _ = gz.Write([]byte(wantBody))
+		_ = gz.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	task := store.Task{
+		Name:      "gzip-url-task",
+		TaskType:  "url",
+		URL:       srv.URL,
+		Method:    "GET",
+		ProfileID: profiles[0].ID,
+		Enabled:   true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner(st, nil)
+	logEntry, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if logEntry.Status != "success" {
+		t.Fatalf("expected success, got %s: %s", logEntry.Status, logEntry.Message)
+	}
+	if logEntry.ResponseSnippet != wantBody {
+		t.Fatalf("ResponseSnippet = %q, want %q", logEntry.ResponseSnippet, wantBody)
 	}
 }
 

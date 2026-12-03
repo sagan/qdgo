@@ -2,8 +2,12 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -771,6 +775,33 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			return errResult(err), nil
 		}
 		return jsonResult(logs)
+	})
+
+	s.AddTool(mcp.NewTool("get_task_log_screenshot",
+		mcp.WithDescription("Get the saved PNG screenshot for a task execution log (available for real_browser URL tasks run in debug mode; only the latest run of a task keeps its screenshot)"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task log ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		if id <= 0 {
+			return errResult(errors.New("id must be positive")), nil
+		}
+		logEntry, err := deps.Store.GetTaskLog(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		if strings.TrimSpace(logEntry.Screenshot) == "" {
+			return errResult(errors.New("screenshot not found for this log")), nil
+		}
+		filePath := deps.Runner.ScreenshotFilePath(logEntry.Screenshot)
+		if filePath == "" {
+			return errResult(errors.New("screenshot not found")), nil
+		}
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return errResult(fmt.Errorf("read screenshot: %w", err)), nil
+		}
+		summary := fmt.Sprintf("Screenshot for log #%d (task #%d %s, status: %s)", logEntry.ID, logEntry.TaskID, logEntry.TaskName, logEntry.Status)
+		return mcp.NewToolResultImage(summary, base64.StdEncoding.EncodeToString(data), "image/png"), nil
 	})
 
 	// --- Settings & Telegram ---
