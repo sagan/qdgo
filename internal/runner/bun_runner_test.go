@@ -61,6 +61,38 @@ return { exit_status: 0, update_env: { TOKEN: "abc" } };`
 	if got := wrapBunUserScript(alreadyExported); got != alreadyExported {
 		t.Fatalf("expected script with export default to remain unchanged, got:\n%s", got)
 	}
+
+	iifeScript := `import puppeteer from 'puppeteer-core';
+(async () => {
+  console.log("start");
+  await Promise.resolve();
+  return 0;
+})();`
+	wrappedIIFE := wrapBunUserScript(iifeScript)
+	if !strings.Contains(wrappedIIFE, "export default async function __qdgoMain() {\nreturn (async () => {") {
+		t.Fatalf("expected trailing async IIFE to be returned, got:\n%s", wrappedIIFE)
+	}
+
+	stmtThenIIFE := `import puppeteer from 'puppeteer-core';
+const url = process.env.URL;
+(async () => {
+  console.log(url);
+  return 0;
+})();`
+	wrappedStmtIIFE := wrapBunUserScript(stmtThenIIFE)
+	if !strings.Contains(wrappedStmtIIFE, "const url = process.env.URL;\nreturn (async () => {") {
+		t.Fatalf("expected trailing async IIFE after statement to be returned, got:\n%s", wrappedStmtIIFE)
+	}
+
+	modernIIFE := `import puppeteer from 'puppeteer-core';
+(async () => {
+  console.log(import.meta.url);
+  return 0;
+})();`
+	wrappedModernIIFE := wrapBunUserScript(modernIIFE)
+	if !strings.Contains(wrappedModernIIFE, "export default async function __qdgoMain() {\nreturn (async () => {") {
+		t.Fatalf("expected modern ES trailing async IIFE to be returned via fallback, got:\n%s", wrappedModernIIFE)
+	}
 }
 
 func TestBunReleaseAssetName(t *testing.T) {

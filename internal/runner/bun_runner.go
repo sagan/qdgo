@@ -25,6 +25,8 @@ import (
 	fhttp "github.com/bogdanfinn/fhttp"
 	"github.com/bogdanfinn/fhttp/cookiejar"
 	tls_client "github.com/bogdanfinn/tls-client"
+	"github.com/dop251/goja/ast"
+	"github.com/dop251/goja/parser"
 
 	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/store"
@@ -1069,18 +1071,67 @@ func wrapBunUserScript(script string) string {
 		return script
 	}
 
+	bodyStr := rewriteTrailingExpressionToReturn(strings.Join(body, "\n"))
+
 	var sb strings.Builder
 	for _, imp := range imports {
 		sb.WriteString(imp)
 		sb.WriteByte('\n')
 	}
 	sb.WriteString("export default async function __qdgoMain() {\n")
-	for _, b := range body {
-		sb.WriteString(b)
+	sb.WriteString(bodyStr)
+	if !strings.HasSuffix(bodyStr, "\n") {
 		sb.WriteByte('\n')
 	}
 	sb.WriteString("}\n")
 	return sb.String()
+}
+
+// rewriteTrailingExpressionToReturn rewrites a trailing ExpressionStatement
+// (such as an `(async () => { ... })()` IIFE) to `return <expr>` so that
+// `__qdgoMain()` awaits it and preserves completion-value semantics like goja.
+func rewriteTrailingExpressionToReturn(body string) string {
+	if strings.TrimSpace(body) == "" {
+		return body
+	}
+	const prefix = "async function __qdgoMain() {\n"
+	wrapped := prefix + body + "\n}"
+	prog, err := parser.ParseFile(nil, "", wrapped, 0)
+	if err == nil && len(prog.Body) == 1 {
+		if fnDecl, ok := prog.Body[0].(*ast.FunctionDeclaration); ok && fnDecl.Function != nil && fnDecl.Function.Body != nil && len(fnDecl.Function.Body.List) > 0 {
+			stmts := fnDecl.Function.Body.List
+			lastIdx := len(stmts) - 1
+			exprStmt, ok := stmts[lastIdx].(*ast.ExpressionStatement)
+			if !ok || exprStmt.Expression == nil {
+				return body
+			}
+			startBound := len(prefix)
+			if lastIdx > 0 {
+				startBound = int(stmts[lastIdx-1].Idx1()) - 1
+			}
+			exprStart := int(exprStmt.Idx0()) - 1
+			if startBound < 0 || exprStart < startBound || exprStart > len(wrapped) {
+				return body
+			}
+			pos := skipTriviaAndSemicolons(wrapped, startBound, exprStart)
+			relPos := pos - len(prefix)
+			if relPos < 0 || relPos > len(body) {
+				return body
+			}
+			return body[:relPos] + "return " + body[relPos:]
+		}
+	}
+
+	// Fallback if body uses newer ES syntax unsupported by goja's parser:
+	// handle a standalone `(async ...)()` IIFE.
+	pos := skipTriviaAndSemicolons(body, 0, len(body))
+	trimmed := strings.TrimSpace(body[pos:])
+	if strings.HasPrefix(trimmed, "(async") &&
+		(strings.HasSuffix(trimmed, ")()") || strings.HasSuffix(trimmed, ")();") ||
+			strings.HasSuffix(trimmed, "())") || strings.HasSuffix(trimmed, "());")) {
+		return body[:pos] + "return " + body[pos:]
+	}
+	return body
 }
 
 const bunRunnerEntryScript = `const __origFetch = globalThis.fetch.bind(globalThis);
