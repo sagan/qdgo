@@ -118,7 +118,7 @@ export default function TemplateFormDialog({
     >
       <DialogTitle>{form.id ? `Edit Template #${form.id}` : "Create Template"}</DialogTitle>
       <DialogContent>
-        <Stack spacing={2} sx={{ mt: 1 }}>
+        <Stack spacing={1} sx={{ mt: 1 }}>
           {importNotice?.broken && (
             <Alert severity="warning">
               This QD template uses unsupported APIs ({importNotice.unsupported_apis.join(", ")}). Dummy functions

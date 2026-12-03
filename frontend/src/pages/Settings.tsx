@@ -323,7 +323,7 @@ export default function SettingsPage() {
   const mcpURL = `${window.location.origin}/mcp`;
 
   return (
-    <Stack spacing={3}>
+    <Stack spacing={1}>
       <Typography
         variant="h5"
         sx={{
@@ -341,7 +341,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -385,8 +385,8 @@ export default function SettingsPage() {
                 gap: 2,
               }}
             >
-              <Button variant="outlined" startIcon={<SendIcon />} onClick={handleTest}>
-                Send Test Message
+              <Button variant="outlined" title="Send Test Message" startIcon={<SendIcon />} onClick={handleTest}>
+                Test
               </Button>
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
                 Save Settings
@@ -398,7 +398,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -449,7 +449,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -545,7 +545,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -637,11 +637,12 @@ export default function SettingsPage() {
               </Button>
               <Button
                 variant="outlined"
+                title="Test Model"
                 startIcon={<SendIcon />}
                 onClick={handleTestAIModel}
                 disabled={testingAIModel || listingAIModels || savingAI}
               >
-                {testingAIModel ? "Testing..." : "Test Model"}
+                {testingAIModel ? "Testing..." : "Test"}
               </Button>
               <Button
                 variant="contained"
@@ -649,7 +650,7 @@ export default function SettingsPage() {
                 onClick={handleSaveAISettings}
                 disabled={savingAI || listingAIModels || testingAIModel}
               >
-                {savingAI ? "Saving..." : "Save"}
+                {savingAI ? "Saving..." : "Save Settings"}
               </Button>
             </Box>
           </Stack>
@@ -658,7 +659,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -715,7 +716,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Typography variant="h6">Task Queue Concurrency</Typography>
             <Typography
               variant="body2"
@@ -762,7 +763,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -820,7 +821,7 @@ export default function SettingsPage() {
               <Alert severity="warning" onClose={() => setGeneratedAdmin("")}>
                 <Stack
                   direction="row"
-                  spacing={1.5}
+                  spacing={1}
                   useFlexGap
                   sx={{
                     alignItems: "center",
@@ -883,7 +884,7 @@ export default function SettingsPage() {
               <Alert severity="warning" onClose={() => setGeneratedMCP("")}>
                 <Stack
                   direction="row"
-                  spacing={1.5}
+                  spacing={1}
                   useFlexGap
                   sx={{
                     alignItems: "center",
@@ -911,7 +912,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={1.5}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -939,7 +940,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -978,7 +979,7 @@ export default function SettingsPage() {
 
       <Card>
         <CardContent>
-          <Stack spacing={1.5}>
+          <Stack spacing={1}>
             <Typography
               variant="h6"
               sx={{
@@ -1012,7 +1013,7 @@ export default function SettingsPage() {
       <Dialog open={resetTarget !== null} onClose={() => !resetting && setResetTarget(null)} maxWidth="xs" fullWidth>
         <DialogTitle>{resetTarget === "admin" ? "Reset Admin Token" : "Reset MCP Bearer Token"}</DialogTitle>
         <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <Typography
               variant="body2"
               sx={{

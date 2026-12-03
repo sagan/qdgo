@@ -370,14 +370,14 @@ export default function CookieSources() {
   };
 
   return (
-    <Stack spacing={2.5}>
+    <Stack spacing={1}>
       <Box
         sx={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5,
+          gap: 1,
         }}
       >
         <Box>
@@ -603,7 +603,7 @@ export default function CookieSources() {
       <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
         <DialogTitle>{form.id ? "Edit Cookie Source" : "Create Cookie Source"}</DialogTitle>
         <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy
               label="Name *"
               placeholder="My Chrome CloudCookie"
@@ -675,7 +675,7 @@ export default function CookieSources() {
       <Dialog open={!!storeSource} onClose={() => setStoreSource(null)} maxWidth="md" fullWidth fullScreen={isMobile}>
         <DialogTitle>Cookie Store: {storeSource?.name}</DialogTitle>
         <DialogContent>
-          <Stack spacing={2.5} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <Box>
               <Box
                 sx={{
@@ -708,7 +708,7 @@ export default function CookieSources() {
                   />
                 )}
               </Box>
-              <Stack spacing={1.5}>
+              <Stack spacing={1}>
                 <TextField
                   multiline
                   rows={4}
@@ -727,7 +727,7 @@ export default function CookieSources() {
                 <Box
                   sx={{
                     display: "flex",
-                    gap: 1.5,
+                    gap: 1,
                     alignItems: "center",
                     flexWrap: "wrap",
                   }}
@@ -769,12 +769,12 @@ export default function CookieSources() {
                 </Typography>
               </AccordionSummary>
               <AccordionDetails>
-                <Stack spacing={1.5}>
+                <Stack spacing={1}>
                   <Box
                     sx={{
                       display: "grid",
                       gridTemplateColumns: { xs: "1fr", sm: "2fr 1fr 1.5fr 2fr auto" },
-                      gap: 1.5,
+                      gap: 1,
                       alignItems: "center",
                     }}
                   >

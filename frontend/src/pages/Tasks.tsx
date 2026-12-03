@@ -841,14 +841,14 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   }, [filteredTasks, sortBy, sortDir, profiles, assertions]);
 
   return (
-    <Stack spacing={2.5}>
+    <Stack spacing={1}>
       <Box
         sx={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5,
+          gap: 1,
         }}
       >
         <Box>
@@ -866,7 +866,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
               color: "text.secondary",
             }}
           >
-            Manage url / js tasks
+            Manage tasks
           </Typography>
         </Box>
         <Stack
@@ -938,10 +938,10 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       </Box>
 
       <Card variant="outlined" sx={{ p: 2 }}>
-        <Stack spacing={1.5}>
+        <Stack spacing={1}>
           <Stack
             direction={{ xs: "column", sm: "row" }}
-            spacing={1.5}
+            spacing={1}
             sx={{
               alignItems: { sm: "center" },
             }}
@@ -1756,7 +1756,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         </DialogTitle>
         <DialogContent>
           {debugLogDialog && (
-            <Stack spacing={1.5} sx={{ mt: 1 }}>
+            <Stack spacing={1} sx={{ mt: 1 }}>
               <Typography variant="body2">
                 <strong>Message:</strong> {debugLogDialog.message}
               </Typography>
@@ -1820,7 +1820,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                   ? JSON.stringify(toPlainCookieArray(cookiesByDomain), null, 4)
                   : JSON.stringify(d.payload, null, 2);
               return (
-                <Stack spacing={1.5} sx={{ mt: 1 }}>
+                <Stack spacing={1} sx={{ mt: 1 }}>
                   <Stack
                     direction="row"
                     spacing={1}
@@ -1991,7 +1991,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       <Dialog open={saveFilterOpen} onClose={() => !savingFilter && setSaveFilterOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>Save Filter</DialogTitle>
         <DialogContent>
-          <Stack spacing={1.5} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy
               autoFocus
               fullWidth
@@ -2034,7 +2034,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       <Dialog open={editTagsOpen} onClose={() => !batchUpdating && setEditTagsOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>Edit Tags ({filteredTasks.length} tasks)</DialogTitle>
         <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <ToggleButtonGroup
               exclusive
               fullWidth

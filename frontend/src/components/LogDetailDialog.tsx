@@ -72,7 +72,7 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
       <DialogTitle>Log Detail #{displayDetail?.id}</DialogTitle>
       <DialogContent>
         {displayDetail && (
-          <Stack spacing={1.5} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <Typography variant="body2">
               <strong>Task:</strong>{" "}
               <Box component="span" sx={{ color: displayDetail.status === "success" ? "success.main" : "error.main" }}>

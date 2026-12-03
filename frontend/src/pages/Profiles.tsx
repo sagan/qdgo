@@ -218,14 +218,14 @@ export default function Profiles() {
   };
 
   return (
-    <Stack spacing={2.5}>
+    <Stack spacing={1}>
       <Box
         sx={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5,
+          gap: 1,
         }}
       >
         <Box>
@@ -442,7 +442,7 @@ export default function Profiles() {
       <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
         <DialogTitle>{form.id ? "Edit Profile" : "Create Profile"}</DialogTitle>
         <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy
               label="Profile Name *"
               value={form.name}

@@ -137,14 +137,14 @@ export default function Assertions() {
   };
 
   return (
-    <Stack spacing={2.5}>
+    <Stack spacing={1}>
       <Box
         sx={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5,
+          gap: 1,
         }}
       >
         <Box>
@@ -162,7 +162,7 @@ export default function Assertions() {
               color: "text.secondary",
             }}
           >
-            Reusable HTTP status &amp; response regex rules to verify whether check-in requests actually succeeded.
+            Reusable HTTP status &amp; response regex rules to verify whether tasks actually succeeded.
           </Typography>
         </Box>
         <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
@@ -301,7 +301,7 @@ export default function Assertions() {
       <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
         <DialogTitle>{form.id ? "Edit Assertion" : "Create Assertion"}</DialogTitle>
         <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy
               label="Assertion Name *"
               placeholder="e.g. JSON ok:true"

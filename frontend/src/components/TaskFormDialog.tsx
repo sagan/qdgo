@@ -245,7 +245,7 @@ export default function TaskFormDialog({
     >
       <DialogTitle>{form.id ? "Edit Task #" + form.id : "Create Task"}</DialogTitle>
       <DialogContent>
-        <Stack spacing={2} sx={{ mt: 1 }}>
+        <Stack spacing={1} sx={{ mt: 1 }}>
           <FormControl fullWidth>
             <InputLabel>Task Type</InputLabel>
             <Select
@@ -415,7 +415,7 @@ export default function TaskFormDialog({
           />
 
           {form.task_type === "js" && templateParams.length > 0 && !rawEnvMode ? (
-            <Stack spacing={1.5}>
+            <Stack spacing={1}>
               <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between" }}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
                   Template Variables (Env)
@@ -489,7 +489,7 @@ export default function TaskFormDialog({
               </Typography>
             </AccordionSummary>
             <AccordionDetails>
-              <Stack spacing={2}>
+              <Stack spacing={1}>
                 <TextFieldWithCopy
                   label="Max Retries (-1 = unlimited until next cron, 0 = disabled)"
                   type="number"

@@ -209,7 +209,7 @@ export default function ImportQDModal({ open, onClose, onImported }: ImportQDMod
         )}
 
         {tab === "file" && (
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <TextField
               label="Template Name (Optional)"
               placeholder="Defaults to filename"
@@ -232,7 +232,7 @@ export default function ImportQDModal({ open, onClose, onImported }: ImportQDMod
         )}
 
         {tab === "paste" && (
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <TextField
               label="Template Name (Optional)"
               placeholder="e.g. Imported Site Check-in"
@@ -255,7 +255,7 @@ export default function ImportQDModal({ open, onClose, onImported }: ImportQDMod
         )}
 
         {tab === "url" && (
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <TextField
               label="HAR Template URL *"
               placeholder="https://github.com/qd-today/templates/blob/master/SSDForum.har"
@@ -275,7 +275,7 @@ export default function ImportQDModal({ open, onClose, onImported }: ImportQDMod
         )}
 
         {tab === "repo" && (
-          <Stack spacing={2}>
+          <Stack spacing={1}>
             <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
               <TextField
                 label="QD Repository URL"

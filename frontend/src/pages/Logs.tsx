@@ -195,14 +195,14 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
   const rangeEnd = Math.min(total, (page - 1) * PAGE_SIZE + logs.length);
 
   return (
-    <Stack spacing={2.5}>
+    <Stack spacing={1}>
       <Box
         sx={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5,
+          gap: 1,
         }}
       >
         <Typography
@@ -215,7 +215,7 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
         </Typography>
         <Stack
           direction="row"
-          spacing={1.5}
+          spacing={1}
           useFlexGap
           sx={{
             alignItems: "center",
@@ -242,7 +242,7 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
               <TextField {...params} label="Filter by Task" placeholder="Search by ID or name..." />
             )}
           />
-          <Button startIcon={<RefreshIcon />} onClick={() => load(taskIdFilter, page)}>
+          <Button variant="outlined" startIcon={<RefreshIcon />} onClick={() => load(taskIdFilter, page)}>
             Refresh
           </Button>
           <Button
@@ -268,7 +268,7 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
                 justifyContent: "space-between",
                 alignItems: "center",
                 flexWrap: "wrap",
-                gap: 1.5,
+                gap: 1,
                 px: 2,
                 py: 1.5,
               }}

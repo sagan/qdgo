@@ -197,14 +197,14 @@ export default function Envs() {
   };
 
   return (
-    <Stack spacing={2.5}>
+    <Stack spacing={1}>
       <Box
         sx={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5,
+          gap: 1,
         }}
       >
         <Box>
@@ -346,7 +346,7 @@ export default function Envs() {
       <Dialog {...dialogProps} maxWidth="md" fullWidth fullScreen={isMobile}>
         <DialogTitle>{form.id ? "Edit Env" : "Create Env"}</DialogTitle>
         <DialogContent sx={{ px: { xs: 2, sm: 3 } }}>
-          <Stack spacing={2} sx={{ mt: 1 }}>
+          <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy
               label="Env Name *"
               value={form.name}
@@ -363,7 +363,7 @@ export default function Envs() {
             <Divider />
             <Stack
               direction={{ xs: "column", sm: "row" }}
-              spacing={1.5}
+              spacing={1}
               sx={{
                 justifyContent: "space-between",
                 alignItems: { xs: "stretch", sm: "center" },

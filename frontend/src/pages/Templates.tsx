@@ -232,14 +232,14 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
   };
 
   return (
-    <Stack spacing={2.5}>
+    <Stack spacing={1}>
       <Box
         sx={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
-          gap: 1.5,
+          gap: 1,
         }}
       >
         <Box>
@@ -257,7 +257,7 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
               color: "text.secondary",
             }}
           >
-            Reusable JavaScript scripts shared across "js" tasks.
+            Reusable scripts shared across "js" tasks.
           </Typography>
         </Box>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexShrink: 0 }}>
