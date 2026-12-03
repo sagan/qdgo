@@ -1333,10 +1333,11 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                                 ? "underline double"
                                 : "unset",
                             fontWeight: t.debug_mode ? "bold" : "unset",
+                            border: t.template_id ? "1px solid" : "unset",
                           }}
                           title={`${t.task_type === "js" ? "JS" : t.method}${
                             t.real_browser ? " · CDP" : t.full_runtime ? " · FULL" : ""
-                          }${t.debug_mode ? " · DBG" : ""}`}
+                          }${t.debug_mode ? " · DBG" : ""}${t.template_id ? ` (TPL #${t.template_id})` : ""}`}
                         >
                           {t.task_type === "js" ? "JS" : t.method}
                         </Typography>
