@@ -103,4 +103,79 @@ func TestScoreSlotCookiesForURL(t *testing.T) {
 			t.Fatalf("expected tier 0 for expired cookies, got %+v", s)
 		}
 	})
+
+	t.Run("localStorage outranks CDN-only cookies and ranks below non-CDN cookies", func(t *testing.T) {
+		slotNonCDNSession := &SlotDataPayload{
+			Slot:      1,
+			UpdatedAt: 100,
+			Cookies: map[string][]SerializedCookie{
+				"example.com": {
+					{Name: "sid", Value: "s1", Domain: ".example.com", Path: "/", Session: true},
+				},
+			},
+		}
+		slotLSNewer := &SlotDataPayload{
+			Slot:      2,
+			UpdatedAt: 200,
+			LocalStorage: map[string]LocalStorageEntry{
+				"app.example.com": {
+					UpdatedAt: 8000,
+					Data:      map[string]string{"token": "abc"},
+				},
+			},
+		}
+		slotLSOlderWithCDN := &SlotDataPayload{
+			Slot:      3,
+			UpdatedAt: 500,
+			Cookies: map[string][]SerializedCookie{
+				"example.com": {
+					{Name: "cf_clearance", Value: "cf", Domain: ".example.com", Path: "/", ExpirationDate: floatPtr(now + 86400)},
+				},
+			},
+			LocalStorage: map[string]LocalStorageEntry{
+				"app.example.com": {
+					UpdatedAt: 5000,
+					Data:      map[string]string{"token": "old"},
+				},
+			},
+		}
+		slotCDNOnly := &SlotDataPayload{
+			Slot:      4,
+			UpdatedAt: 900,
+			Cookies: map[string][]SerializedCookie{
+				"example.com": {
+					{Name: "cf_clearance", Value: "cf", Domain: ".example.com", Path: "/", ExpirationDate: floatPtr(now + 86400)},
+				},
+			},
+		}
+		slotEmptyLS := &SlotDataPayload{
+			Slot:      5,
+			UpdatedAt: 1000,
+			LocalStorage: map[string]LocalStorageEntry{
+				"app.example.com": {
+					UpdatedAt: 9999,
+					Data:      map[string]string{},
+				},
+			},
+		}
+
+		sSession := ScoreSlotCookiesForURL(slotNonCDNSession, targetURL, 100)
+		sLSNewer := ScoreSlotCookiesForURL(slotLSNewer, targetURL, 200)
+		sLSOlder := ScoreSlotCookiesForURL(slotLSOlderWithCDN, targetURL, 500)
+		sCDN := ScoreSlotCookiesForURL(slotCDNOnly, targetURL, 900)
+		sEmptyLS := ScoreSlotCookiesForURL(slotEmptyLS, targetURL, 1000)
+
+		if !sSession.BetterThan(sLSNewer) {
+			t.Fatalf("expected non-CDN session (%+v) to beat localStorage (%+v)", sSession, sLSNewer)
+		}
+		if !sLSNewer.BetterThan(sLSOlder) {
+			t.Fatalf("expected newer localStorage (%+v) to beat older localStorage (%+v)", sLSNewer, sLSOlder)
+		}
+		if !sLSOlder.BetterThan(sCDN) {
+			t.Fatalf("expected localStorage+CDN (%+v) to beat CDN-only (%+v)", sLSOlder, sCDN)
+		}
+		if !sCDN.BetterThan(sEmptyLS) || sEmptyLS.Tier != 0 {
+			t.Fatalf("expected CDN-only (%+v) to beat empty localStorage (%+v, tier should be 0)", sCDN, sEmptyLS)
+		}
+	})
 }

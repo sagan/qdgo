@@ -119,6 +119,26 @@ func TestBunReleaseAssetName(t *testing.T) {
 	}
 }
 
+func TestEvalAnyReturnValueLocalStorageFlags(t *testing.T) {
+	ret := evalAnyReturnValue(map[string]any{
+		"exit_status":         0,
+		"update_local_storage": true,
+		"clear_local_storage":  false,
+	})
+	if !ret.Success || !ret.UpdateLocalStorage || ret.ClearLocalStorage {
+		t.Fatalf("unexpected eval result: %+v", ret)
+	}
+
+	retClear := evalAnyReturnValue(map[string]any{
+		"exit_status":          1,
+		"update_local_storage": true,
+		"clear_local_storage":  true,
+	})
+	if retClear.Success || !retClear.UpdateLocalStorage || !retClear.ClearLocalStorage {
+		t.Fatalf("unexpected clear eval result: %+v", retClear)
+	}
+}
+
 func TestDownloadBunAndDetect(t *testing.T) {
 	asset, err := BunReleaseAssetName(runtime.GOOS, runtime.GOARCH, IsMuslLinux())
 	if err != nil {

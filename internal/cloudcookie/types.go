@@ -43,10 +43,11 @@ type SlotMetaEntry struct {
 }
 
 type Slot0Payload struct {
-	SchemaVersion int                      `json:"schema_version"`
-	UpdatedAt     int64                    `json:"updated_at"`
-	BookmarksSlot *uint32                  `json:"bookmarks_slot,omitempty"`
-	Slots         map[string]SlotMetaEntry `json:"slots"`
+	SchemaVersion       int                      `json:"schema_version"`
+	UpdatedAt           int64                    `json:"updated_at"`
+	BookmarksSlot       *uint32                  `json:"bookmarks_slot,omitempty"`
+	LocalStorageDomains []string                 `json:"local_storage_domains,omitempty"`
+	Slots               map[string]SlotMetaEntry `json:"slots"`
 }
 
 type SerializedCookie struct {
@@ -87,6 +88,11 @@ type BrowserMeta struct {
 	ExtensionVersion string             `json:"extension_version,omitempty"`
 }
 
+type LocalStorageEntry struct {
+	UpdatedAt int64             `json:"updated_at"`
+	Data      map[string]string `json:"data"`
+}
+
 type SlotDataPayload struct {
 	SchemaVersion int                           `json:"schema_version"`
 	Slot          uint32                        `json:"slot"`
@@ -96,6 +102,7 @@ type SlotDataPayload struct {
 	DomainCount   int                           `json:"domain_count"`
 	Meta          *BrowserMeta                  `json:"meta,omitempty"`
 	Cookies       map[string][]SerializedCookie `json:"cookies"`
+	LocalStorage  map[string]LocalStorageEntry  `json:"local_storage,omitempty"`
 }
 
 type ServerError struct {

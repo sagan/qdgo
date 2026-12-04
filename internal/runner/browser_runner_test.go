@@ -869,3 +869,140 @@ func TestRealBrowserDebugScreenshotLifecycle(t *testing.T) {
 		t.Fatalf("expected 3 CDP Page.captureScreenshot calls, got %d", screenshotCalls.Load())
 	}
 }
+
+func TestRealBrowserLocalStorageInjection(t *testing.T) {
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *fhttp.Request) bool { return true },
+	}
+	var injectedScript atomic.Value
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	srvURL := "http://" + ln.Addr().String()
+
+	handler := fhttp.HandlerFunc(func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		if r.URL.Path == "/json/version" {
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"webSocketDebuggerUrl": "ws://" + r.Host + "/devtools/browser/test-ls",
+			})
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID        int64           `json:"id"`
+				Method    string          `json:"method"`
+				Params    json.RawMessage `json:"params"`
+				SessionID string          `json:"sessionId"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			sendResult := func(res any) {
+				b, _ := json.Marshal(res)
+				_ = conn.WriteJSON(map[string]any{
+					"id":        req.ID,
+					"sessionId": req.SessionID,
+					"result":    json.RawMessage(b),
+				})
+			}
+			sendEvent := func(method string, params any) {
+				b, _ := json.Marshal(params)
+				_ = conn.WriteJSON(map[string]any{
+					"method":    method,
+					"sessionId": req.SessionID,
+					"params":    json.RawMessage(b),
+				})
+			}
+			switch req.Method {
+			case "Target.createBrowserContext":
+				sendResult(map[string]string{"browserContextId": "ctx-1"})
+			case "Target.createTarget":
+				sendResult(map[string]string{"targetId": "target-1"})
+			case "Target.attachToTarget":
+				sendResult(map[string]string{"sessionId": "session-1"})
+			case "Page.addScriptToEvaluateOnNewDocument":
+				var p struct {
+					Source string `json:"source"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				injectedScript.Store(p.Source)
+				sendResult(map[string]any{"identifier": "1"})
+			case "Page.navigate":
+				sendResult(map[string]string{"frameId": "frame-1", "loaderId": "loader-1"})
+				sendEvent("Network.responseReceived", map[string]any{
+					"requestId": "req-doc-1",
+					"frameId":   "frame-1",
+					"type":      "Document",
+					"response": map[string]any{
+						"status":   200,
+						"mimeType": "text/html",
+						"headers":  map[string]string{"Content-Type": "text/html"},
+					},
+				})
+				sendEvent("Network.loadingFinished", map[string]any{"requestId": "req-doc-1"})
+				sendEvent("Page.loadEventFired", map[string]any{})
+			case "Runtime.evaluate":
+				sendResult(map[string]any{"result": map[string]any{"value": "<html>ok</html>"}})
+			default:
+				sendResult(map[string]any{})
+			}
+		}
+	})
+	srv := &fhttp.Server{Handler: handler}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg, err := st.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.BrowserCDPURL = srvURL
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	prof := store.Profile{Name: "p-rb-ls", TLSProfile: "chrome_146"}
+	if err := st.CreateProfile(&prof); err != nil {
+		t.Fatal(err)
+	}
+	task := store.Task{
+		Name:        "rb-ls",
+		TaskType:    "url",
+		ProfileID:   prof.ID,
+		URL:         "https://app.example.com/checkin",
+		RealBrowser: true,
+		Env:         `LOCAL_STORAGE={"app.example.com":{"updated_at":1234,"data":{"auth":"xyz"}}}`,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	logEntry, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if logEntry.Status != "success" {
+		t.Fatalf("expected success, got %+v", logEntry)
+	}
+	gotScript, _ := injectedScript.Load().(string)
+	if !strings.Contains(gotScript, "app.example.com") || !strings.Contains(gotScript, "xyz") {
+		t.Fatalf("expected real_browser to inject localStorage script before navigation, got: %q", gotScript)
+	}
+}

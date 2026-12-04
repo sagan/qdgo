@@ -157,7 +157,8 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 	effectiveCDPURL := strings.TrimSpace(cfg.BrowserCDPURL)
 	var cdpProxy *virtualCDPProxy
 	if effectiveCDPURL != "" {
-		cdpProxy, err = startVirtualCDPProxy(runCtx, effectiveCDPURL, profile, cm)
+		initialLS := parseLocalStorageEnv(envVars[localStorageEnvKey])
+		cdpProxy, err = startVirtualCDPProxy(runCtx, effectiveCDPURL, profile, cm, initialLS)
 		if err != nil {
 			return jsRunResult{Success: false, Message: fmt.Sprintf("start virtual CDP proxy: %v", err)}
 		}
@@ -557,6 +558,25 @@ func (r *Runner) runBunJSTask(ctx context.Context, task store.Task, profile stor
 			ret.Message = fmt.Sprintf("%s (update_env error: %v)", ret.Message, err)
 		}
 	}
+	if ret.ClearLocalStorage && task.ID > 0 {
+		if err := r.store.DeleteTaskEnvKeys(task.ID, []string{localStorageEnvKey}); err != nil {
+			ret.Message = fmt.Sprintf("%s (clear_local_storage error: %v)", ret.Message, err)
+		}
+	} else if ret.UpdateLocalStorage && task.ID > 0 && cdpProxy != nil {
+		if lsMap, usedCDP, lsErr := cdpProxy.CollectLocalStorage(runCtx); lsErr != nil {
+			ret.Message = fmt.Sprintf("%s (update_local_storage error: %v)", ret.Message, lsErr)
+		} else if usedCDP {
+			if len(lsMap) == 0 {
+				if err := r.store.DeleteTaskEnvKeys(task.ID, []string{localStorageEnvKey}); err != nil {
+					ret.Message = fmt.Sprintf("%s (update_local_storage error: %v)", ret.Message, err)
+				}
+			} else if lsBytes, mErr := json.Marshal(lsMap); mErr == nil {
+				if err := r.store.MergeTaskEnv(task.ID, map[string]string{localStorageEnvKey: string(lsBytes)}); err != nil {
+					ret.Message = fmt.Sprintf("%s (update_local_storage error: %v)", ret.Message, err)
+				}
+			}
+		}
+	}
 	if ret.ClearCookies && task.ID > 0 {
 		_ = r.store.ClearTaskCookieCache(task.ID)
 	} else if ret.UpdateCookies && task.ID > 0 {
@@ -688,6 +708,16 @@ func evalAnyReturnValue(val any) jsReturnEval {
 		if clearVal, exists := obj["clear_cookies"]; exists && clearVal != nil {
 			if b, ok := clearVal.(bool); ok {
 				res.ClearCookies = b
+			}
+		}
+		if lsVal, exists := obj["update_local_storage"]; exists && lsVal != nil {
+			if b, ok := lsVal.(bool); ok {
+				res.UpdateLocalStorage = b
+			}
+		}
+		if clearLSVal, exists := obj["clear_local_storage"]; exists && clearLSVal != nil {
+			if b, ok := clearLSVal.(bool); ok {
+				res.ClearLocalStorage = b
 			}
 		}
 		return res

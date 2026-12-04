@@ -623,7 +623,7 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		if cdpURL == "" {
 			return finalize("failed", 0, cookiesUsed, "real browser mode requires browser_cdp_url to be configured in Settings", "", "")
 		}
-		statusCode, headersText, respText, debugLog, screenshotData, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, debugEnabled)
+		statusCode, headersText, respText, debugLog, screenshotData, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, envVars[localStorageEnvKey], debugEnabled)
 		snippet = truncateSnippet(respText, 1000)
 		if err != nil {
 			return finalize("failed", statusCode, cookiesUsed, err.Error(), snippet, debugLog)
@@ -992,6 +992,9 @@ func buildScopedCookiePayload(src *cloudcookie.SlotDataPayload, cookies []cloudc
 		out.InstanceName = src.InstanceName
 		out.UpdatedAt = src.UpdatedAt
 		out.Meta = src.Meta
+		if len(src.LocalStorage) > 0 {
+			out.LocalStorage = mergeLocalStorageMaps(src.LocalStorage, nil)
+		}
 	}
 	type cookieKey struct {
 		normDomain string

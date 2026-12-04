@@ -954,6 +954,24 @@ func TestFormatDotEnvMergeTaskEnvAndSelfCookieCache(t *testing.T) {
 	if csID != -1 || stale {
 		t.Fatalf("expected csID=-1 and stale=false, got csID=%d stale=%v", csID, stale)
 	}
+
+	if err := st.DeleteTaskEnvKeys(task.ID, []string{"BAR"}); err != nil {
+		t.Fatalf("DeleteTaskEnvKeys: %v", err)
+	}
+	gotAfterDelete, err := st.GetTask(task.ID)
+	if err != nil {
+		t.Fatalf("GetTask after DeleteTaskEnvKeys: %v", err)
+	}
+	gotEnvAfterDelete, err := ParseDotEnv(gotAfterDelete.Env)
+	if err != nil {
+		t.Fatalf("ParseDotEnv after delete: %v", err)
+	}
+	if _, exists := gotEnvAfterDelete["BAR"]; exists {
+		t.Fatalf("expected BAR to be deleted, got %+v", gotEnvAfterDelete)
+	}
+	if gotEnvAfterDelete["FOO"] != "new" || gotEnvAfterDelete["KEEP"] != "yes" {
+		t.Fatalf("unexpected env after delete: %+v", gotEnvAfterDelete)
+	}
 }
 
 func TestPruneTaskLogsWithScreenshots(t *testing.T) {

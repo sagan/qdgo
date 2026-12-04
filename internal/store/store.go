@@ -1472,6 +1472,51 @@ func (s *Store) MergeTaskEnv(taskID int64, updates map[string]string) error {
 	return tx.Commit()
 }
 
+// DeleteTaskEnvKeys removes the specified keys from a task's env field and updates updated_at.
+func (s *Store) DeleteTaskEnvKeys(taskID int64, keys []string) error {
+	if taskID <= 0 || len(keys) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentEnv string
+	err = tx.QueryRow(`SELECT env FROM tasks WHERE id = ?`, taskID).Scan(&currentEnv)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	merged, err := ParseDotEnv(currentEnv)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, k := range keys {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		if _, exists := merged[key]; exists {
+			delete(merged, key)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+
+	if _, err := tx.Exec(`UPDATE tasks SET env = ?, updated_at = ? WHERE id = ?`, FormatDotEnv(merged), time.Now().UTC(), taskID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ClearTaskCookieCache(taskID int64) error {
 	_, err := s.db.Exec(`
 		UPDATE tasks

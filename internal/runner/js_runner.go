@@ -996,11 +996,13 @@ func skipTriviaAndSemicolons(s string, start, limit int) int {
 }
 
 type jsReturnEval struct {
-	Success       bool
-	Message       string
-	UpdateEnv     map[string]string
-	UpdateCookies bool
-	ClearCookies  bool
+	Success            bool
+	Message            string
+	UpdateEnv          map[string]string
+	UpdateCookies      bool
+	ClearCookies       bool
+	UpdateLocalStorage bool
+	ClearLocalStorage  bool
 }
 
 func evalJSReturnValue(val goja.Value) jsReturnEval {

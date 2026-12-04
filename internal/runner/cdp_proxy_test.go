@@ -14,6 +14,7 @@ import (
 	"github.com/bogdanfinn/fhttp/cookiejar"
 	"github.com/bogdanfinn/websocket"
 
+	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/store"
 )
 
@@ -156,7 +157,7 @@ func TestVirtualCDPProxy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	proxy, err := startVirtualCDPProxy(ctx, upstreamBaseURL, prof, cm)
+	proxy, err := startVirtualCDPProxy(ctx, upstreamBaseURL, prof, cm, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,5 +283,247 @@ func TestVirtualCDPProxy(t *testing.T) {
 	}
 	if proxy.CookiesInjected() != 1 {
 		t.Fatalf("expected CookiesInjected=1, got %d", proxy.CookiesInjected())
+	}
+}
+
+func TestVirtualCDPProxyLocalStorageInjectAndCollect(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	prof := store.Profile{Name: "p-ls", TLSProfile: "chrome_146"}
+	if err := st.CreateProfile(&prof); err != nil {
+		t.Fatal(err)
+	}
+	task := store.Task{Name: "t-ls", TaskType: "js", ProfileID: prof.ID}
+
+	var (
+		mu             sync.Mutex
+		injectedScript string
+		domQueries     []string
+	)
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *fhttp.Request) bool { return true }}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamBaseURL := "http://" + ln.Addr().String()
+	upstreamWSURL := "ws://" + ln.Addr().String() + "/devtools/browser/upstream-ls"
+
+	upstreamMux := fhttp.NewServeMux()
+	upstreamMux.HandleFunc("/json/version", func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Browser":              "Chrome/146.0",
+			"webSocketDebuggerUrl": upstreamWSURL,
+		})
+	})
+	upstreamMux.HandleFunc("/devtools/browser/upstream-ls", func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req cdpRequest
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			switch req.Method {
+			case "Target.createBrowserContext":
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"browserContextId": "ctx-ls-1"},
+				})
+			case "Target.createTarget":
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"targetId": "tgt-ls-1"},
+				})
+			case "Target.setAutoAttach":
+				_ = conn.WriteJSON(map[string]any{
+					"method": "Target.attachedToTarget",
+					"params": map[string]any{
+						"sessionId": "sess-ls-1",
+						"targetInfo": map[string]any{
+							"targetId":         "tgt-ls-1",
+							"type":             "page",
+							"browserContextId": "ctx-ls-1",
+						},
+					},
+				})
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{},
+				})
+			case "Page.addScriptToEvaluateOnNewDocument":
+				b, _ := json.Marshal(req.Params)
+				var p struct {
+					Source string `json:"source"`
+				}
+				_ = json.Unmarshal(b, &p)
+				mu.Lock()
+				injectedScript = p.Source
+				mu.Unlock()
+				_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{"identifier": "1"}})
+			case "DOMStorage.getDOMStorageItems":
+				b, _ := json.Marshal(req.Params)
+				var p struct {
+					StorageID struct {
+						SecurityOrigin string `json:"securityOrigin"`
+					} `json:"storageId"`
+				}
+				_ = json.Unmarshal(b, &p)
+				mu.Lock()
+				domQueries = append(domQueries, p.StorageID.SecurityOrigin)
+				mu.Unlock()
+				var entries [][]string
+				switch p.StorageID.SecurityOrigin {
+				case "https://app.example.com":
+					entries = [][]string{{"token", "updated-tok"}}
+				case "https://new.example.com":
+					entries = [][]string{{"session", "new-sess"}}
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"entries": entries},
+				})
+			default:
+				_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+			}
+		}
+	})
+	upstreamSrv := &fhttp.Server{Handler: upstreamMux}
+	go func() { _ = upstreamSrv.Serve(ln) }()
+	defer upstreamSrv.Close()
+
+	r := NewRunner(st, nil)
+	jar, _ := cookiejar.New(nil)
+	cm := newCookieMatcher(r, task, prof, jar)
+
+	initialLS := map[string]cloudcookie.LocalStorageEntry{
+		"app.example.com": {
+			UpdatedAt: 1000,
+			Data:      map[string]string{"token": "initial-tok"},
+		},
+		"keep.example.com": {
+			UpdatedAt: 2000,
+			Data:      map[string]string{"k": "v"},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	proxy, err := startVirtualCDPProxy(ctx, upstreamBaseURL, prof, cm, initialLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+
+	verResp, err := http.Get(proxy.BaseURL() + "/json/version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verInfo struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	_ = json.NewDecoder(verResp.Body).Decode(&verInfo)
+	verResp.Body.Close()
+
+	clientConn, _, err := websocket.DefaultDialer.DialContext(ctx, verInfo.WebSocketDebuggerURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = clientConn.WriteJSON(map[string]any{
+		"id":     1,
+		"method": "Target.setAutoAttach",
+		"params": map[string]any{"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true},
+	})
+	for {
+		_, data, err := clientConn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg cdpMessage
+		if json.Unmarshal(data, &msg) == nil && msg.ID == 1 {
+			break
+		}
+	}
+
+	_ = clientConn.WriteJSON(map[string]any{
+		"id":        2,
+		"sessionId": "sess-ls-1",
+		"method":    "Page.navigate",
+		"params":    map[string]any{"url": "https://app.example.com/checkin"},
+	})
+	for {
+		_, data, err := clientConn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg cdpMessage
+		if json.Unmarshal(data, &msg) == nil && msg.ID == 2 {
+			break
+		}
+	}
+
+	_ = clientConn.WriteJSON(map[string]any{
+		"id":        3,
+		"sessionId": "sess-ls-1",
+		"method":    "Page.navigate",
+		"params":    map[string]any{"url": "https://new.example.com/home"},
+	})
+	for {
+		_, data, err := clientConn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg cdpMessage
+		if json.Unmarshal(data, &msg) == nil && msg.ID == 3 {
+			break
+		}
+	}
+
+	// Simulate Puppeteer calling browser.disconnect() before task returns update_local_storage: true.
+	_ = clientConn.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	gotScript := injectedScript
+	mu.Unlock()
+	if !strings.Contains(gotScript, "app.example.com") || !strings.Contains(gotScript, "initial-tok") {
+		t.Fatalf("expected Page.addScriptToEvaluateOnNewDocument to inject initial localStorage, got: %q", gotScript)
+	}
+
+	collected, usedCDP, err := proxy.CollectLocalStorage(ctx)
+	if err != nil {
+		t.Fatalf("CollectLocalStorage: %v", err)
+	}
+	if !usedCDP {
+		t.Fatal("expected usedCDP=true")
+	}
+	if collected["app.example.com"].Data["token"] != "updated-tok" {
+		t.Fatalf("expected updated token for app.example.com, got %+v", collected["app.example.com"])
+	}
+	if collected["new.example.com"].Data["session"] != "new-sess" {
+		t.Fatalf("expected session for new.example.com, got %+v", collected["new.example.com"])
+	}
+	if collected["keep.example.com"].UpdatedAt != 2000 || collected["keep.example.com"].Data["k"] != "v" {
+		t.Fatalf("expected unvisited keep.example.com preserved, got %+v", collected["keep.example.com"])
+	}
+	mu.Lock()
+	queriesCount := len(domQueries)
+	mu.Unlock()
+	if queriesCount != 2 {
+		t.Fatalf("expected 2 DOMStorage queries, got %d (%v)", queriesCount, domQueries)
 	}
 }

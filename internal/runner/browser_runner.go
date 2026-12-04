@@ -16,6 +16,7 @@ import (
 
 	"github.com/bogdanfinn/websocket"
 
+	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/store"
 )
 
@@ -344,6 +345,7 @@ func (r *Runner) runRealBrowserTask(
 	task store.Task,
 	profile store.Profile,
 	cookieRes resolvedCookies,
+	localStorageEnv string,
 	debugEnabled bool,
 ) (statusCode int, headersText string, respText string, debugLog string, screenshotData []byte, err error) {
 	timeout := task.TimeoutSeconds
@@ -525,6 +527,20 @@ func (r *Runner) runRealBrowserTask(
 		}
 		if err := cdp.call(runCtx, sid, "Network.setCookies", map[string]any{
 			"cookies": cdpCookies,
+		}, nil); err != nil {
+			return 0, "", "", "", nil, err
+		}
+	}
+
+	// Inject localStorage before navigating so initial page scripts see it.
+	var payloadLS map[string]cloudcookie.LocalStorageEntry
+	if cookieRes.Payload != nil {
+		payloadLS = cookieRes.Payload.LocalStorage
+	}
+	mergedLS := mergeLocalStorageMaps(payloadLS, parseLocalStorageEnv(localStorageEnv))
+	if lsScript := buildLocalStorageInjectionScript(mergedLS); lsScript != "" {
+		if err := cdp.call(runCtx, sid, "Page.addScriptToEvaluateOnNewDocument", map[string]any{
+			"source": lsScript,
 		}, nil); err != nil {
 			return 0, "", "", "", nil, err
 		}
