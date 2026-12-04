@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Alert,
   AppBar,
@@ -10,6 +10,7 @@ import {
   CssBaseline,
   Divider,
   Drawer,
+  Fade,
   GlobalStyles,
   IconButton,
   Link,
@@ -17,6 +18,7 @@ import {
   ListItemButton,
   ListItemIcon,
   ListItemText,
+  Paper,
   Stack,
   TextField,
   ThemeProvider,
@@ -47,6 +49,7 @@ import { version as VERSION } from "../package.json";
 import { api, AuthStatus } from "./api/client";
 import { NavigationCacheContext, pageCache } from "./utils/pageCache";
 import { flushCacheAndServiceWorker } from "./utils/flushCache";
+import { getBackgroundRefreshCount, subscribeBackgroundRefresh } from "./utils/apiCache";
 import Tasks from "./pages/Tasks";
 import Profiles from "./pages/Profiles";
 import CookieSources from "./pages/CookieSources";
@@ -104,6 +107,7 @@ export default function App() {
   const [loggingIn, setLoggingIn] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const isMobile = useMediaQuery("(max-width:900px)");
+  const bgRefreshCount = useSyncExternalStore(subscribeBackgroundRefresh, getBackgroundRefreshCount, () => 0);
 
   const setMainScrollRef = useCallback((el: HTMLDivElement | null) => {
     mainScrollRef.current = el;
@@ -543,6 +547,36 @@ export default function App() {
               {nav === "settings" && <SettingsPage />}
             </NavigationCacheContext.Provider>
           </Box>
+
+          <Fade in={bgRefreshCount > 0} unmountOnExit>
+            <Paper
+              elevation={3}
+              aria-live="polite"
+              aria-label="Refreshing data"
+              sx={{
+                position: "fixed",
+                right: 16,
+                bottom: 16,
+                zIndex: (t) => t.zIndex.snackbar,
+                display: "flex",
+                alignItems: "center",
+                gap: 1,
+                px: 1.5,
+                py: 0.75,
+                borderRadius: 999,
+                pointerEvents: "none",
+                bgcolor: (t) => alpha(t.palette.background.paper, 0.9),
+                backdropFilter: "blur(8px)",
+                border: 1,
+                borderColor: "divider",
+              }}
+            >
+              <CircularProgress size={16} thickness={5} />
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500 }}>
+                Syncing...
+              </Typography>
+            </Paper>
+          </Fade>
         </Box>
       )}
     </ThemeProvider>

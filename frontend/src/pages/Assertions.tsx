@@ -28,6 +28,7 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, Assertion, formatSaveError } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -71,20 +72,27 @@ export default function Assertions() {
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
 
-  const load = async () => {
-    try {
-      setAssertions(await api.listAssertions());
-      hasLoadedRef.current = true;
-      setError("");
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+  const load = async (options?: { signal?: AbortSignal; skipCache?: boolean }) => {
+    await loadWithSwr<Assertion[]>({
+      signal: options?.signal,
+      skipCache: options?.skipCache,
+      readCache: () => readApiCache<Assertion[]>("/api/v1/assertions"),
+      fetchFresh: (signal) => api.listAssertions(signal),
+      applyData: (data) => {
+        setAssertions(data);
+        hasLoadedRef.current = true;
+        setError("");
+      },
+      onError: (e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    });
   };
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await load();
+      await load({ skipCache: true });
     } finally {
       setRefreshing(false);
     }
@@ -102,7 +110,9 @@ export default function Assertions() {
       }
     }
     finishScrollRestore();
-    load();
+    const controller = new AbortController();
+    load({ signal: controller.signal });
+    return () => controller.abort();
   }, [navSeq]);
 
   useEffect(() => {

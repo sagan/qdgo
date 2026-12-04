@@ -45,6 +45,7 @@ import StorageIcon from "@mui/icons-material/Storage";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry, formatSaveError } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -206,20 +207,27 @@ export default function CookieSources() {
       .map(([domain, list]) => ({ domain, entries: list }));
   }, [entries]);
 
-  const load = async () => {
-    try {
-      setSources(await api.listCookieSources());
-      hasLoadedRef.current = true;
-      setError("");
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+  const load = async (options?: { signal?: AbortSignal; skipCache?: boolean }) => {
+    await loadWithSwr<CookieSource[]>({
+      signal: options?.signal,
+      skipCache: options?.skipCache,
+      readCache: () => readApiCache<CookieSource[]>("/api/v1/cookies"),
+      fetchFresh: (signal) => api.listCookieSources(signal),
+      applyData: (data) => {
+        setSources(data);
+        hasLoadedRef.current = true;
+        setError("");
+      },
+      onError: (e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    });
   };
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await load();
+      await load({ skipCache: true });
     } finally {
       setRefreshing(false);
     }
@@ -237,7 +245,9 @@ export default function CookieSources() {
       }
     }
     finishScrollRestore();
-    load();
+    const controller = new AbortController();
+    load({ signal: controller.signal });
+    return () => controller.abort();
   }, [navSeq]);
 
   useEffect(() => {

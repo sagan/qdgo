@@ -31,6 +31,7 @@ import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, Env, formatSaveError } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -74,20 +75,27 @@ export default function Envs() {
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
 
-  const load = async () => {
-    try {
-      setEnvs(await api.listEnvs());
-      hasLoadedRef.current = true;
-      setError("");
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+  const load = async (options?: { signal?: AbortSignal; skipCache?: boolean }) => {
+    await loadWithSwr<Env[]>({
+      signal: options?.signal,
+      skipCache: options?.skipCache,
+      readCache: () => readApiCache<Env[]>("/api/v1/envs"),
+      fetchFresh: (signal) => api.listEnvs(signal),
+      applyData: (data) => {
+        setEnvs(data);
+        hasLoadedRef.current = true;
+        setError("");
+      },
+      onError: (e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    });
   };
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await load();
+      await load({ skipCache: true });
     } finally {
       setRefreshing(false);
     }
@@ -105,7 +113,9 @@ export default function Envs() {
       }
     }
     finishScrollRestore();
-    load();
+    const controller = new AbortController();
+    load({ signal: controller.signal });
+    return () => controller.abort();
   }, [navSeq]);
 
   useEffect(() => {

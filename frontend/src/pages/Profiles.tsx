@@ -33,6 +33,7 @@ import NetworkCheckIcon from "@mui/icons-material/NetworkCheck";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, CookieSource, Env, formatSaveError, Profile, TLSProfileInfo } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
@@ -88,29 +89,47 @@ export default function Profiles() {
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
 
-  const load = async () => {
-    try {
-      const [p, cs, envList, tls] = await Promise.all([
-        api.listProfiles(),
-        api.listCookieSources(),
-        api.listEnvs(),
-        api.listTLSProfiles(),
-      ]);
-      setProfiles(p);
-      setSources(cs);
-      setEnvs(envList);
-      setTlsProfiles(tls);
-      hasLoadedRef.current = true;
-      setError("");
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+  const load = async (options?: { signal?: AbortSignal; skipCache?: boolean }) => {
+    await loadWithSwr<[Profile[], CookieSource[], Env[], TLSProfileInfo[]]>({
+      signal: options?.signal,
+      skipCache: options?.skipCache,
+      readCache: async () => {
+        const results = await Promise.all([
+          readApiCache<Profile[]>("/api/v1/profiles"),
+          readApiCache<CookieSource[]>("/api/v1/cookies"),
+          readApiCache<Env[]>("/api/v1/envs"),
+          readApiCache<TLSProfileInfo[]>("/api/v1/tls-profiles"),
+        ]);
+        if (results.every((item) => item !== undefined)) {
+          return results as [Profile[], CookieSource[], Env[], TLSProfileInfo[]];
+        }
+        return undefined;
+      },
+      fetchFresh: (signal) =>
+        Promise.all([
+          api.listProfiles(signal),
+          api.listCookieSources(signal),
+          api.listEnvs(signal),
+          api.listTLSProfiles(signal),
+        ]),
+      applyData: ([p, cs, envList, tls]) => {
+        setProfiles(p);
+        setSources(cs);
+        setEnvs(envList);
+        setTlsProfiles(tls);
+        hasLoadedRef.current = true;
+        setError("");
+      },
+      onError: (e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    });
   };
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await load();
+      await load({ skipCache: true });
     } finally {
       setRefreshing(false);
     }
@@ -131,7 +150,9 @@ export default function Profiles() {
       }
     }
     finishScrollRestore();
-    load();
+    const controller = new AbortController();
+    load({ signal: controller.signal });
+    return () => controller.abort();
   }, [navSeq]);
 
   useEffect(() => {

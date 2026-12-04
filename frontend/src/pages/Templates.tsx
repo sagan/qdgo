@@ -31,6 +31,7 @@ import FileUploadIcon from "@mui/icons-material/FileUpload";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, Assertion, Profile, QDImportResult, Task, Template } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import ImportQDModal from "../components/ImportQDModal";
 import TaskFormDialog, { emptyTaskForm, TaskForm } from "../components/TaskFormDialog";
 import TemplateFormDialog, { emptyTemplateForm, TemplateForm, templateToForm } from "../components/TemplateFormDialog";
@@ -95,29 +96,47 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
-  const load = async () => {
-    try {
-      const [tpls, profs, asserts, taskList] = await Promise.all([
-        api.listTemplates(),
-        api.listProfiles(),
-        api.listAssertions(),
-        api.listTasks(),
-      ]);
-      setTemplates(tpls);
-      setProfiles(profs);
-      setAssertions(asserts);
-      setTasks(taskList);
-      hasLoadedRef.current = true;
-      setError("");
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+  const load = async (options?: { signal?: AbortSignal; skipCache?: boolean }) => {
+    await loadWithSwr<[Template[], Profile[], Assertion[], Task[]]>({
+      signal: options?.signal,
+      skipCache: options?.skipCache,
+      readCache: async () => {
+        const results = await Promise.all([
+          readApiCache<Template[]>("/api/v1/templates"),
+          readApiCache<Profile[]>("/api/v1/profiles"),
+          readApiCache<Assertion[]>("/api/v1/assertions"),
+          readApiCache<Task[]>("/api/v1/tasks"),
+        ]);
+        if (results.every((item) => item !== undefined)) {
+          return results as [Template[], Profile[], Assertion[], Task[]];
+        }
+        return undefined;
+      },
+      fetchFresh: (signal) =>
+        Promise.all([
+          api.listTemplates(signal),
+          api.listProfiles(signal),
+          api.listAssertions(signal),
+          api.listTasks(signal),
+        ]),
+      applyData: ([tpls, profs, asserts, taskList]) => {
+        setTemplates(tpls);
+        setProfiles(profs);
+        setAssertions(asserts);
+        setTasks(taskList);
+        hasLoadedRef.current = true;
+        setError("");
+      },
+      onError: (e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    });
   };
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await load();
+      await load({ skipCache: true });
     } finally {
       setRefreshing(false);
     }
@@ -140,7 +159,9 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
       }
     }
     finishScrollRestore();
-    load();
+    const controller = new AbortController();
+    load({ signal: controller.signal });
+    return () => controller.abort();
   }, [navSeq]);
 
   useEffect(() => {

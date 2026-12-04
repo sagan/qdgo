@@ -1,3 +1,5 @@
+import { clearApiCache, invalidateAndPrefetch, writeApiCache } from "../utils/apiCache";
+
 export interface TLSProfileInfo {
   id: string;
   label: string;
@@ -286,6 +288,23 @@ export function formatSaveError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const NON_CACHEABLE_PREFIXES = [
+  "/api/v1/auth/",
+  "/api/v1/health",
+  "/api/v1/tasks/run-batch",
+  "/api/v1/settings/bun/detect",
+  "/api/v1/settings/database",
+  "/api/v1/templates/qd-repo",
+];
+
+function isCacheableGetPath(path: string, method?: string): boolean {
+  if (method && method.toUpperCase() !== "GET") return false;
+  const pathname = path.split("?")[0];
+  if (!pathname.startsWith("/api/v1/")) return false;
+  if (pathname.endsWith("/screenshot")) return false;
+  return !NON_CACHEABLE_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: "include",
@@ -295,6 +314,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers || {}),
     },
   });
+  if (res.ok && isCacheableGetPath(path, init?.method)) {
+    if (typeof navigator === "undefined" || !navigator.serviceWorker?.controller) {
+      await writeApiCache(path, res.clone());
+    }
+  } else if (res.status === 401) {
+    await clearApiCache();
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new ApiError(data.error || `Request failed (${res.status})`, res.status, data);
@@ -302,12 +328,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+async function mutate<T>(
+  path: string,
+  init: RequestInit,
+  invalidatePrefixes: string[],
+  prefetchPaths: string[] = invalidatePrefixes,
+): Promise<T> {
+  const result = await request<T>(path, init);
+  await invalidateAndPrefetch(invalidatePrefixes, prefetchPaths);
+  return result;
+}
+
 export const api = {
   health: () => request<{ ok: boolean; version: string; time: string }>("/api/v1/health"),
-  authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
-  login: (token: string) =>
-    request<AuthStatus>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ token }) }),
-  logout: () => request<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
+  authStatus: (signal?: AbortSignal) => request<AuthStatus>("/api/v1/auth/status", { signal }),
+  login: async (token: string) => {
+    const status = await request<AuthStatus>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ token }) });
+    await clearApiCache();
+    return status;
+  },
+  logout: async () => {
+    const res = await request<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" });
+    await clearApiCache();
+    return res;
+  },
   updateAuthSettings: (payload: {
     current_admin_token?: string;
     admin_token?: string;
@@ -322,68 +366,119 @@ export const api = {
       admin_configured: boolean;
       mcp_configured: boolean;
     }>("/api/v1/settings/auth", { method: "PUT", body: JSON.stringify(payload) }),
-  listTLSProfiles: () => request<TLSProfileInfo[]>("/api/v1/tls-profiles"),
+  listTLSProfiles: (signal?: AbortSignal) => request<TLSProfileInfo[]>("/api/v1/tls-profiles", { signal }),
 
-  listProfiles: () => request<Profile[]>("/api/v1/profiles"),
+  listProfiles: (signal?: AbortSignal) => request<Profile[]>("/api/v1/profiles", { signal }),
   createProfile: (p: Partial<Profile>) =>
-    request<Profile>("/api/v1/profiles", { method: "POST", body: JSON.stringify(p) }),
+    mutate<Profile>("/api/v1/profiles", { method: "POST", body: JSON.stringify(p) }, ["/api/v1/profiles"]),
   updateProfile: (id: number, p: Partial<Profile>) =>
-    request<Profile>(`/api/v1/profiles/${id}`, { method: "PUT", body: JSON.stringify(p) }),
-  deleteProfile: (id: number) => request<{ deleted: boolean }>(`/api/v1/profiles/${id}`, { method: "DELETE" }),
+    mutate<Profile>(`/api/v1/profiles/${id}`, { method: "PUT", body: JSON.stringify(p) }, ["/api/v1/profiles"]),
+  deleteProfile: (id: number) =>
+    mutate<{ deleted: boolean }>(`/api/v1/profiles/${id}`, { method: "DELETE" }, ["/api/v1/profiles"]),
   testProfileProxy: (id: number) =>
     request<{ ok: boolean; ip?: string; location?: string; latency_ms: number; status_code: number; target_url: string }>(
       `/api/v1/profiles/${id}/test-proxy`,
       { method: "POST" },
     ),
 
-  listCookieSources: () => request<CookieSource[]>("/api/v1/cookies"),
+  listCookieSources: (signal?: AbortSignal) => request<CookieSource[]>("/api/v1/cookies", { signal }),
   createCookieSource: (cs: Partial<CookieSource>) =>
-    request<CookieSource>("/api/v1/cookies", { method: "POST", body: JSON.stringify(cs) }),
+    mutate<CookieSource>("/api/v1/cookies", { method: "POST", body: JSON.stringify(cs) }, ["/api/v1/cookies"]),
   updateCookieSource: (id: number, cs: Partial<CookieSource>) =>
-    request<CookieSource>(`/api/v1/cookies/${id}`, { method: "PUT", body: JSON.stringify(cs) }),
-  deleteCookieSource: (id: number) => request<{ deleted: boolean }>(`/api/v1/cookies/${id}`, { method: "DELETE" }),
+    mutate<CookieSource>(`/api/v1/cookies/${id}`, { method: "PUT", body: JSON.stringify(cs) }, ["/api/v1/cookies"]),
+  deleteCookieSource: (id: number) =>
+    mutate<{ deleted: boolean }>(`/api/v1/cookies/${id}`, { method: "DELETE" }, ["/api/v1/cookies"]),
   testCookieSource: (id: number) =>
     request<{ ok: boolean; client_id?: string; slots?: CloudCookieSlotSummary[] }>(`/api/v1/cookies/${id}/test`, {
       method: "POST",
     }),
-  listCookieStoreEntries: (sourceId: number) => request<CookieStoreEntry[]>(`/api/v1/cookies/${sourceId}/entries`),
+  listCookieStoreEntries: (sourceId: number, signal?: AbortSignal) =>
+    request<CookieStoreEntry[]>(`/api/v1/cookies/${sourceId}/entries`, { signal }),
   upsertCookieStoreEntry: (sourceId: number, entry: Partial<CookieStoreEntry>) =>
-    request<CookieStoreEntry>(`/api/v1/cookies/${sourceId}/entries`, {
-      method: "POST",
-      body: JSON.stringify(entry),
-    }),
+    mutate<CookieStoreEntry>(
+      `/api/v1/cookies/${sourceId}/entries`,
+      {
+        method: "POST",
+        body: JSON.stringify(entry),
+      },
+      [`/api/v1/cookies/${sourceId}/entries`, "/api/v1/cookies"],
+    ),
   deleteCookieStoreEntry: (sourceId: number, entryId: number) =>
-    request<{ deleted: boolean }>(`/api/v1/cookies/${sourceId}/entries/${entryId}`, {
-      method: "DELETE",
-    }),
+    mutate<{ deleted: boolean }>(
+      `/api/v1/cookies/${sourceId}/entries/${entryId}`,
+      {
+        method: "DELETE",
+      },
+      [`/api/v1/cookies/${sourceId}/entries`, "/api/v1/cookies"],
+    ),
   deleteCookieStoreDomain: (sourceId: number, domain: string) =>
-    request<{ deleted: number }>(`/api/v1/cookies/${sourceId}/domains?domain=${encodeURIComponent(domain)}`, {
-      method: "DELETE",
-    }),
+    mutate<{ deleted: number }>(
+      `/api/v1/cookies/${sourceId}/domains?domain=${encodeURIComponent(domain)}`,
+      {
+        method: "DELETE",
+      },
+      [`/api/v1/cookies/${sourceId}/entries`, "/api/v1/cookies"],
+    ),
   importCookieStore: (
     sourceId: number,
     payload: { target?: string; content: string; path?: string; secure?: boolean },
   ) =>
-    request<{ imported: number; format: string; domains: string[] }>(`/api/v1/cookies/${sourceId}/import`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    mutate<{ imported: number; format: string; domains: string[] }>(
+      `/api/v1/cookies/${sourceId}/import`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      [`/api/v1/cookies/${sourceId}/entries`, "/api/v1/cookies"],
+    ),
 
-  listTasks: () => request<Task[]>("/api/v1/tasks"),
-  createTask: (t: Partial<Task>) => request<Task>("/api/v1/tasks", { method: "POST", body: JSON.stringify(t) }),
+  listTasks: (signal?: AbortSignal) => request<Task[]>("/api/v1/tasks", { signal }),
+  createTask: (t: Partial<Task>) =>
+    mutate<Task>(
+      "/api/v1/tasks",
+      { method: "POST", body: JSON.stringify(t) },
+      ["/api/v1/tasks", "/api/v1/profiles", "/api/v1/assertions", "/api/v1/templates"],
+      ["/api/v1/tasks"],
+    ),
   updateTask: (id: number, t: Partial<Task>) =>
-    request<Task>(`/api/v1/tasks/${id}`, { method: "PUT", body: JSON.stringify(t) }),
-  deleteTask: (id: number) => request<{ deleted: boolean }>(`/api/v1/tasks/${id}`, { method: "DELETE" }),
+    mutate<Task>(
+      `/api/v1/tasks/${id}`,
+      { method: "PUT", body: JSON.stringify(t) },
+      ["/api/v1/tasks", "/api/v1/profiles", "/api/v1/assertions", "/api/v1/templates"],
+      ["/api/v1/tasks"],
+    ),
+  deleteTask: (id: number) =>
+    mutate<{ deleted: boolean }>(
+      `/api/v1/tasks/${id}`,
+      { method: "DELETE" },
+      ["/api/v1/tasks", "/api/v1/profiles", "/api/v1/assertions", "/api/v1/templates"],
+      ["/api/v1/tasks"],
+    ),
   getTaskCachedCookie: (id: number) => request<TaskCachedCookie>(`/api/v1/tasks/${id}/cached-cookie`),
   clearTaskCachedCookie: (id: number) =>
-    request<{ cleared: boolean }>(`/api/v1/tasks/${id}/cached-cookie`, { method: "DELETE" }),
+    mutate<{ cleared: boolean }>(
+      `/api/v1/tasks/${id}/cached-cookie`,
+      { method: "DELETE" },
+      [`/api/v1/tasks/${id}/cached-cookie`, "/api/v1/tasks"],
+      ["/api/v1/tasks"],
+    ),
   runTask: (id: number, debug = false) =>
-    request<TaskLog>(`/api/v1/tasks/${id}/run${debug ? "?debug=true" : ""}`, { method: "POST" }),
+    mutate<TaskLog>(
+      `/api/v1/tasks/${id}/run${debug ? "?debug=true" : ""}`,
+      { method: "POST" },
+      ["/api/v1/tasks", "/api/v1/logs"],
+      ["/api/v1/tasks", "/api/v1/logs?page=1&limit=100"],
+    ),
   runTasksBatch: (taskIds: number[]) =>
-    request<{ queued: number; pending: number; running: number }>("/api/v1/tasks/run-batch", {
-      method: "POST",
-      body: JSON.stringify({ task_ids: taskIds }),
-    }),
+    mutate<{ queued: number; pending: number; running: number }>(
+      "/api/v1/tasks/run-batch",
+      {
+        method: "POST",
+        body: JSON.stringify({ task_ids: taskIds }),
+      },
+      ["/api/v1/tasks", "/api/v1/logs"],
+      ["/api/v1/tasks"],
+    ),
   getBatchRunStatus: () => request<BatchRunStatus>("/api/v1/tasks/run-batch"),
   batchUpdateTasks: (payload: {
     task_ids: number[];
@@ -391,36 +486,49 @@ export const api = {
     tag?: string;
     profile_id?: number;
   }) =>
-    request<{ updated: number }>("/api/v1/tasks/batch", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    mutate<{ updated: number }>(
+      "/api/v1/tasks/batch",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      ["/api/v1/tasks", "/api/v1/profiles"],
+      ["/api/v1/tasks"],
+    ),
 
-  listSavedFilters: () => request<SavedFilter[]>("/api/v1/saved-filters"),
+  listSavedFilters: (signal?: AbortSignal) => request<SavedFilter[]>("/api/v1/saved-filters", { signal }),
   createSavedFilter: (f: { name: string; query_string: string }) =>
-    request<SavedFilter>("/api/v1/saved-filters", { method: "POST", body: JSON.stringify(f) }),
+    mutate<SavedFilter>(
+      "/api/v1/saved-filters",
+      { method: "POST", body: JSON.stringify(f) },
+      ["/api/v1/saved-filters"],
+    ),
   deleteSavedFilter: (id: number) =>
-    request<{ deleted: boolean }>(`/api/v1/saved-filters/${id}`, { method: "DELETE" }),
+    mutate<{ deleted: boolean }>(`/api/v1/saved-filters/${id}`, { method: "DELETE" }, ["/api/v1/saved-filters"]),
 
-  listEnvs: () => request<Env[]>("/api/v1/envs"),
-  createEnv: (e: Partial<Env>) => request<Env>("/api/v1/envs", { method: "POST", body: JSON.stringify(e) }),
+  listEnvs: (signal?: AbortSignal) => request<Env[]>("/api/v1/envs", { signal }),
+  createEnv: (e: Partial<Env>) =>
+    mutate<Env>("/api/v1/envs", { method: "POST", body: JSON.stringify(e) }, ["/api/v1/envs"]),
   updateEnv: (id: number, e: Partial<Env>) =>
-    request<Env>(`/api/v1/envs/${id}`, { method: "PUT", body: JSON.stringify(e) }),
-  deleteEnv: (id: number) => request<{ deleted: boolean }>(`/api/v1/envs/${id}`, { method: "DELETE" }),
+    mutate<Env>(`/api/v1/envs/${id}`, { method: "PUT", body: JSON.stringify(e) }, ["/api/v1/envs"]),
+  deleteEnv: (id: number) =>
+    mutate<{ deleted: boolean }>(`/api/v1/envs/${id}`, { method: "DELETE" }, ["/api/v1/envs"]),
 
-  listAssertions: () => request<Assertion[]>("/api/v1/assertions"),
+  listAssertions: (signal?: AbortSignal) => request<Assertion[]>("/api/v1/assertions", { signal }),
   createAssertion: (a: Partial<Assertion>) =>
-    request<Assertion>("/api/v1/assertions", { method: "POST", body: JSON.stringify(a) }),
+    mutate<Assertion>("/api/v1/assertions", { method: "POST", body: JSON.stringify(a) }, ["/api/v1/assertions"]),
   updateAssertion: (id: number, a: Partial<Assertion>) =>
-    request<Assertion>(`/api/v1/assertions/${id}`, { method: "PUT", body: JSON.stringify(a) }),
-  deleteAssertion: (id: number) => request<{ deleted: boolean }>(`/api/v1/assertions/${id}`, { method: "DELETE" }),
+    mutate<Assertion>(`/api/v1/assertions/${id}`, { method: "PUT", body: JSON.stringify(a) }, ["/api/v1/assertions"]),
+  deleteAssertion: (id: number) =>
+    mutate<{ deleted: boolean }>(`/api/v1/assertions/${id}`, { method: "DELETE" }, ["/api/v1/assertions"]),
 
-  listTemplates: () => request<Template[]>("/api/v1/templates"),
+  listTemplates: (signal?: AbortSignal) => request<Template[]>("/api/v1/templates", { signal }),
   createTemplate: (tpl: Partial<Template>) =>
-    request<Template>("/api/v1/templates", { method: "POST", body: JSON.stringify(tpl) }),
+    mutate<Template>("/api/v1/templates", { method: "POST", body: JSON.stringify(tpl) }, ["/api/v1/templates"]),
   updateTemplate: (id: number, tpl: Partial<Template>) =>
-    request<Template>(`/api/v1/templates/${id}`, { method: "PUT", body: JSON.stringify(tpl) }),
-  deleteTemplate: (id: number) => request<{ deleted: boolean }>(`/api/v1/templates/${id}`, { method: "DELETE" }),
+    mutate<Template>(`/api/v1/templates/${id}`, { method: "PUT", body: JSON.stringify(tpl) }, ["/api/v1/templates"]),
+  deleteTemplate: (id: number) =>
+    mutate<{ deleted: boolean }>(`/api/v1/templates/${id}`, { method: "DELETE" }, ["/api/v1/templates"]),
   importQDTemplate: (payload: {
     source_type: "content" | "url" | "repo_item";
     content?: string;
@@ -438,15 +546,15 @@ export const api = {
     return request<QDRepoResponse>(`/api/v1/templates/qd-repo${qs}`);
   },
 
-  listLogs: (taskId?: number, limit = 100) => {
+  listLogs: (taskId?: number, limit = 100, signal?: AbortSignal) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (taskId && taskId > 0) params.set("task_id", String(taskId));
-    return request<TaskLog[]>(`/api/v1/logs?${params.toString()}`);
+    return request<TaskLog[]>(`/api/v1/logs?${params.toString()}`, { signal });
   },
-  listLogsPage: (taskId?: number, page = 1, limit = 100) => {
+  listLogsPage: (taskId?: number, page = 1, limit = 100, signal?: AbortSignal) => {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     if (taskId && taskId > 0) params.set("task_id", String(taskId));
-    return request<TaskLogPage>(`/api/v1/logs?${params.toString()}`);
+    return request<TaskLogPage>(`/api/v1/logs?${params.toString()}`, { signal });
   },
   getLog: (id: number) => request<TaskLog>(`/api/v1/logs/${id}`),
   getLogScreenshotUrl: (id: number) => `/api/v1/logs/${id}/screenshot`,
@@ -454,11 +562,17 @@ export const api = {
     const params = new URLSearchParams();
     if (taskId && taskId > 0) params.set("task_id", String(taskId));
     const qs = params.toString();
-    return request<{ cleared: boolean }>(`/api/v1/logs${qs ? `?${qs}` : ""}`, { method: "DELETE" });
+    return mutate<{ cleared: boolean }>(
+      `/api/v1/logs${qs ? `?${qs}` : ""}`,
+      { method: "DELETE" },
+      ["/api/v1/logs"],
+      ["/api/v1/logs?page=1&limit=100"],
+    );
   },
 
-  getSettings: () => request<Settings>("/api/v1/settings"),
-  saveSettings: (s: Partial<Settings>) => request<Settings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(s) }),
+  getSettings: (signal?: AbortSignal) => request<Settings>("/api/v1/settings", { signal }),
+  saveSettings: (s: Partial<Settings>) =>
+    mutate<Settings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(s) }, ["/api/v1/settings"]),
   testTelegram: () => request<{ sent: boolean }>("/api/v1/settings/test-telegram", { method: "POST" }),
   testBrowserCDP: (payload: { browser_cdp_url: string }) =>
     request<{ ok: boolean; product?: string; protocol_version?: string; user_agent?: string }>(
@@ -469,7 +583,8 @@ export const api = {
       },
     ),
   detectBun: () => request<{ runtimes: BunRuntimeInfo[]; detected_bun_path: string }>("/api/v1/settings/bun/detect"),
-  downloadBun: () => request<BunRuntimeInfo>("/api/v1/settings/bun/download", { method: "POST" }),
+  downloadBun: () =>
+    mutate<BunRuntimeInfo>("/api/v1/settings/bun/download", { method: "POST" }, ["/api/v1/settings"]),
   listAIModels: (payload: { ai_base_url: string; ai_api_token: string }) =>
     request<{ models: string[] }>("/api/v1/settings/ai/models", {
       method: "POST",
@@ -480,7 +595,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getDatabaseStats: () => request<DatabaseStats>("/api/v1/settings/database"),
+  getDatabaseStats: (signal?: AbortSignal) => request<DatabaseStats>("/api/v1/settings/database", { signal }),
   vacuumDatabase: () =>
     request<{ stats: DatabaseStats; reclaimed_bytes: number }>("/api/v1/settings/database/vacuum", {
       method: "POST",

@@ -41,6 +41,7 @@ import CleaningServicesIcon from "@mui/icons-material/CleaningServices";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { api, AuthStatus, BunRuntimeInfo, DatabaseStats, Settings } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 import { flushCacheAndServiceWorker } from "../utils/flushCache";
 
@@ -135,15 +136,31 @@ export default function SettingsPage() {
       }
     }
     finishScrollRestore();
-    Promise.all([api.getSettings(), api.authStatus(), api.getDatabaseStats()])
-      .then(([settings, auth, db]) => {
+    const controller = new AbortController();
+    loadWithSwr<{ settings: Settings; auth?: AuthStatus; db?: DatabaseStats }>({
+      signal: controller.signal,
+      readCache: async () => {
+        const cachedSettings = await readApiCache<Settings>("/api/v1/settings");
+        return cachedSettings ? { settings: cachedSettings } : undefined;
+      },
+      fetchFresh: async (signal) => {
+        const [settings, auth, db] = await Promise.all([
+          api.getSettings(signal),
+          api.authStatus(signal),
+          api.getDatabaseStats(signal),
+        ]);
+        return { settings, auth, db };
+      },
+      applyData: ({ settings, auth, db }) => {
         setCfg(settings);
         setSavedCfg(settings);
-        setAuthStatus(auth);
-        setDbStats(db);
+        if (auth !== undefined) setAuthStatus(auth);
+        if (db !== undefined) setDbStats(db);
         hasLoadedRef.current = true;
-      })
-      .catch((e) => setToast({ severity: "error", text: String(e) }));
+      },
+      onError: (e) => setToast({ severity: "error", text: String(e) }),
+    });
+    return () => controller.abort();
   }, [navSeq]);
 
   useEffect(() => {

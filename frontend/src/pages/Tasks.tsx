@@ -68,6 +68,7 @@ import {
   Template,
 } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 import TaskFormDialog, { emptyTaskForm, TaskForm, taskToForm } from "../components/TaskFormDialog";
 import TemplateFormDialog, { emptyTemplateForm, TemplateForm, templateToForm } from "../components/TemplateFormDialog";
@@ -283,25 +284,44 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [setProfileOpen, setSetProfileOpen] = useState(false);
   const [setProfileValue, setSetProfileValue] = useState("");
 
-  const load = async () => {
-    try {
-      const [t, p, a, sf, tpl] = await Promise.all([
-        api.listTasks(),
-        api.listProfiles(),
-        api.listAssertions(),
-        api.listSavedFilters(),
-        api.listTemplates(),
-      ]);
-      setTasks(t);
-      setProfiles(p);
-      setAssertions(a);
-      setSavedFilters(sf);
-      setTemplates(tpl);
-      hasLoadedRef.current = true;
-      setError("");
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+  const load = async (options?: { signal?: AbortSignal; skipCache?: boolean }) => {
+    await loadWithSwr<[Task[], Profile[], Assertion[], SavedFilter[], Template[]]>({
+      signal: options?.signal,
+      skipCache: options?.skipCache,
+      readCache: async () => {
+        const results = await Promise.all([
+          readApiCache<Task[]>("/api/v1/tasks"),
+          readApiCache<Profile[]>("/api/v1/profiles"),
+          readApiCache<Assertion[]>("/api/v1/assertions"),
+          readApiCache<SavedFilter[]>("/api/v1/saved-filters"),
+          readApiCache<Template[]>("/api/v1/templates"),
+        ]);
+        if (results.every((item) => item !== undefined)) {
+          return results as [Task[], Profile[], Assertion[], SavedFilter[], Template[]];
+        }
+        return undefined;
+      },
+      fetchFresh: (signal) =>
+        Promise.all([
+          api.listTasks(signal),
+          api.listProfiles(signal),
+          api.listAssertions(signal),
+          api.listSavedFilters(signal),
+          api.listTemplates(signal),
+        ]),
+      applyData: ([t, p, a, sf, tpl]) => {
+        setTasks(t);
+        setProfiles(p);
+        setAssertions(a);
+        setSavedFilters(sf);
+        setTemplates(tpl);
+        hasLoadedRef.current = true;
+        setError("");
+      },
+      onError: (e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    });
   };
 
   useEffect(() => {
@@ -329,13 +349,15 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       }
     }
     finishScrollRestore();
-    load();
+    const controller = new AbortController();
+    load({ signal: controller.signal });
+    return () => controller.abort();
   }, [navSeq]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await load();
+      await load({ skipCache: true });
     } finally {
       setRefreshing(false);
     }

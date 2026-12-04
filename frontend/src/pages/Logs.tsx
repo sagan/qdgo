@@ -28,8 +28,9 @@ import FirstPageIcon from "@mui/icons-material/FirstPage";
 import NavigateBeforeIcon from "@mui/icons-material/NavigateBefore";
 import NavigateNextIcon from "@mui/icons-material/NavigateNext";
 import LastPageIcon from "@mui/icons-material/LastPage";
-import { api, Task, TaskLog } from "../api/client";
+import { api, Task, TaskLog, TaskLogPage } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
+import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import LogDetailDialog from "../components/LogDetailDialog";
 
 const PAGE_SIZE = 100;
@@ -84,21 +85,45 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
   const [error, setError] = useState("");
 
   const load = useCallback(
-    async (filterTaskId = taskIdFilter, targetPage = page) => {
-      try {
-        const [logPage, taskItems] = await Promise.all([
-          api.listLogsPage(filterTaskId, targetPage, PAGE_SIZE),
-          api.listTasks(),
-        ]);
-        setLogs(logPage.items);
-        setTotal(logPage.total);
-        setPage(logPage.page);
-        setTasks(taskItems);
-        hasLoadedRef.current = true;
-        setError("");
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
+    async (
+      filterTaskId = taskIdFilter,
+      targetPage = page,
+      options?: { signal?: AbortSignal; skipCache?: boolean },
+    ) => {
+      const params = new URLSearchParams({ page: String(targetPage), limit: String(PAGE_SIZE) });
+      if (filterTaskId && filterTaskId > 0) params.set("task_id", String(filterTaskId));
+      const logsPath = `/api/v1/logs?${params.toString()}`;
+
+      await loadWithSwr<[TaskLogPage, Task[]]>({
+        signal: options?.signal,
+        skipCache: options?.skipCache,
+        readCache: async () => {
+          const results = await Promise.all([
+            readApiCache<TaskLogPage>(logsPath),
+            readApiCache<Task[]>("/api/v1/tasks"),
+          ]);
+          if (results.every((item) => item !== undefined)) {
+            return results as [TaskLogPage, Task[]];
+          }
+          return undefined;
+        },
+        fetchFresh: (signal) =>
+          Promise.all([
+            api.listLogsPage(filterTaskId, targetPage, PAGE_SIZE, signal),
+            api.listTasks(signal),
+          ]),
+        applyData: ([logPage, taskItems]) => {
+          setLogs(logPage.items);
+          setTotal(logPage.total);
+          setPage(logPage.page);
+          setTasks(taskItems);
+          hasLoadedRef.current = true;
+          setError("");
+        },
+        onError: (e: unknown) => {
+          setError(e instanceof Error ? e.message : String(e));
+        },
+      });
     },
     [taskIdFilter, page],
   );
@@ -163,7 +188,9 @@ export default function Logs({ onViewTask }: { onViewTask?: (taskId: number) => 
     const nextPage = readPageFromURL();
     setTaskIdFilter(nextFilter);
     setPage(nextPage);
-    load(nextFilter, nextPage);
+    const controller = new AbortController();
+    load(nextFilter, nextPage, { signal: controller.signal });
+    return () => controller.abort();
   }, [navSeq]);
 
   useEffect(() => {
