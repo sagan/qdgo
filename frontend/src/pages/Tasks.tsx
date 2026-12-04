@@ -280,6 +280,8 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [editTagsOpen, setEditTagsOpen] = useState(false);
   const [editTagsAction, setEditTagsAction] = useState<"add_tag" | "remove_tag">("add_tag");
   const [editTagsValue, setEditTagsValue] = useState("");
+  const [setProfileOpen, setSetProfileOpen] = useState(false);
+  const [setProfileValue, setSetProfileValue] = useState("");
 
   const load = async () => {
     try {
@@ -565,6 +567,36 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
           editTagsAction === "add_tag"
             ? `Added tag "${tag}" to ${res.updated} task(s).`
             : `Removed tag "${tag}" from ${res.updated} task(s).`,
+      });
+    } catch (e: unknown) {
+      setToast({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBatchUpdating(false);
+    }
+  };
+
+  const handleOpenSetProfile = () => {
+    setMoreAnchorEl(null);
+    setSetProfileValue("");
+    setSetProfileOpen(true);
+  };
+
+  const handleConfirmSetProfile = async () => {
+    const profileId = Number(setProfileValue);
+    if (!profileId || filteredTasks.length === 0) return;
+    setBatchUpdating(true);
+    try {
+      const res = await api.batchUpdateTasks({
+        task_ids: filteredTasks.map((t) => t.id),
+        action: "set_profile",
+        profile_id: profileId,
+      });
+      await load();
+      setSetProfileOpen(false);
+      setSetProfileValue("");
+      setToast({
+        severity: "success",
+        text: `Set profile to "${profileName(profileId)}" for ${res.updated} task(s).`,
       });
     } catch (e: unknown) {
       setToast({ severity: "error", text: e instanceof Error ? e.message : String(e) });
@@ -924,6 +956,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             <MenuItem onClick={() => handleBatchEnableDisable(true)}>Enable All ({filteredTasks.length})</MenuItem>
             <MenuItem onClick={() => handleBatchEnableDisable(false)}>Disable All ({filteredTasks.length})</MenuItem>
             <MenuItem onClick={handleOpenEditTags}>Edit Tags ({filteredTasks.length})</MenuItem>
+            <MenuItem onClick={handleOpenSetProfile} disabled={profiles.length === 0}>
+              Set Profile ({filteredTasks.length})
+            </MenuItem>
           </Menu>
           {!isMobile && (
             <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
@@ -2039,6 +2074,30 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             Cancel
           </Button>
           <Button variant="contained" onClick={handleConfirmEditTags} disabled={!editTagsValue.trim() || batchUpdating}>
+            {batchUpdating ? "Applying..." : "Apply"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={setProfileOpen} onClose={() => !batchUpdating && setSetProfileOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Set Profile ({filteredTasks.length} tasks)</DialogTitle>
+        <DialogContent>
+          <FormControl fullWidth size="small" sx={{ mt: 1 }}>
+            <InputLabel>Profile</InputLabel>
+            <Select label="Profile" value={setProfileValue} onChange={(e) => setSetProfileValue(e.target.value)}>
+              {profiles.map((p) => (
+                <MenuItem key={p.id} value={String(p.id)}>
+                  {p.name}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setSetProfileOpen(false)} disabled={batchUpdating}>
+            Cancel
+          </Button>
+          <Button variant="contained" onClick={handleConfirmSetProfile} disabled={!setProfileValue || batchUpdating}>
             {batchUpdating ? "Applying..." : "Apply"}
           </Button>
         </DialogActions>

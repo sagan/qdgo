@@ -1321,6 +1321,53 @@ func (s *Store) BatchUpdateTaskTag(ids []int64, tag string, add bool) (int64, er
 	return updated, nil
 }
 
+// BatchSetTasksProfile updates profile_id for the given task IDs after verifying the target profile exists.
+func (s *Store) BatchSetTasksProfile(ids []int64, profileID int64) (int64, error) {
+	if profileID <= 0 {
+		return 0, errors.New("profile_id is required")
+	}
+	if _, err := s.GetProfile(profileID); err != nil {
+		return 0, fmt.Errorf("invalid profile_id: %w", err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE tasks SET profile_id = ?, updated_at = ? WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	now := time.Now().UTC()
+	var updated int64
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		res, err := stmt.Exec(profileID, now, id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		updated += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
 func (s *Store) DeleteTask(id int64) error {
 	res, err := s.db.Exec(`DELETE FROM tasks WHERE id = ?`, id)
 	if err != nil {

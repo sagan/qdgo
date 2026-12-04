@@ -1195,9 +1195,10 @@ func (s *Server) handleBatchRunStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBatchTasks(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TaskIDs []int64 `json:"task_ids"`
-		Action  string  `json:"action"`
-		Tag     string  `json:"tag"`
+		TaskIDs   []int64 `json:"task_ids"`
+		Action    string  `json:"action"`
+		Tag       string  `json:"tag"`
+		ProfileID int64   `json:"profile_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
@@ -1228,8 +1229,10 @@ func (s *Server) handleBatchTasks(w http.ResponseWriter, r *http.Request) {
 		updated, err = s.store.BatchUpdateTaskTag(req.TaskIDs, req.Tag, true)
 	case "remove_tag":
 		updated, err = s.store.BatchUpdateTaskTag(req.TaskIDs, req.Tag, false)
+	case "set_profile":
+		updated, err = s.store.BatchSetTasksProfile(req.TaskIDs, req.ProfileID)
 	default:
-		writeError(w, http.StatusBadRequest, "invalid action: must be enable, disable, add_tag, or remove_tag")
+		writeError(w, http.StatusBadRequest, "invalid action: must be enable, disable, add_tag, remove_tag, or set_profile")
 		return
 	}
 	if err != nil {

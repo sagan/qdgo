@@ -206,6 +206,41 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 		t.Fatalf("expected empty tags, got %+v err=%v", gotTask.Tags, err)
 	}
 
+	// Set profile via batch
+	profile2 := &store.Profile{Name: "p2"}
+	if err := st.CreateProfile(profile2); err != nil {
+		t.Fatalf("CreateProfile p2 failed: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(fmt.Sprintf(`{"task_ids":[%d],"action":"set_profile","profile_id":%d}`, task.ID, profile2.ID)))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tasks/batch set_profile status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	gotTask, err = st.GetTask(task.ID)
+	if err != nil || gotTask.ProfileID != profile2.ID {
+		t.Fatalf("expected profile_id=%d, got %d err=%v", profile2.ID, gotTask.ProfileID, err)
+	}
+
+	// Set profile with invalid profile_id returns 400
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(fmt.Sprintf(`{"task_ids":[%d],"action":"set_profile","profile_id":99999}`, task.ID)))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid profile_id, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Restore original profile so subsequent profile-in-use deletion test still applies
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(fmt.Sprintf(`{"task_ids":[%d],"action":"set_profile","profile_id":%d}`, task.ID, prof.ID)))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tasks/batch restore profile status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
 	// Auth settings reset requires valid current_admin_token
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/auth", bytes.NewBufferString(`{"generate_mcp_token":true,"current_admin_token":"wrong"}`))
 	req.Header.Set("Authorization", "Bearer test-token")

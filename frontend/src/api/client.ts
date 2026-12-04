@@ -387,8 +387,9 @@ export const api = {
   getBatchRunStatus: () => request<BatchRunStatus>("/api/v1/tasks/run-batch"),
   batchUpdateTasks: (payload: {
     task_ids: number[];
-    action: "enable" | "disable" | "add_tag" | "remove_tag";
+    action: "enable" | "disable" | "add_tag" | "remove_tag" | "set_profile";
     tag?: string;
+    profile_id?: number;
   }) =>
     request<{ updated: number }>("/api/v1/tasks/batch", {
       method: "POST",
