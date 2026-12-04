@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -142,6 +141,8 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/v1/settings/bun/download", s.handleDownloadBun)
 	apiMux.HandleFunc("POST /api/v1/settings/ai/models", s.handleListAIModels)
 	apiMux.HandleFunc("POST /api/v1/settings/ai/test", s.handleTestAIModel)
+	apiMux.HandleFunc("GET /api/v1/settings/database", s.handleGetDatabaseStats)
+	apiMux.HandleFunc("POST /api/v1/settings/database/vacuum", s.handleVacuumDatabase)
 
 	mux.Handle("/api/v1/", s.requireAdminAuth(apiMux))
 
@@ -578,7 +579,7 @@ func (s *Server) handleUpsertCookieStoreEntry(w http.ResponseWriter, r *http.Req
 		return
 	}
 	e.CookieSourceID = id
-	e.Domain = normalizeTargetDomain(e.Domain)
+	e.Domain = store.NormalizeTargetDomain(e.Domain)
 	if err := s.store.UpsertCookieStoreEntry(&e); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -604,7 +605,7 @@ func (s *Server) handleUpdateCookieStoreEntry(w http.ResponseWriter, r *http.Req
 	}
 	e.ID = entryID
 	e.CookieSourceID = id
-	e.Domain = normalizeTargetDomain(e.Domain)
+	e.Domain = store.NormalizeTargetDomain(e.Domain)
 	if err := s.store.UpsertCookieStoreEntry(&e); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "cookie entry not found")
@@ -657,39 +658,6 @@ func (s *Server) handleDeleteCookieStoreDomain(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
-type jsonImportCookie struct {
-	Domain         string   `json:"domain"`
-	Name           string   `json:"name"`
-	Value          string   `json:"value"`
-	Path           string   `json:"path"`
-	Secure         bool     `json:"secure"`
-	HTTPOnly       bool     `json:"httpOnly"`
-	HostOnly       *bool    `json:"hostOnly"`
-	Session        *bool    `json:"session"`
-	ExpirationDate *float64 `json:"expirationDate"`
-	Expires        *float64 `json:"expires"`
-}
-
-func isNetscapeCookieFormat(raw string) bool {
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if strings.HasPrefix(strings.ToLower(trimmed), "# netscape http cookie file") ||
-			strings.HasPrefix(trimmed, "#HttpOnly_") {
-			return true
-		}
-		if strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if strings.Count(line, "\t") >= 5 {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Server) handleImportCookieStoreHeader(w http.ResponseWriter, r *http.Request) {
 	id, err := parseID(r.PathValue("id"))
 	if err != nil {
@@ -712,226 +680,12 @@ func (s *Server) handleImportCookieStoreHeader(w http.ResponseWriter, r *http.Re
 	if raw == "" {
 		raw = strings.TrimSpace(body.CookieHeader)
 	}
-	if raw == "" {
-		writeError(w, http.StatusBadRequest, "cookie content is required")
+	result, err := s.store.ImportCookieStoreCookies(id, body.Target, raw, body.Path, body.Secure)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	targetDomain, derivedPath, isHTTPS := parseCookieTarget(body.Target)
-	var entries []store.CookieStoreEntry
-	var format string
-
-	switch {
-	case strings.HasPrefix(raw, "[") || strings.HasPrefix(raw, "{"):
-		format = "json"
-		var items []jsonImportCookie
-		if strings.HasPrefix(raw, "[") {
-			if err := json.Unmarshal([]byte(raw), &items); err != nil {
-				writeError(w, http.StatusBadRequest, "invalid JSON cookie array: "+err.Error())
-				return
-			}
-		} else {
-			var wrapper struct {
-				Cookies []jsonImportCookie `json:"cookies"`
-			}
-			if err := json.Unmarshal([]byte(raw), &wrapper); err != nil || len(wrapper.Cookies) == 0 {
-				var single jsonImportCookie
-				if err2 := json.Unmarshal([]byte(raw), &single); err2 != nil || single.Name == "" {
-					writeError(w, http.StatusBadRequest, "invalid JSON cookie format")
-					return
-				}
-				items = []jsonImportCookie{single}
-			} else {
-				items = wrapper.Cookies
-			}
-		}
-		for _, item := range items {
-			name := strings.TrimSpace(item.Name)
-			if name == "" {
-				continue
-			}
-			dom := normalizeTargetDomain(item.Domain)
-			if dom == "" {
-				dom = targetDomain
-			}
-			if dom == "" {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("cookie %q is missing domain", name))
-				return
-			}
-			p := strings.TrimSpace(item.Path)
-			if p == "" {
-				p = "/"
-			}
-			hostOnly := !strings.HasPrefix(dom, ".")
-			if item.HostOnly != nil {
-				hostOnly = *item.HostOnly
-			}
-			var expiresAt int64
-			if item.Session == nil || !*item.Session {
-				if item.ExpirationDate != nil && *item.ExpirationDate > 0 {
-					expiresAt = int64(*item.ExpirationDate)
-				} else if item.Expires != nil && *item.Expires > 0 {
-					expiresAt = int64(*item.Expires)
-				}
-			}
-			entries = append(entries, store.CookieStoreEntry{
-				CookieSourceID: id,
-				Domain:         dom,
-				Path:           p,
-				Name:           name,
-				Value:          item.Value,
-				Secure:         item.Secure,
-				HTTPOnly:       item.HTTPOnly,
-				HostOnly:       hostOnly,
-				ExpiresAt:      expiresAt,
-			})
-		}
-
-	case isNetscapeCookieFormat(raw):
-		format = "netscape"
-		for _, line := range strings.Split(raw, "\n") {
-			line = strings.TrimRight(line, "\r\n")
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			httpOnly := false
-			if strings.HasPrefix(line, "#HttpOnly_") {
-				httpOnly = true
-				line = strings.TrimPrefix(line, "#HttpOnly_")
-			} else if strings.HasPrefix(strings.TrimSpace(line), "#") {
-				continue
-			}
-			parts := strings.SplitN(line, "\t", 7)
-			if len(parts) < 6 {
-				continue
-			}
-			dom := strings.TrimSpace(strings.ToLower(parts[0]))
-			if dom == "" {
-				dom = targetDomain
-			}
-			if dom == "" {
-				continue
-			}
-			includeSubdomains := strings.EqualFold(strings.TrimSpace(parts[1]), "TRUE")
-			p := strings.TrimSpace(parts[2])
-			if p == "" {
-				p = "/"
-			}
-			secure := strings.EqualFold(strings.TrimSpace(parts[3]), "TRUE")
-			var expiresAt int64
-			if expFloat, err := strconv.ParseFloat(strings.TrimSpace(parts[4]), 64); err == nil && expFloat > 0 {
-				expiresAt = int64(expFloat)
-			}
-			name := strings.TrimSpace(parts[5])
-			if name == "" {
-				continue
-			}
-			val := ""
-			if len(parts) >= 7 {
-				val = parts[6]
-			}
-			entries = append(entries, store.CookieStoreEntry{
-				CookieSourceID: id,
-				Domain:         dom,
-				Path:           p,
-				Name:           name,
-				Value:          val,
-				Secure:         secure,
-				HTTPOnly:       httpOnly,
-				HostOnly:       !includeSubdomains,
-				ExpiresAt:      expiresAt,
-			})
-		}
-
-	default:
-		format = "header"
-		if targetDomain == "" {
-			writeError(w, http.StatusBadRequest, "target domain or url is required for Cookie Header format")
-			return
-		}
-		p := strings.TrimSpace(body.Path)
-		if p == "" {
-			p = derivedPath
-		}
-		secure := body.Secure || isHTTPS
-		headerStr := raw
-		if len(headerStr) >= 7 && strings.EqualFold(headerStr[:7], "cookie:") {
-			headerStr = strings.TrimSpace(headerStr[7:])
-		}
-		headerStr = strings.ReplaceAll(headerStr, "\r\n", ";")
-		headerStr = strings.ReplaceAll(headerStr, "\n", ";")
-		for _, part := range strings.Split(headerStr, ";") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			eq := strings.IndexByte(part, '=')
-			if eq <= 0 {
-				continue
-			}
-			name := strings.TrimSpace(part[:eq])
-			val := strings.TrimSpace(part[eq+1:])
-			if name == "" {
-				continue
-			}
-			entries = append(entries, store.CookieStoreEntry{
-				CookieSourceID: id,
-				Domain:         targetDomain,
-				Path:           p,
-				Name:           name,
-				Value:          val,
-				Secure:         secure,
-			})
-		}
-	}
-
-	if len(entries) == 0 {
-		writeError(w, http.StatusBadRequest, "no valid cookies found in input")
-		return
-	}
-
-	domainSet := make(map[string]struct{})
-	for i := range entries {
-		if err := s.store.UpsertCookieStoreEntry(&entries[i]); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		domainSet[entries[i].Domain] = struct{}{}
-	}
-	domains := make([]string, 0, len(domainSet))
-	for d := range domainSet {
-		domains = append(domains, d)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"imported": len(entries),
-		"format":   format,
-		"domains":  domains,
-	})
-}
-
-func normalizeTargetDomain(raw string) string {
-	d, _, _ := parseCookieTarget(raw)
-	if d != "" {
-		return d
-	}
-	return strings.TrimSpace(strings.ToLower(raw))
-}
-
-func parseCookieTarget(raw string) (domain string, path string, isHTTPS bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", "/", false
-	}
-	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
-		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
-			p := u.EscapedPath()
-			if p == "" {
-				p = "/"
-			}
-			return strings.ToLower(u.Hostname()), p, strings.EqualFold(u.Scheme, "https")
-		}
-	}
-	return strings.ToLower(s), "/", false
+	writeJSON(w, http.StatusOK, result)
 }
 
 // --- Envs ---
@@ -1172,129 +926,19 @@ func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-type importQDRequest struct {
-	SourceType string `json:"source_type"` // "content" | "url" | "repo_item"
-	Content    string `json:"content"`
-	URL        string `json:"url"`
-	RepoURL    string `json:"repo_url"`
-	ItemKey    string `json:"item_key"`
-	Name       string `json:"name"`
-	Author     string `json:"author"`
-	Comments   string `json:"comments"`
-	CommentURL string `json:"commenturl"`
-}
-
 func (s *Server) handleImportQDTemplate(w http.ResponseWriter, r *http.Request) {
-	var req importQDRequest
+	var req qdimport.ImportRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
-
-	opts := qdimport.ConvertOptions{
-		Name:       strings.TrimSpace(req.Name),
-		Author:     strings.TrimSpace(req.Author),
-		Comments:   strings.TrimSpace(req.Comments),
-		URL:        strings.TrimSpace(req.URL),
-		CommentURL: strings.TrimSpace(req.CommentURL),
-	}
-
-	var rawBytes []byte
-	sourceType := strings.ToLower(strings.TrimSpace(req.SourceType))
-	if sourceType == "" {
-		if strings.TrimSpace(req.Content) != "" {
-			sourceType = "content"
-		} else if strings.TrimSpace(req.URL) != "" {
-			sourceType = "url"
-		}
-	}
-
-	switch sourceType {
-	case "repo_item":
-		if strings.TrimSpace(req.ItemKey) == "" {
-			writeError(w, http.StatusBadRequest, "item_key is required for repo_item import")
-			return
-		}
-		repoURL := strings.TrimSpace(req.RepoURL)
-		if repoURL == "" {
-			repoURL = qdimport.DefaultRepoURL
-		}
-		hist, rawBase, err := qdimport.FetchRepoHistory(r.Context(), repoURL)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, "failed to fetch repository: "+err.Error())
-			return
-		}
-		item, ok := hist.Har[req.ItemKey]
-		if !ok {
-			writeError(w, http.StatusNotFound, "template not found in repository: "+req.ItemKey)
-			return
-		}
-		if opts.Name == "" {
-			if item.Name != "" {
-				opts.Name = item.Name
-			} else {
-				opts.Name = req.ItemKey
-			}
-		}
-		if opts.Author == "" {
-			opts.Author = item.Author
-		}
-		if opts.Comments == "" {
-			opts.Comments = item.Comments
-		}
-		if opts.URL == "" {
-			opts.URL = item.URL
-		}
-		if opts.CommentURL == "" {
-			opts.CommentURL = item.CommentURL
-		}
-
-		if strings.TrimSpace(item.Content) != "" {
-			rawBytes = []byte(item.Content)
-		} else {
-			targetURL := strings.TrimSpace(item.URL)
-			if targetURL == "" && item.Filename != "" && rawBase != "" {
-				targetURL = rawBase + url.PathEscape(item.Filename)
-			}
-			if targetURL == "" {
-				writeError(w, http.StatusBadRequest, "repository item has neither content nor downloadable URL")
-				return
-			}
-			fetched, _, err := qdimport.FetchHARFromURL(r.Context(), targetURL)
-			if err != nil {
-				writeError(w, http.StatusBadGateway, "failed to fetch HAR from repository: "+err.Error())
-				return
-			}
-			rawBytes = fetched
-		}
-
-	case "url":
-		fetched, resolvedURL, err := qdimport.FetchHARFromURL(r.Context(), req.URL)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, "failed to fetch HAR from URL: "+err.Error())
-			return
-		}
-		rawBytes = fetched
-		opts.URL = resolvedURL
-		if opts.Name == "" {
-			opts.Name = deriveNameFromURL(resolvedURL)
-		}
-
-	case "content":
-		rawBytes = []byte(req.Content)
-
-	default:
-		writeError(w, http.StatusBadRequest, "unsupported source_type: "+req.SourceType)
-		return
-	}
-
-	entries, err := qdimport.ParseHAR(rawBytes)
+	result, err := qdimport.ImportTemplate(r.Context(), req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	result, err := qdimport.ConvertHAR(entries, opts)
-	if err != nil {
+		var impErr *qdimport.ImportError
+		if errors.As(err, &impErr) {
+			writeError(w, impErr.StatusCode, impErr.Message)
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1317,23 +961,6 @@ func (s *Server) handleListQDRepo(w http.ResponseWriter, r *http.Request) {
 		"raw_base": rawBase,
 		"items":    qdimport.SummarizeRepoHistory(hist),
 	})
-}
-
-func deriveNameFromURL(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	p := strings.TrimRight(u.Path, "/")
-	if idx := strings.LastIndex(p, "/"); idx >= 0 {
-		p = p[idx+1:]
-	}
-	if unesc, err := url.PathUnescape(p); err == nil {
-		p = unesc
-	}
-	p = strings.TrimSuffix(p, ".har")
-	p = strings.TrimSuffix(p, ".json")
-	return strings.TrimSpace(p)
 }
 
 // --- Tasks ---
@@ -1785,25 +1412,34 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 
 // --- Settings ---
 
+func (s *Server) populateRuntimeSettings(cfg *store.Settings) {
+	if s.runner != nil {
+		cfg.DetectedBunPath = s.runner.DetectedBunPath()
+	}
+	if s.scheduler != nil {
+		cfg.SchedulerTimezone = s.scheduler.Timezone()
+	} else {
+		cfg.SchedulerTimezone = scheduler.FormatTimezone(time.Local, time.Now())
+	}
+}
+
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.store.GetSettings()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if s.runner != nil {
-		cfg.DetectedBunPath = s.runner.DetectedBunPath()
-	}
+	s.populateRuntimeSettings(&cfg)
 	writeJSON(w, http.StatusOK, cfg)
 }
 
 func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
-	var cfg store.Settings
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	var patch store.SettingsPatch
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
-	if err := s.store.SaveSettings(cfg); err != nil {
+	if err := s.store.PatchSettings(patch); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1812,13 +1448,15 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if saved.LogRetentionDays > 0 {
-		_, _ = s.store.PruneTaskLogs(saved.LogRetentionDays)
+	if patch.LogRetentionDays != nil && saved.LogRetentionDays > 0 {
+		if _, screenshots, err := s.store.PruneTaskLogsWithScreenshots(saved.LogRetentionDays); err == nil && s.runner != nil && len(screenshots) > 0 {
+			s.runner.DeleteScreenshots(screenshots)
+		}
 	}
-	if s.runner != nil {
+	if patch.MaxConcurrentTasks != nil && s.runner != nil {
 		s.runner.SetMaxConcurrency(saved.MaxConcurrentTasks)
-		saved.DetectedBunPath = s.runner.DetectedBunPath()
 	}
+	s.populateRuntimeSettings(&saved)
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -1983,6 +1621,27 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func (s *Server) handleGetDatabaseStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := s.store.GetDatabaseStats()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
+}
+
+func (s *Server) handleVacuumDatabase(w http.ResponseWriter, r *http.Request) {
+	stats, reclaimed, err := s.store.VacuumDatabase()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stats":           stats,
+		"reclaimed_bytes": reclaimed,
+	})
 }
 
 func withCORS(next http.Handler) http.Handler {

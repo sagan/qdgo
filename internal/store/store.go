@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -188,9 +189,23 @@ type Settings struct {
 	DetectedBunPath    string `json:"detected_bun_path"`
 	LogRetentionDays   int    `json:"log_retention_days"`   // >0: days to keep; 0 or -1: keep permanently
 	MaxConcurrentTasks int    `json:"max_concurrent_tasks"` // >=1: max concurrent tasks in global queue
+	SchedulerTimezone  string `json:"scheduler_timezone,omitempty"`
 	AIBaseURL          string `json:"ai_base_url"`
 	AIAPIToken         string `json:"ai_api_token"`
 	AIModelID          string `json:"ai_model_id"`
+}
+
+type SettingsPatch struct {
+	TelegramBotToken   *string `json:"telegram_bot_token"`
+	TelegramChatID     *string `json:"telegram_chat_id"`
+	TelegramNotifyMode *string `json:"telegram_notify_mode"`
+	BrowserCDPURL      *string `json:"browser_cdp_url"`
+	BunPath            *string `json:"bun_path"`
+	LogRetentionDays   *int    `json:"log_retention_days"`
+	MaxConcurrentTasks *int    `json:"max_concurrent_tasks"`
+	AIBaseURL          *string `json:"ai_base_url"`
+	AIAPIToken         *string `json:"ai_api_token"`
+	AIModelID          *string `json:"ai_model_id"`
 }
 
 type SavedFilter struct {
@@ -1594,18 +1609,62 @@ func (s *Store) ClearTaskLogs(taskID int64) error {
 	return err
 }
 
+// PruneTaskLogsWithScreenshots deletes execution logs older than retentionDays
+// and returns the number of deleted rows along with any screenshot filenames they referenced.
+// A retentionDays value <= 0 (e.g., 0 or -1) retains logs permanently.
+func (s *Store) PruneTaskLogsWithScreenshots(retentionDays int) (int64, []string, error) {
+	if retentionDays <= 0 {
+		return 0, nil, nil
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	rows, err := tx.Query(`SELECT screenshot FROM task_logs WHERE created_at < ? AND screenshot != ''`, cutoff)
+	if err != nil {
+		return 0, nil, err
+	}
+	var files []string
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			rows.Close()
+			return 0, nil, err
+		}
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, nil, err
+	}
+	rows.Close()
+
+	res, err := tx.Exec(`DELETE FROM task_logs WHERE created_at < ?`, cutoff)
+	if err != nil {
+		return 0, nil, err
+	}
+	deleted, err := res.RowsAffected()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, nil, err
+	}
+	return deleted, files, nil
+}
+
 // PruneTaskLogs deletes execution logs older than retentionDays.
 // A retentionDays value <= 0 (e.g., 0 or -1) retains logs permanently.
 func (s *Store) PruneTaskLogs(retentionDays int) (int64, error) {
-	if retentionDays <= 0 {
-		return 0, nil
-	}
-	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
-	res, err := s.db.Exec(`DELETE FROM task_logs WHERE created_at < ?`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	deleted, _, err := s.PruneTaskLogsWithScreenshots(retentionDays)
+	return deleted, err
 }
 
 func (s *Store) GetSetting(key string) (string, error) {
@@ -1701,6 +1760,68 @@ func (s *Store) SaveSettings(cfg Settings) error {
 		"log_retention_days":   strconv.Itoa(cfg.LogRetentionDays),
 		"max_concurrent_tasks": strconv.Itoa(cfg.MaxConcurrentTasks),
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for k, v := range pairs {
+		if _, err := tx.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PatchSettings(patch SettingsPatch) error {
+	pairs := make(map[string]string)
+	if patch.TelegramBotToken != nil {
+		pairs["telegram_bot_token"] = strings.TrimSpace(*patch.TelegramBotToken)
+	}
+	if patch.TelegramChatID != nil {
+		pairs["telegram_chat_id"] = strings.TrimSpace(*patch.TelegramChatID)
+	}
+	if patch.TelegramNotifyMode != nil {
+		mode := strings.TrimSpace(*patch.TelegramNotifyMode)
+		if mode == "" {
+			mode = "on_failure"
+		}
+		pairs["telegram_notify_mode"] = mode
+	}
+	if patch.BrowserCDPURL != nil {
+		pairs["browser_cdp_url"] = strings.TrimSpace(*patch.BrowserCDPURL)
+	}
+	if patch.BunPath != nil {
+		pairs["bun_path"] = strings.TrimSpace(*patch.BunPath)
+	}
+	if patch.AIBaseURL != nil {
+		pairs["ai_base_url"] = strings.TrimSpace(*patch.AIBaseURL)
+	}
+	if patch.AIAPIToken != nil {
+		pairs["ai_api_token"] = strings.TrimSpace(*patch.AIAPIToken)
+	}
+	if patch.AIModelID != nil {
+		pairs["ai_model_id"] = strings.TrimSpace(*patch.AIModelID)
+	}
+	if patch.LogRetentionDays != nil {
+		days := *patch.LogRetentionDays
+		if days < -1 {
+			days = -1
+		}
+		pairs["log_retention_days"] = strconv.Itoa(days)
+	}
+	if patch.MaxConcurrentTasks != nil {
+		n := *patch.MaxConcurrentTasks
+		if n <= 0 {
+			n = DefaultMaxConcurrentTasks
+		}
+		pairs["max_concurrent_tasks"] = strconv.Itoa(n)
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -2114,4 +2235,98 @@ func formatDotEnvValue(val string) string {
 		"\t", `\t`,
 	)
 	return `"` + replacer.Replace(val) + `"`
+}
+
+type DatabaseStats struct {
+	DBPath           string `json:"db_path"`
+	JournalMode      string `json:"journal_mode"`
+	PageSize         int64  `json:"page_size"`
+	PageCount        int64  `json:"page_count"`
+	FreelistCount    int64  `json:"freelist_count"`
+	DBSizeBytes      int64  `json:"db_size_bytes"`
+	WALSizeBytes     int64  `json:"wal_size_bytes"`
+	SHMSizeBytes     int64  `json:"shm_size_bytes"`
+	TotalSizeBytes   int64  `json:"total_size_bytes"`
+	ReclaimableBytes int64  `json:"reclaimable_bytes"`
+}
+
+func (s *Store) GetDatabaseStats() (DatabaseStats, error) {
+	var stats DatabaseStats
+
+	rows, err := s.db.Query(`PRAGMA database_list`)
+	if err != nil {
+		return stats, fmt.Errorf("query pragma database_list: %w", err)
+	}
+	for rows.Next() {
+		var seq int
+		var name, file string
+		if err := rows.Scan(&seq, &name, &file); err != nil {
+			_ = rows.Close()
+			return stats, fmt.Errorf("scan pragma database_list: %w", err)
+		}
+		if name == "main" {
+			stats.DBPath = file
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return stats, fmt.Errorf("iterate pragma database_list: %w", err)
+	}
+	_ = rows.Close()
+
+	if err := s.db.QueryRow(`PRAGMA page_size`).Scan(&stats.PageSize); err != nil {
+		return stats, fmt.Errorf("query pragma page_size: %w", err)
+	}
+	if err := s.db.QueryRow(`PRAGMA page_count`).Scan(&stats.PageCount); err != nil {
+		return stats, fmt.Errorf("query pragma page_count: %w", err)
+	}
+	if err := s.db.QueryRow(`PRAGMA freelist_count`).Scan(&stats.FreelistCount); err != nil {
+		return stats, fmt.Errorf("query pragma freelist_count: %w", err)
+	}
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&stats.JournalMode); err != nil {
+		return stats, fmt.Errorf("query pragma journal_mode: %w", err)
+	}
+
+	stats.ReclaimableBytes = stats.FreelistCount * stats.PageSize
+	if stats.DBPath != "" {
+		if info, err := os.Stat(stats.DBPath); err == nil {
+			stats.DBSizeBytes = info.Size()
+		} else {
+			stats.DBSizeBytes = stats.PageSize * stats.PageCount
+		}
+		if info, err := os.Stat(stats.DBPath + "-wal"); err == nil {
+			stats.WALSizeBytes = info.Size()
+		}
+		if info, err := os.Stat(stats.DBPath + "-shm"); err == nil {
+			stats.SHMSizeBytes = info.Size()
+		}
+	} else {
+		stats.DBPath = ":memory:"
+		stats.DBSizeBytes = stats.PageSize * stats.PageCount
+	}
+	stats.TotalSizeBytes = stats.DBSizeBytes + stats.WALSizeBytes + stats.SHMSizeBytes
+	return stats, nil
+}
+
+func (s *Store) VacuumDatabase() (DatabaseStats, int64, error) {
+	before, err := s.GetDatabaseStats()
+	if err != nil {
+		return DatabaseStats{}, 0, err
+	}
+	if _, err := s.db.Exec(`VACUUM`); err != nil {
+		return DatabaseStats{}, 0, fmt.Errorf("vacuum database: %w", err)
+	}
+	if strings.EqualFold(before.JournalMode, "wal") {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
+	after, err := s.GetDatabaseStats()
+	if err != nil {
+		return DatabaseStats{}, 0, err
+	}
+	reclaimed := before.TotalSizeBytes - after.TotalSizeBytes
+	if reclaimed < 0 {
+		reclaimed = 0
+	}
+	return after, reclaimed, nil
 }

@@ -1128,6 +1128,9 @@ func TestSettingsDetectedBunPathInMemory(t *testing.T) {
 	if cfg.DetectedBunPath != "/startup/bun" {
 		t.Fatalf("expected detected_bun_path=/startup/bun, got %q", cfg.DetectedBunPath)
 	}
+	if cfg.SchedulerTimezone == "" {
+		t.Fatalf("expected non-empty scheduler_timezone")
+	}
 
 	// GET /api/v1/settings/bun/detect updates in-memory detected_bun_path without persisting bun_path
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/settings/bun/detect", nil)
@@ -1227,5 +1230,86 @@ func TestLogScreenshotEndpointAndCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(shotPath); !os.IsNotExist(err) {
 		t.Fatalf("expected screenshot file to be deleted after ClearTaskLogs, stat err=%v", err)
+	}
+}
+
+func TestDatabaseMaintenanceHandlers(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(st, nil, nil, nil, nil, nil, "dev")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/settings/database", nil)
+	rec := httptest.NewRecorder()
+	srv.handleGetDatabaseStats(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from handleGetDatabaseStats, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var stats store.DatabaseStats
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("unmarshal stats: %v", err)
+	}
+	if stats.PageSize <= 0 || stats.PageCount <= 0 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+
+	vacReq := httptest.NewRequest(http.MethodPost, "/api/v1/settings/database/vacuum", nil)
+	vacRec := httptest.NewRecorder()
+	srv.handleVacuumDatabase(vacRec, vacReq)
+	if vacRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from handleVacuumDatabase, got %d: %s", vacRec.Code, vacRec.Body.String())
+	}
+	var vacResp struct {
+		Stats          store.DatabaseStats `json:"stats"`
+		ReclaimedBytes int64               `json:"reclaimed_bytes"`
+	}
+	if err := json.Unmarshal(vacRec.Body.Bytes(), &vacResp); err != nil {
+		t.Fatalf("unmarshal vacuum response: %v", err)
+	}
+	if vacResp.Stats.FreelistCount != 0 {
+		t.Fatalf("expected freelist_count 0 after vacuum, got %d", vacResp.Stats.FreelistCount)
+	}
+}
+
+func TestPartialSaveSettings(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.SaveSettings(store.Settings{
+		TelegramBotToken:   "bot-token-1",
+		TelegramChatID:     "chat-1",
+		TelegramNotifyMode: "always",
+		BrowserCDPURL:      "http://127.0.0.1:9222",
+		LogRetentionDays:   31,
+		MaxConcurrentTasks: 12,
+	}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	srv := NewServer(st, nil, nil, nil, nil, nil, "dev")
+
+	// Update only log_retention_days; other fields must remain intact.
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings", bytes.NewBufferString(`{"log_retention_days": 7}`))
+	rec := httptest.NewRecorder()
+	srv.handleSaveSettings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var saved store.Settings
+	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if saved.LogRetentionDays != 7 {
+		t.Fatalf("expected log_retention_days 7, got %d", saved.LogRetentionDays)
+	}
+	if saved.MaxConcurrentTasks != 12 || saved.TelegramBotToken != "bot-token-1" || saved.BrowserCDPURL != "http://127.0.0.1:9222" {
+		t.Fatalf("partial update overwrote unrelated settings: %+v", saved)
 	}
 }

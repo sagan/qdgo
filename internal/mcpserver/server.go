@@ -15,6 +15,7 @@ import (
 
 	"github.com/sagan/qdgo/internal/cloudcookie"
 	"github.com/sagan/qdgo/internal/notify"
+	"github.com/sagan/qdgo/internal/qdimport"
 	"github.com/sagan/qdgo/internal/runner"
 	"github.com/sagan/qdgo/internal/scheduler"
 	"github.com/sagan/qdgo/internal/store"
@@ -32,16 +33,17 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
 
 ## Core Data Model & Setup Order
 1. **Cookie Sources** (optional):
-   - "cloudcookie": connects to a CloudCookie server (use inspect_cloudcookie_slots to verify active slots). Supports slot: 0 = auto-select the slot with the newest matching cookies for the task URL on every run (no slot memory/rotation), >= 1 = specific slot, -1 = use all cookie slots (picks the slot with the newest matching cookies on first run, remembers it on success, and automatically rotates to the next slot on failure).
-   - "cookie_store": built-in domain-scoped cookie jar (manage entries with add_cookie_store_entry / list_cookie_store_entries / delete_cookie_store_entry).
+   - "cloudcookie": connects to a CloudCookie server (use test_cookie_source or inspect_cloudcookie_slots to verify active slots). Supports slot: 0 = auto-select the slot with the newest matching cookies for the task URL on every run (no slot memory/rotation), >= 1 = specific slot, -1 = use all cookie slots (picks the slot with the newest matching cookies on first run, remembers it on success, and automatically rotates to the next slot on failure).
+   - "cookie_store": built-in domain-scoped cookie jar (manage entries with list_cookie_store_entries / add_cookie_store_entry / update_cookie_store_entry / delete_cookie_store_entry / delete_cookie_store_domain / import_cookie_store_entries).
+   - Use update_cookie_source to modify an existing cookie source.
 2. **Envs** (optional): Key-value variable stores (create_env / update_env / list_envs).
    - Tasks also support a task-scope env field in .env format (KEY=VALUE lines), which is merged with and overrides the Profile's Env.
    - If a task has url set, it is expanded once via envsubst and automatically written into the effective URL env variable.
    - In "url" tasks, variables are substituted in URL, body, and headers using $VAR or ${VAR} (envsubst) syntax.
    - In "js" tasks, variables are exposed via the "process.env" object.
-3. **Profiles** (required for tasks): Define the HTTP client identity—TLS/HTTP2 fingerprint (see list_tls_profiles), User-Agent, Accept-Language, optional proxy_url, cookie_source_id, and env_id.
-4. **Assertions** (optional, reusable): Validate HTTP responses via status_codes (e.g. "200-299" or "200,302"), body_regex, body_not_regex, and header_regex.
-5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template). Currently supports "js" templates (script, note, full_runtime). Declare required variables in script header JSDoc block "@param" directives. Use "process.env" to access variables at runtime. The current task resolved "url" (if defined) is available at "process.env.URL". To provide better compatibility across runtimes, it's recommended to add a minimal "process.env" polyfill in the script.
+3. **Profiles** (required for tasks): Define the HTTP client identity—TLS/HTTP2 fingerprint (see list_tls_profiles), User-Agent, Accept-Language, optional proxy_url (test with test_profile_proxy), cookie_source_id, and env_id.
+4. **Assertions** (optional, reusable): Validate HTTP responses via status_codes (e.g. "200-299" or "200,302"), body_regex, body_not_regex, and header_regex (list_assertions / create_assertion / update_assertion / delete_assertion).
+5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template; browse/import QD HAR templates with list_qd_repo / import_qd_template). Currently supports "js" templates (script, note, full_runtime). Declare required variables in script header JSDoc block "@param" directives. Use "process.env" to access variables at runtime. The current task resolved "url" (if defined) is available at "process.env.URL". To provide better compatibility across runtimes, it's recommended to add a minimal "process.env" polyfill in the script.
 
 Sample js template script:
 >>>
@@ -94,8 +96,9 @@ export default async function () {
 
 ## Recommended Workflow
 - Inspect existing resources first (list_profiles, list_cookie_sources, list_envs, list_assertions, list_templates, list_tasks) before creating duplicates.
-- After creating or modifying a task, run it immediately with run_task to verify behavior, and check list_task_logs for execution history.
-- Use get_settings / update_settings / test_telegram for global Telegram notifications, and per-task notify_policy ("inherit" | "always" | "on_failure" | "never") to override.`
+- After creating or modifying a task, run it immediately with run_task (use debug: true to capture debug output/screenshots) or queue multiple tasks with run_tasks_batch (check progress with get_batch_run_status), and inspect execution history via list_task_logs / get_task_log / get_task_log_screenshot.
+- Use get_task_cached_cookie / clear_task_cached_cookie to inspect or reset a task's cached cookies, and batch_tasks for bulk enable/disable/tagging.
+- Use get_settings / update_settings / test_telegram / test_browser_cdp / detect_bun / download_bun / list_ai_models / test_ai_model for global configuration and diagnostics, and per-task notify_policy ("inherit" | "always" | "on_failure" | "never") to override.`
 
 func NewMCPServer(deps Dependencies) *server.MCPServer {
 	s := server.NewMCPServer("qdgo", deps.Version,
@@ -228,13 +231,36 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		return jsonResult(map[string]any{"deleted": true, "id": id})
 	})
 
+	s.AddTool(mcp.NewTool("test_profile_proxy",
+		mcp.WithDescription("Test connectivity and latency of a Profile's configured proxy_url"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Profile ID")),
+		mcp.WithString("target_url", mcp.Description("Optional target URL to test through the proxy")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		p, err := deps.Store.GetProfile(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		if strings.TrimSpace(p.ProxyURL) == "" {
+			return errResult(errors.New("profile has no proxy configured")), nil
+		}
+		res, err := runner.TestProxy(ctx, p.ProxyURL, p.TLSProfile, req.GetString("target_url", ""))
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(res)
+	})
+
 	// --- Cookies ---
 	s.AddTool(mcp.NewTool("list_cookie_sources",
-		mcp.WithDescription("List all configured cookie sources (CloudCookie or static)"),
+		mcp.WithDescription("List all configured cookie sources (CloudCookie or cookie_store)"),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		items, err := deps.Store.ListCookieSources()
 		if err != nil {
 			return errResult(err), nil
+		}
+		for i := range items {
+			populateCookieSourceClientID(&items[i])
 		}
 		return jsonResult(items)
 	})
@@ -259,7 +285,87 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		if err := deps.Store.CreateCookieSource(&cs); err != nil {
 			return errResult(err), nil
 		}
+		populateCookieSourceClientID(&cs)
 		return jsonResult(cs)
+	})
+
+	s.AddTool(mcp.NewTool("update_cookie_source",
+		mcp.WithDescription("Update an existing cookie source"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Cookie source ID")),
+		mcp.WithString("name", mcp.Description("Cookie source name")),
+		mcp.WithString("description", mcp.Description("Description")),
+		mcp.WithString("type", mcp.Description("cloudcookie or cookie_store")),
+		mcp.WithString("server_url", mcp.Description("CloudCookie server URL")),
+		mcp.WithString("e2e_key", mcp.Description("CloudCookie 64-char hex root key")),
+		mcp.WithNumber("slot", mcp.Description("CloudCookie slot (-1 = all slots rotating on failure, 0 = auto-select newest cookies for URL each run, >= 1 = specific slot)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		cs, err := deps.Store.GetCookieSource(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		args := req.GetArguments()
+		if _, ok := args["name"]; ok {
+			cs.Name = req.GetString("name", cs.Name)
+		}
+		if _, ok := args["description"]; ok {
+			cs.Description = req.GetString("description", cs.Description)
+		}
+		if _, ok := args["type"]; ok {
+			cs.Type = req.GetString("type", cs.Type)
+		}
+		if _, ok := args["server_url"]; ok {
+			cs.ServerURL = req.GetString("server_url", cs.ServerURL)
+		}
+		if _, ok := args["e2e_key"]; ok {
+			cs.E2EKey = req.GetString("e2e_key", cs.E2EKey)
+		}
+		if _, ok := args["slot"]; ok {
+			cs.Slot = int32(req.GetInt("slot", int(cs.Slot)))
+		}
+		if err := deps.Store.UpdateCookieSource(&cs); err != nil {
+			return errResult(err), nil
+		}
+		populateCookieSourceClientID(&cs)
+		return jsonResult(cs)
+	})
+
+	s.AddTool(mcp.NewTool("test_cookie_source",
+		mcp.WithDescription("Test a cookie source (for cloudcookie, connects and lists active slots; for cookie_store, validates the store)"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Cookie source ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cs, err := deps.Store.GetCookieSource(int64(req.GetInt("id", 0)))
+		if err != nil {
+			return errResult(err), nil
+		}
+		if cs.Type != "cloudcookie" {
+			return jsonResult(map[string]any{
+				"ok":   true,
+				"type": cs.Type,
+			})
+		}
+		var defaultSlot uint32
+		if cs.Slot > 0 {
+			defaultSlot = uint32(cs.Slot)
+		}
+		cc, err := cloudcookie.NewClient(cloudcookie.Config{
+			ServerURL:   cs.ServerURL,
+			E2EKey:      cs.E2EKey,
+			DefaultSlot: defaultSlot,
+			CacheTTL:    0,
+		})
+		if err != nil {
+			return errResult(err), nil
+		}
+		slots, err := cc.ListSlots(ctx, true)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{
+			"ok":        true,
+			"client_id": cc.ClientID(),
+			"slots":     slots,
+		})
 	})
 
 	s.AddTool(mcp.NewTool("list_cookie_store_entries",
@@ -276,19 +382,56 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	s.AddTool(mcp.NewTool("add_cookie_store_entry",
 		mcp.WithDescription("Add or update a domain-scoped cookie in a built-in Cookie Store"),
 		mcp.WithNumber("cookie_source_id", mcp.Required(), mcp.Description("Cookie source ID")),
-		mcp.WithString("domain", mcp.Required(), mcp.Description("Cookie domain (e.g. example.com or .example.com)")),
+		mcp.WithString("domain", mcp.Required(), mcp.Description("Cookie domain or URL (e.g. example.com or .example.com)")),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Cookie name")),
 		mcp.WithString("value", mcp.Required(), mcp.Description("Cookie value")),
 		mcp.WithString("path", mcp.Description("Cookie path, default /")),
 		mcp.WithBoolean("secure", mcp.Description("Require HTTPS")),
+		mcp.WithBoolean("http_only", mcp.Description("HttpOnly flag")),
+		mcp.WithBoolean("host_only", mcp.Description("HostOnly flag")),
+		mcp.WithNumber("expires_at", mcp.Description("Optional Unix timestamp expiration (0 = session cookie)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		e := store.CookieStoreEntry{
 			CookieSourceID: int64(req.GetInt("cookie_source_id", 0)),
-			Domain:         req.GetString("domain", ""),
+			Domain:         store.NormalizeTargetDomain(req.GetString("domain", "")),
 			Path:           req.GetString("path", "/"),
 			Name:           req.GetString("name", ""),
 			Value:          req.GetString("value", ""),
 			Secure:         req.GetBool("secure", false),
+			HTTPOnly:       req.GetBool("http_only", false),
+			HostOnly:       req.GetBool("host_only", false),
+			ExpiresAt:      int64(req.GetInt("expires_at", 0)),
+		}
+		if err := deps.Store.UpsertCookieStoreEntry(&e); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(e)
+	})
+
+	s.AddTool(mcp.NewTool("update_cookie_store_entry",
+		mcp.WithDescription("Update an existing cookie entry by ID in a built-in Cookie Store"),
+		mcp.WithNumber("cookie_source_id", mcp.Required(), mcp.Description("Cookie source ID")),
+		mcp.WithNumber("entry_id", mcp.Required(), mcp.Description("Cookie entry ID")),
+		mcp.WithString("domain", mcp.Required(), mcp.Description("Cookie domain or URL")),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Cookie name")),
+		mcp.WithString("value", mcp.Required(), mcp.Description("Cookie value")),
+		mcp.WithString("path", mcp.Description("Cookie path, default /")),
+		mcp.WithBoolean("secure", mcp.Description("Require HTTPS")),
+		mcp.WithBoolean("http_only", mcp.Description("HttpOnly flag")),
+		mcp.WithBoolean("host_only", mcp.Description("HostOnly flag")),
+		mcp.WithNumber("expires_at", mcp.Description("Optional Unix timestamp expiration (0 = session cookie)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		e := store.CookieStoreEntry{
+			ID:             int64(req.GetInt("entry_id", 0)),
+			CookieSourceID: int64(req.GetInt("cookie_source_id", 0)),
+			Domain:         store.NormalizeTargetDomain(req.GetString("domain", "")),
+			Path:           req.GetString("path", "/"),
+			Name:           req.GetString("name", ""),
+			Value:          req.GetString("value", ""),
+			Secure:         req.GetBool("secure", false),
+			HTTPOnly:       req.GetBool("http_only", false),
+			HostOnly:       req.GetBool("host_only", false),
+			ExpiresAt:      int64(req.GetInt("expires_at", 0)),
 		}
 		if err := deps.Store.UpsertCookieStoreEntry(&e); err != nil {
 			return errResult(err), nil
@@ -307,6 +450,42 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			return errResult(err), nil
 		}
 		return jsonResult(map[string]any{"deleted": true})
+	})
+
+	s.AddTool(mcp.NewTool("delete_cookie_store_domain",
+		mcp.WithDescription("Delete all cookie entries for a domain in a built-in Cookie Store"),
+		mcp.WithNumber("cookie_source_id", mcp.Required(), mcp.Description("Cookie source ID")),
+		mcp.WithString("domain", mcp.Required(), mcp.Description("Target domain (e.g. example.com)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		csID := int64(req.GetInt("cookie_source_id", 0))
+		domain := req.GetString("domain", "")
+		deleted, err := deps.Store.DeleteCookieStoreEntriesByDomain(csID, domain)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{"deleted": deleted})
+	})
+
+	s.AddTool(mcp.NewTool("import_cookie_store_entries",
+		mcp.WithDescription("Bulk import cookies into a built-in Cookie Store from JSON (array/object), Netscape cookies.txt, or HTTP Cookie header format"),
+		mcp.WithNumber("cookie_source_id", mcp.Required(), mcp.Description("Cookie source ID")),
+		mcp.WithString("content", mcp.Required(), mcp.Description("Raw cookies content (JSON, Netscape format, or Cookie header string)")),
+		mcp.WithString("target", mcp.Description("Target domain or URL (required for Cookie header format, optional fallback for JSON/Netscape)")),
+		mcp.WithString("path", mcp.Description("Default cookie path for Cookie header format (default /)")),
+		mcp.WithBoolean("secure", mcp.Description("Default Secure flag for Cookie header format")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		csID := int64(req.GetInt("cookie_source_id", 0))
+		res, err := deps.Store.ImportCookieStoreCookies(
+			csID,
+			req.GetString("target", ""),
+			req.GetString("content", ""),
+			req.GetString("path", ""),
+			req.GetBool("secure", false),
+		)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(res)
 	})
 
 	s.AddTool(mcp.NewTool("delete_cookie_source",
@@ -455,6 +634,46 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		return jsonResult(a)
 	})
 
+	s.AddTool(mcp.NewTool("update_assertion",
+		mcp.WithDescription("Update an existing reusable assertion rule"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Assertion ID")),
+		mcp.WithString("name", mcp.Description("Assertion name")),
+		mcp.WithString("description", mcp.Description("Description")),
+		mcp.WithString("status_codes", mcp.Description("Expected HTTP status codes, e.g. '200-299' or '200,302'")),
+		mcp.WithString("body_regex", mcp.Description("Optional regex that response body must match")),
+		mcp.WithString("body_not_regex", mcp.Description("Optional regex that response body must NOT match")),
+		mcp.WithString("header_regex", mcp.Description("Optional regex matched against response headers")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		a, err := deps.Store.GetAssertion(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		args := req.GetArguments()
+		if _, ok := args["name"]; ok {
+			a.Name = req.GetString("name", a.Name)
+		}
+		if _, ok := args["description"]; ok {
+			a.Description = req.GetString("description", a.Description)
+		}
+		if _, ok := args["status_codes"]; ok {
+			a.StatusCodes = req.GetString("status_codes", a.StatusCodes)
+		}
+		if _, ok := args["body_regex"]; ok {
+			a.BodyRegex = req.GetString("body_regex", a.BodyRegex)
+		}
+		if _, ok := args["body_not_regex"]; ok {
+			a.BodyNotRegex = req.GetString("body_not_regex", a.BodyNotRegex)
+		}
+		if _, ok := args["header_regex"]; ok {
+			a.HeaderRegex = req.GetString("header_regex", a.HeaderRegex)
+		}
+		if err := deps.Store.UpdateAssertion(&a); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(a)
+	})
+
 	s.AddTool(mcp.NewTool("delete_assertion",
 		mcp.WithDescription("Delete an assertion rule"),
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Assertion ID")),
@@ -544,12 +763,71 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		return jsonResult(map[string]bool{"deleted": true})
 	})
 
+	s.AddTool(mcp.NewTool("import_qd_template",
+		mcp.WithDescription("Import and convert a QD (qiandao) HAR template from raw content, URL, or a QD template repository item into a qdgo JS template script (does not auto-save; pass result to create_template)"),
+		mcp.WithString("source_type", mcp.Description("'content' | 'url' | 'repo_item' (auto-inferred if content or url is provided)")),
+		mcp.WithString("content", mcp.Description("Raw HAR JSON content (for source_type='content')")),
+		mcp.WithString("url", mcp.Description("HAR file URL (for source_type='url', or metadata override)")),
+		mcp.WithString("repo_url", mcp.Description("QD repository URL (optional, defaults to official QD templates repo)")),
+		mcp.WithString("item_key", mcp.Description("Repository item key (required for source_type='repo_item')")),
+		mcp.WithString("name", mcp.Description("Optional template name override")),
+		mcp.WithString("author", mcp.Description("Optional author override")),
+		mcp.WithString("comments", mcp.Description("Optional comments override")),
+		mcp.WithString("commenturl", mcp.Description("Optional comment URL override")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		impReq := qdimport.ImportRequest{
+			SourceType: req.GetString("source_type", ""),
+			Content:    req.GetString("content", ""),
+			URL:        req.GetString("url", ""),
+			RepoURL:    req.GetString("repo_url", ""),
+			ItemKey:    req.GetString("item_key", ""),
+			Name:       req.GetString("name", ""),
+			Author:     req.GetString("author", ""),
+			Comments:   req.GetString("comments", ""),
+			CommentURL: req.GetString("commenturl", ""),
+		}
+		res, err := qdimport.ImportTemplate(ctx, impReq)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(res)
+	})
+
+	s.AddTool(mcp.NewTool("list_qd_repo",
+		mcp.WithDescription("List available templates in a QD (qiandao) template repository"),
+		mcp.WithString("url", mcp.Description("Optional QD repository URL (defaults to official QD templates repo)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		repoURL := strings.TrimSpace(req.GetString("url", ""))
+		if repoURL == "" {
+			repoURL = qdimport.DefaultRepoURL
+		}
+		hist, rawBase, err := qdimport.FetchRepoHistory(ctx, repoURL)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{
+			"version":  hist.Version,
+			"repo_url": repoURL,
+			"raw_base": rawBase,
+			"items":    qdimport.SummarizeRepoHistory(hist),
+		})
+	})
+
 	s.AddTool(mcp.NewTool("list_tasks",
 		mcp.WithDescription("List all check-in tasks"),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		items, err := deps.Store.ListTasks()
 		if err != nil {
 			return errResult(err), nil
+		}
+		if deps.Scheduler != nil {
+			nextTimes := deps.Scheduler.NextRunTimes()
+			for i := range items {
+				if next, ok := nextTimes[items[i].ID]; ok {
+					t := next
+					items[i].NextRunAt = &t
+				}
+			}
 		}
 		return jsonResult(items)
 	})
@@ -580,6 +858,8 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("method", mcp.Description("HTTP method, default GET")),
 		mcp.WithString("body", mcp.Description("Optional request body")),
 		mcp.WithString("cron_expr", mcp.Description("Cron schedule, default '~ 8 * * *' (daily 08:00)")),
+		mcp.WithNumber("timeout_seconds", mcp.Description("HTTP request timeout in seconds, default 30")),
+		mcp.WithBoolean("follow_redirects", mcp.Description("Whether to follow HTTP redirects, default true")),
 		mcp.WithNumber("max_retries", mcp.Description("Max retries on cron failure (-1 = unlimited until next cron, 0 = disabled)")),
 		mcp.WithString("notify_policy", mcp.Description("inherit | always | on_failure | never")),
 		mcp.WithBoolean("enabled", mcp.Description("Whether task is enabled, default true")),
@@ -599,8 +879,8 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			Method:          req.GetString("method", "GET"),
 			Body:            req.GetString("body", ""),
 			CronExpr:        req.GetString("cron_expr", "~ 8 * * *"),
-			TimeoutSeconds:  30,
-			FollowRedirects: true,
+			TimeoutSeconds:  req.GetInt("timeout_seconds", 30),
+			FollowRedirects: req.GetBool("follow_redirects", true),
 			MaxRetries:      req.GetInt("max_retries", -1),
 			NotifyPolicy:    req.GetString("notify_policy", "inherit"),
 			Enabled:         req.GetBool("enabled", true),
@@ -641,8 +921,12 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("method", mcp.Description("HTTP method")),
 		mcp.WithString("body", mcp.Description("Request body")),
 		mcp.WithString("cron_expr", mcp.Description("Cron expression")),
+		mcp.WithNumber("timeout_seconds", mcp.Description("HTTP request timeout in seconds")),
+		mcp.WithBoolean("follow_redirects", mcp.Description("Whether to follow HTTP redirects")),
+		mcp.WithNumber("max_retries", mcp.Description("Max retries on cron failure (-1 = unlimited until next cron, 0 = disabled)")),
 		mcp.WithString("notify_policy", mcp.Description("Notify policy")),
 		mcp.WithBoolean("enabled", mcp.Description("Enabled")),
+		mcp.WithBoolean("cache_cookie", mcp.Description("Cache CloudCookie cookies per task on success")),
 		mcp.WithBoolean("real_browser", mcp.Description("Execute url task via configured headless browser CDP")),
 		mcp.WithBoolean("full_runtime", mcp.Description("Execute js task using full Bun JavaScript runtime (supports npm imports and CDP_URL)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -703,11 +987,23 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		if _, ok := args["cron_expr"]; ok {
 			t.CronExpr = req.GetString("cron_expr", t.CronExpr)
 		}
+		if _, ok := args["timeout_seconds"]; ok {
+			t.TimeoutSeconds = req.GetInt("timeout_seconds", t.TimeoutSeconds)
+		}
+		if _, ok := args["follow_redirects"]; ok {
+			t.FollowRedirects = req.GetBool("follow_redirects", t.FollowRedirects)
+		}
+		if _, ok := args["max_retries"]; ok {
+			t.MaxRetries = req.GetInt("max_retries", t.MaxRetries)
+		}
 		if _, ok := args["notify_policy"]; ok {
 			t.NotifyPolicy = req.GetString("notify_policy", t.NotifyPolicy)
 		}
 		if _, ok := args["enabled"]; ok {
 			t.Enabled = req.GetBool("enabled", t.Enabled)
+		}
+		if _, ok := args["cache_cookie"]; ok {
+			t.CacheCookie = req.GetBool("cache_cookie", t.CacheCookie)
 		}
 		if _, ok := args["real_browser"]; ok {
 			t.RealBrowser = req.GetBool("real_browser", t.RealBrowser)
@@ -750,31 +1046,239 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		return jsonResult(map[string]any{"deleted": true, "id": id})
 	})
 
-	s.AddTool(mcp.NewTool("run_task",
-		mcp.WithDescription("Execute a check-in task immediately and return the execution log"),
+	s.AddTool(mcp.NewTool("get_task_cached_cookie",
+		mcp.WithDescription("Inspect the task-level cached cookies for a task"),
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := int64(req.GetInt("id", 0))
-		logEntry, err := deps.Runner.RunTaskWithConfig(ctx, id, "mcp", runner.RunOptions{BypassQueue: true})
+		task, err := deps.Store.GetTask(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		csID, cookiesJSON, stale, err := deps.Store.GetTaskCookieCache(id)
+		if err != nil {
+			return errResult(err), nil
+		}
+		var payload any
+		if cookiesJSON != "" {
+			if err := json.Unmarshal([]byte(cookiesJSON), &payload); err != nil {
+				payload = nil
+			}
+		}
+		return jsonResult(map[string]any{
+			"task_id":                 task.ID,
+			"task_name":               task.Name,
+			"cache_cookie":            task.CacheCookie,
+			"has_cached_cookie":       cookiesJSON != "",
+			"cached_cookie_source_id": csID,
+			"stale":                   stale,
+			"payload":                 payload,
+			"raw_json":                cookiesJSON,
+		})
+	})
+
+	s.AddTool(mcp.NewTool("clear_task_cached_cookie",
+		mcp.WithDescription("Clear the task-level cached cookies for a task so the next run reloads fresh cookies"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		if _, err := deps.Store.GetTask(id); err != nil {
+			return errResult(err), nil
+		}
+		if err := deps.Store.ClearTaskCookieCache(id); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]bool{"cleared": true})
+	})
+
+	s.AddTool(mcp.NewTool("run_task",
+		mcp.WithDescription("Execute a check-in task immediately and return the execution log"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
+		mcp.WithBoolean("debug", mcp.Description("Enable debug mode (captures full response/screenshot for real_browser URL tasks)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := int64(req.GetInt("id", 0))
+		logEntry, err := deps.Runner.RunTaskWithConfig(ctx, id, "mcp", runner.RunOptions{
+			Debug:       req.GetBool("debug", false),
+			BypassQueue: true,
+		})
 		if err != nil {
 			return errResult(err), nil
 		}
 		return jsonResult(logEntry)
 	})
 
+	s.AddTool(mcp.NewTool("run_tasks_batch",
+		mcp.WithDescription("Enqueue multiple tasks to run asynchronously in the background batch queue"),
+		mcp.WithArray("task_ids", mcp.Required(), mcp.WithNumberItems(), mcp.Description("List of Task IDs to run")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		ids := parseInt64SliceArg(req.GetArguments()["task_ids"])
+		if len(ids) == 0 {
+			return errResult(errors.New("task_ids must not be empty")), nil
+		}
+		queued, status := deps.Runner.EnqueueBatch(ids, false)
+		return jsonResult(map[string]any{
+			"queued":  queued,
+			"pending": status.Pending,
+			"running": status.Running,
+		})
+	})
+
+	s.AddTool(mcp.NewTool("get_batch_run_status",
+		mcp.WithDescription("Get the current status (pending and running counts) of the background batch task queue"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return jsonResult(deps.Runner.QueueStatus())
+	})
+
+	s.AddTool(mcp.NewTool("batch_tasks",
+		mcp.WithDescription("Perform a batch action on multiple tasks: enable, disable, add_tag, or remove_tag"),
+		mcp.WithArray("task_ids", mcp.Required(), mcp.WithNumberItems(), mcp.Description("List of Task IDs")),
+		mcp.WithString("action", mcp.Required(), mcp.Description("Action: enable | disable | add_tag | remove_tag")),
+		mcp.WithString("tag", mcp.Description("Tag name (required for add_tag and remove_tag)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		ids := parseInt64SliceArg(req.GetArguments()["task_ids"])
+		if len(ids) == 0 {
+			return errResult(errors.New("task_ids must not be empty")), nil
+		}
+		action := req.GetString("action", "")
+		tag := req.GetString("tag", "")
+		var updated int64
+		var err error
+		switch action {
+		case "enable":
+			updated, err = deps.Store.BatchSetTasksEnabled(ids, true)
+			if err == nil && deps.Scheduler != nil {
+				_ = deps.Scheduler.Reload()
+			}
+		case "disable":
+			updated, err = deps.Store.BatchSetTasksEnabled(ids, false)
+			if err == nil {
+				if deps.Scheduler != nil {
+					_ = deps.Scheduler.Reload()
+				}
+				for _, id := range ids {
+					if deps.Scheduler != nil {
+						deps.Scheduler.CancelTask(id)
+					}
+					if deps.Runner != nil {
+						deps.Runner.CancelTask(id)
+					}
+				}
+			}
+		case "add_tag":
+			updated, err = deps.Store.BatchUpdateTaskTag(ids, tag, true)
+		case "remove_tag":
+			updated, err = deps.Store.BatchUpdateTaskTag(ids, tag, false)
+		default:
+			return errResult(errors.New("invalid action: must be enable, disable, add_tag, or remove_tag")), nil
+		}
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]int64{"updated": updated})
+	})
+
+	// --- Saved Filters ---
+	s.AddTool(mcp.NewTool("list_saved_filters",
+		mcp.WithDescription("List all saved task filters"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		items, err := deps.Store.ListSavedFilters()
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(items)
+	})
+
+	s.AddTool(mcp.NewTool("create_saved_filter",
+		mcp.WithDescription("Create a saved task filter"),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Filter name")),
+		mcp.WithString("query_string", mcp.Required(), mcp.Description("Filter query string")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		f := store.SavedFilter{
+			Name:        req.GetString("name", ""),
+			QueryString: req.GetString("query_string", ""),
+		}
+		if err := deps.Store.CreateSavedFilter(&f); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(f)
+	})
+
+	s.AddTool(mcp.NewTool("delete_saved_filter",
+		mcp.WithDescription("Delete a saved task filter"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Saved filter ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if err := deps.Store.DeleteSavedFilter(int64(req.GetInt("id", 0))); err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]bool{"deleted": true})
+	})
+
 	// --- Logs ---
 	s.AddTool(mcp.NewTool("list_task_logs",
 		mcp.WithDescription("List recent check-in execution logs"),
 		mcp.WithNumber("task_id", mcp.Description("Optional task ID filter (0 = all)")),
-		mcp.WithNumber("limit", mcp.Description("Max rows to return, default 50")),
+		mcp.WithNumber("limit", mcp.Description("Max rows to return, default 50 (max 500)")),
+		mcp.WithNumber("offset", mcp.Description("Optional row offset (ignored when page > 0)")),
+		mcp.WithNumber("page", mcp.Description("Optional 1-based page number; when > 0 returns {items, total, page, limit}")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		taskID := int64(req.GetInt("task_id", 0))
 		limit := req.GetInt("limit", 50)
+		if limit <= 0 || limit > 500 {
+			limit = 50
+		}
+		page := req.GetInt("page", 0)
+		if page > 0 {
+			offset := (page - 1) * limit
+			items, total, err := deps.Store.ListTaskLogsPage(taskID, limit, offset)
+			if err != nil {
+				return errResult(err), nil
+			}
+			return jsonResult(map[string]any{
+				"items": items,
+				"total": total,
+				"page":  page,
+				"limit": limit,
+			})
+		}
+		offset := req.GetInt("offset", 0)
+		if offset > 0 {
+			items, _, err := deps.Store.ListTaskLogsPage(taskID, limit, offset)
+			if err != nil {
+				return errResult(err), nil
+			}
+			return jsonResult(items)
+		}
 		logs, err := deps.Store.ListTaskLogs(taskID, limit)
 		if err != nil {
 			return errResult(err), nil
 		}
 		return jsonResult(logs)
+	})
+
+	s.AddTool(mcp.NewTool("get_task_log",
+		mcp.WithDescription("Get full details of a single task execution log"),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task log ID")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		item, err := deps.Store.GetTaskLog(int64(req.GetInt("id", 0)))
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(item)
+	})
+
+	s.AddTool(mcp.NewTool("clear_task_logs",
+		mcp.WithDescription("Clear task execution logs (and their screenshots)"),
+		mcp.WithNumber("task_id", mcp.Description("Optional task ID filter (0 or omitted = clear all logs)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		taskID := int64(req.GetInt("task_id", 0))
+		files, _ := deps.Store.ListTaskLogScreenshots(taskID)
+		if err := deps.Store.ClearTaskLogs(taskID); err != nil {
+			return errResult(err), nil
+		}
+		if deps.Runner != nil {
+			deps.Runner.DeleteScreenshots(files)
+		}
+		return jsonResult(map[string]bool{"cleared": true})
 	})
 
 	s.AddTool(mcp.NewTool("get_task_log_screenshot",
@@ -806,21 +1310,23 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 
 	// --- Settings & Telegram ---
 	s.AddTool(mcp.NewTool("get_settings",
-		mcp.WithDescription("Get global settings including Telegram bot configuration"),
+		mcp.WithDescription("Get global settings including Telegram bot configuration, Real Browser CDP, Bun runtime, AI OCR, and concurrency"),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		cfg, err := deps.Store.GetSettings()
 		if err != nil {
 			return errResult(err), nil
 		}
+		populateRuntimeSettings(deps, &cfg)
 		return jsonResult(cfg)
 	})
 
 	s.AddTool(mcp.NewTool("update_settings",
-		mcp.WithDescription("Update global settings (Telegram notifications, Real Browser CDP URL, AI Settings for OCR, and log retention)"),
+		mcp.WithDescription("Update global settings (Telegram notifications, Real Browser CDP URL, Bun path, AI Settings for OCR, and log retention)"),
 		mcp.WithString("telegram_bot_token", mcp.Description("Telegram Bot Token")),
 		mcp.WithString("telegram_chat_id", mcp.Description("Telegram Chat ID")),
 		mcp.WithString("telegram_notify_mode", mcp.Description("on_failure | always | never")),
 		mcp.WithString("browser_cdp_url", mcp.Description("Chrome DevTools Protocol (CDP) URL for Real Browser mode, e.g. http://127.0.0.1:9222")),
+		mcp.WithString("bun_path", mcp.Description("Explicit path to Bun binary for full_runtime JS tasks")),
 		mcp.WithString("ai_base_url", mcp.Description("OpenAI-compatible API base URL for multimodal OCR, e.g. https://ai.example.com/v1")),
 		mcp.WithString("ai_api_token", mcp.Description("Optional API token for the OpenAI-compatible AI endpoint")),
 		mcp.WithString("ai_model_id", mcp.Description("Multimodal model ID used for OCR")),
@@ -844,6 +1350,9 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		if _, ok := args["browser_cdp_url"]; ok {
 			cfg.BrowserCDPURL = req.GetString("browser_cdp_url", cfg.BrowserCDPURL)
 		}
+		if _, ok := args["bun_path"]; ok {
+			cfg.BunPath = req.GetString("bun_path", cfg.BunPath)
+		}
 		if _, ok := args["ai_base_url"]; ok {
 			cfg.AIBaseURL = req.GetString("ai_base_url", cfg.AIBaseURL)
 		}
@@ -866,9 +1375,16 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			deps.Runner.SetMaxConcurrency(cfg.MaxConcurrentTasks)
 		}
 		if cfg.LogRetentionDays > 0 {
-			_, _ = deps.Store.PruneTaskLogs(cfg.LogRetentionDays)
+			if _, screenshots, err := deps.Store.PruneTaskLogsWithScreenshots(cfg.LogRetentionDays); err == nil && deps.Runner != nil && len(screenshots) > 0 {
+				deps.Runner.DeleteScreenshots(screenshots)
+			}
 		}
-		return jsonResult(cfg)
+		saved, err := deps.Store.GetSettings()
+		if err != nil {
+			return jsonResult(cfg)
+		}
+		populateRuntimeSettings(deps, &saved)
+		return jsonResult(saved)
 	})
 
 	s.AddTool(mcp.NewTool("test_telegram",
@@ -883,6 +1399,126 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			return errResult(err), nil
 		}
 		return jsonResult(map[string]any{"sent": true})
+	})
+
+	s.AddTool(mcp.NewTool("test_browser_cdp",
+		mcp.WithDescription("Test connection to a Chrome DevTools Protocol (CDP) browser endpoint"),
+		mcp.WithString("browser_cdp_url", mcp.Description("Optional CDP URL (falls back to saved settings if omitted)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cdpURL := strings.TrimSpace(req.GetString("browser_cdp_url", ""))
+		if cdpURL == "" {
+			cfg, _ := deps.Store.GetSettings()
+			cdpURL = strings.TrimSpace(cfg.BrowserCDPURL)
+		}
+		info, err := runner.TestBrowserCDP(ctx, cdpURL)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{
+			"ok":               true,
+			"product":          info.Product,
+			"protocol_version": info.ProtocolVersion,
+			"user_agent":       info.UserAgent,
+		})
+	})
+
+	s.AddTool(mcp.NewTool("detect_bun",
+		mcp.WithDescription("Detect installed Bun JavaScript runtimes for full_runtime JS tasks"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		dataDir := ""
+		if deps.Runner != nil {
+			dataDir = deps.Runner.DataDir()
+		}
+		runtimes := runner.DetectBunRuntimes(dataDir)
+		if runtimes == nil {
+			runtimes = []runner.BunRuntimeInfo{}
+		}
+		detectedPath := ""
+		if len(runtimes) > 0 {
+			detectedPath = runtimes[0].Path
+		}
+		if deps.Runner != nil {
+			deps.Runner.SetDetectedBunPath(detectedPath)
+		}
+		return jsonResult(map[string]any{
+			"runtimes":          runtimes,
+			"detected_bun_path": detectedPath,
+		})
+	})
+
+	s.AddTool(mcp.NewTool("download_bun",
+		mcp.WithDescription("Download and install the Bun JavaScript runtime into the qdgo data directory and save bun_path in settings"),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		dataDir := ""
+		if deps.Runner != nil {
+			dataDir = deps.Runner.DataDir()
+		}
+		info, err := runner.DownloadBun(ctx, dataDir, "")
+		if err != nil {
+			return errResult(err), nil
+		}
+		if deps.Runner != nil {
+			deps.Runner.SetDetectedBunPath(info.Path)
+		}
+		if cfg, err := deps.Store.GetSettings(); err == nil {
+			cfg.BunPath = info.Path
+			_ = deps.Store.SaveSettings(cfg)
+		}
+		return jsonResult(info)
+	})
+
+	s.AddTool(mcp.NewTool("list_ai_models",
+		mcp.WithDescription("List available AI models from the configured OpenAI-compatible API endpoint"),
+		mcp.WithString("ai_base_url", mcp.Description("Optional API base URL (falls back to saved settings)")),
+		mcp.WithString("ai_api_token", mcp.Description("Optional API token (falls back to saved settings if ai_base_url is omitted)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cfg, _ := deps.Store.GetSettings()
+		baseURL := strings.TrimSpace(req.GetString("ai_base_url", ""))
+		usedSavedBase := false
+		if baseURL == "" {
+			baseURL = cfg.AIBaseURL
+			usedSavedBase = true
+		}
+		apiToken := strings.TrimSpace(req.GetString("ai_api_token", ""))
+		if apiToken == "" && usedSavedBase {
+			apiToken = cfg.AIAPIToken
+		}
+		models, err := runner.ListAIModels(ctx, baseURL, apiToken)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{"models": models})
+	})
+
+	s.AddTool(mcp.NewTool("test_ai_model",
+		mcp.WithDescription("Test the configured AI model for OCR/multimodal support"),
+		mcp.WithString("ai_base_url", mcp.Description("Optional API base URL (falls back to saved settings)")),
+		mcp.WithString("ai_api_token", mcp.Description("Optional API token (falls back to saved settings if ai_base_url is omitted)")),
+		mcp.WithString("ai_model_id", mcp.Description("Optional model ID (falls back to saved settings)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		cfg, _ := deps.Store.GetSettings()
+		baseURL := strings.TrimSpace(req.GetString("ai_base_url", ""))
+		usedSavedBase := false
+		if baseURL == "" {
+			baseURL = cfg.AIBaseURL
+			usedSavedBase = true
+		}
+		apiToken := strings.TrimSpace(req.GetString("ai_api_token", ""))
+		if apiToken == "" && usedSavedBase {
+			apiToken = cfg.AIAPIToken
+		}
+		modelID := strings.TrimSpace(req.GetString("ai_model_id", ""))
+		if modelID == "" {
+			modelID = cfg.AIModelID
+		}
+		reply, err := runner.TestAIModel(ctx, baseURL, apiToken, modelID)
+		if err != nil {
+			return errResult(err), nil
+		}
+		return jsonResult(map[string]any{
+			"ok":    true,
+			"reply": reply,
+		})
 	})
 
 	return s
@@ -909,6 +1545,61 @@ func parseStringMapArg(raw any) map[string]string {
 		out[k] = fmt.Sprint(v)
 	}
 	return out
+}
+
+func parseInt64SliceArg(raw any) []int64 {
+	var out []int64
+	switch v := raw.(type) {
+	case []int64:
+		return v
+	case []int:
+		for _, n := range v {
+			out = append(out, int64(n))
+		}
+	case []float64:
+		for _, n := range v {
+			out = append(out, int64(n))
+		}
+	case []any:
+		for _, item := range v {
+			switch n := item.(type) {
+			case float64:
+				out = append(out, int64(n))
+			case int64:
+				out = append(out, n)
+			case int:
+				out = append(out, int64(n))
+			case json.Number:
+				if parsed, err := n.Int64(); err == nil {
+					out = append(out, parsed)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func populateCookieSourceClientID(cs *store.CookieSource) {
+	if cs == nil || cs.Type != "cloudcookie" || strings.TrimSpace(cs.E2EKey) == "" {
+		return
+	}
+	if clientID, err := cloudcookie.DeriveClientID(cs.E2EKey); err == nil {
+		cs.ClientID = clientID
+	}
+}
+
+func populateRuntimeSettings(deps Dependencies, cfg *store.Settings) {
+	if cfg == nil {
+		return
+	}
+	if deps.Runner != nil {
+		cfg.DetectedBunPath = deps.Runner.DetectedBunPath()
+	}
+	if deps.Scheduler != nil {
+		cfg.SchedulerTimezone = deps.Scheduler.Timezone()
+	} else {
+		cfg.SchedulerTimezone = scheduler.FormatTimezone(time.Local, time.Now())
+	}
 }
 
 func errResult(err error) *mcp.CallToolResult {

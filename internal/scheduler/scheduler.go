@@ -59,6 +59,53 @@ func New(st *store.Store, r *runner.Runner, logger *log.Logger) *Scheduler {
 	}
 }
 
+// Location returns the time.Location used by the cron scheduler.
+func (s *Scheduler) Location() *time.Location {
+	s.mu.Lock()
+	c := s.cron
+	s.mu.Unlock()
+	if c != nil {
+		return c.Location()
+	}
+	return time.Local
+}
+
+// Timezone returns a human-readable description of the scheduler's active timezone.
+func (s *Scheduler) Timezone() string {
+	loc := s.Location()
+	now := time.Now
+	if s.nowFn != nil {
+		now = s.nowFn
+	}
+	return FormatTimezone(loc, now())
+}
+
+// FormatTimezone formats a location and reference time as e.g. "Asia/Shanghai (CST, UTC+08:00)" or "UTC (UTC+00:00)".
+func FormatTimezone(loc *time.Location, ref time.Time) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	t := ref.In(loc)
+	abbr, offsetSec := t.Zone()
+	sign := "+"
+	if offsetSec < 0 {
+		sign = "-"
+		offsetSec = -offsetSec
+	}
+	hours := offsetSec / 3600
+	mins := (offsetSec % 3600) / 60
+	utcOffset := fmt.Sprintf("UTC%s%02d:%02d", sign, hours, mins)
+
+	name := loc.String()
+	if name == "" {
+		name = "Local"
+	}
+	if abbr != "" && abbr != name && abbr != "UTC" {
+		return fmt.Sprintf("%s (%s, %s)", name, abbr, utcOffset)
+	}
+	return fmt.Sprintf("%s (%s)", name, utcOffset)
+}
+
 func (s *Scheduler) Start(ctx context.Context) error {
 	s.mu.Lock()
 	s.ctx, s.cancel = context.WithCancel(ctx)
@@ -100,12 +147,15 @@ func (s *Scheduler) pruneLogs() {
 	if cfg.LogRetentionDays <= 0 {
 		return
 	}
-	deleted, err := s.store.PruneTaskLogs(cfg.LogRetentionDays)
+	deleted, screenshots, err := s.store.PruneTaskLogsWithScreenshots(cfg.LogRetentionDays)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Printf("log pruner: prune task logs: %v", err)
 		}
 		return
+	}
+	if s.runner != nil && len(screenshots) > 0 {
+		s.runner.DeleteScreenshots(screenshots)
 	}
 	if deleted > 0 && s.logger != nil {
 		s.logger.Printf("log pruner: deleted %d log(s) older than %d day(s)", deleted, cfg.LogRetentionDays)
@@ -159,10 +209,6 @@ func (s *Scheduler) Reload() error {
 	for taskID, entryID := range s.entries {
 		s.cron.Remove(entryID)
 		delete(s.entries, taskID)
-	}
-	for taskID, entry := range s.activeRuns {
-		entry.cancel()
-		delete(s.activeRuns, taskID)
 	}
 
 	for _, t := range tasks {

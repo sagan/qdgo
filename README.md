@@ -1,63 +1,40 @@
 # qdgo
 
-A self-hosted scheduled HTTP automation/check-in runner with an embedded web UI, SQLite persistence, TLS client fingerprinting, cookie management, Telegram notifications, and a built-in Model Context Protocol (MCP) server. Inspired by [qd-today/qd][].
+A self-hosted scheduled HTTP, JavaScript, and browser automation/check-in runner with an embedded Web UI, SQLite persistence, TLS fingerprinting, cookie management, AI-powered OCR, Telegram notifications, and a built-in MCP server. Inspired by [qd-today/qd](https://github.com/qd-today/qd).
 
-## Features
+## Highlights
 
-- **Scheduled Tasks**: Cron-based task scheduler (`robfig/cron`) with manual/batch triggers, retry support, active task cancellation on disable/delete, saved filters, and execution logs.
-- **HTTP & JS Runner**: Execute HTTP requests with customizable TLS fingerprints (`tls-client`), or run custom JavaScript workflows (`goja`) featuring top-level `await`, `fetch` with a per-run cookie jar, Web Crypto API (`crypto.subtle`, `crypto.getRandomValues`, `crypto.randomUUID`), `TextEncoder`/`TextDecoder`, `URL`, and timers.
-- **Templates & QD HAR Import**: Reusable HTTP/JS templates with JSDoc `@param` extraction for task parameters, plus a built-in importer to convert QD HAR / HAR 1.2 templates (from file, pasted content, URL, or `qd-today/templates` repositories) into JS templates.
-- **Cookie & Profile Management**: Manage request profiles, built-in cookie stores (with header import and per-task cookie caching), CookieCloud sources (with multi-slot support), and reusable assertions and environment variables.
-- **Notifications**: Telegram bot notifications with test support.
-- **Embedded Web UI (PWA)**: React + Material UI single-page application embedded directly into the Go binary, with PWA support and dark mode.
-- **Built-in MCP Server**: Expose tasks, templates, profiles, cookie sources, environment variables, assertions, logs, and settings over Streamable HTTP (`/mcp`).
-- **Single Static Binary**: Pure-Go SQLite (`modernc.org/sqlite`), requiring no CGO or external database.
+- **Multiple Execution Engines**:
+  - **HTTP (`url`)**: Customizable Chrome TLS/HTTP2 fingerprints (`tls-client`), proxies, headers, and reusable assertions.
+  - **Embedded JS (`goja`)**: Zero-dependency JS runtime with `fetch()` (TLS-fingerprinted + per-run `CookieJar`), top-level `await`, Web Crypto, and timers.
+  - **Full Runtime (`bun`)**: Run full ES Modules with automatic npm package installation (e.g. `puppeteer-core`), `fetch()` bridged to `qdgo`'s TLS/cookie/proxy engine, and a per-run **Virtual CDP Proxy**.
+  - **Real Browser (`real_browser`)**: Drive Chromium/Chrome via Chrome DevTools Protocol (CDP) with isolated `BrowserContext`, proxy/cookie injection, SPA network-idle waiting, and debug screenshots.
+- **Built-in AI OCR (`OCR_URL`)**: Ephemeral local OCR endpoint available to all JS tasks, backed by any OpenAI-compatible multimodal LLM.
+- **Templates & QD HAR Importer**: Reusable JS templates with JSDoc `@param` form generation, plus built-in conversion for QD HAR / HAR 1.2 templates.
+- **Cookies, Profiles & Envs**: Built-in SQLite Cookie Store, CloudCookie (with multi-slot auto-selection & rotation), per-task cookie caching, and reusable Profiles/Envs.
+- **Reliable Scheduling & Queueing**: 5-field Cron with OpenBSD (`~`) and Jenkins (`H`) randomized tokens, bounded global task queue concurrency, automatic retries, saved filters, and configurable log/screenshot retention.
+- **Embedded Web UI (PWA) & MCP Server**: React + Material UI frontend and Streamable HTTP MCP server (`/mcp`) compiled into a single static binary (`modernc.org/sqlite`, zero CGO).
 
 ## Quick Start
 
 ### Binary (Linux amd64 / arm64)
 
-Download `qdgo-linux-amd64` or `qdgo-linux-arm64` from [GitHub Releases](https://github.com/sagan/qdgo/releases), rename it to `qdgo` and make it executable, and run:
+Download `qdgo-linux-amd64` or `qdgo-linux-arm64` from [GitHub Releases](https://github.com/sagan/qdgo/releases), make it executable, and run:
 
 ```sh
 ./qdgo
 ```
 
-By default, the web UI listens on `http://127.0.0.1:8171` (the Docker image listens on `0.0.0.0:8171`). If no admin token is configured in SQLite, an ephemeral admin token is printed to `stderr` on startup.
+By default, the Web UI listens on `http://127.0.0.1:8171`. If no admin token is configured in SQLite, an ephemeral admin token is printed to `stderr` on startup.
 
 ### Docker
 
 Pull and run the multi-arch image from GitHub Container Registry:
 
-Docker compose (with ipv6 and Traefik reverse proxy labels):
+- `ghcr.io/sagan/qdgo:latest` — Lightweight image with the static `qdgo` binary.
+- `ghcr.io/sagan/qdgo:latest-full` — Includes **Bun** pre-installed for `full_runtime` JS tasks.
 
-```yaml
-services:
-  qdgo:
-    image: ghcr.io/sagan/qdgo:latest
-    container_name: qdgo
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8171:8171"
-    volumes:
-      - ./data:/var/lib/qdgo
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.${COMPOSE_PROJECT_NAME}.rule=Host(`${DOMAIN:-qdgo.example.com}`)"
-      - "traefik.http.routers.${COMPOSE_PROJECT_NAME}.entrypoints=websecure"
-      - "traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls=true"
-      - "traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=8171"
-    networks:
-      - app_net
-
-networks:
-  app_net:
-    enable_ipv6: true
-```
-
-Docker run:
-
-```bash
+```sh
 docker run -d \
   --name qdgo \
   -p 8171:8171 \
@@ -65,54 +42,22 @@ docker run -d \
   ghcr.io/sagan/qdgo:latest
 ```
 
-## Configuration
-
-### HTTP Server Flags & Environment Variables
+## CLI Flags & Environment Variables
 
 | Flag                  | Environment Variable | Default          | Description                                                    |
 | --------------------- | -------------------- | ---------------- | -------------------------------------------------------------- |
-| `--listen`            | `QDGO_LISTEN`        | `127.0.0.1:8171` | HTTP listen address                                            |
-| `--data-dir`          | `QDGO_DATA_DIR`      | `/var/lib/qdgo`  | Directory for SQLite database and instance lock file           |
+| `--listen`            | `QDGO_LISTEN`        | `127.0.0.1:8171` | HTTP listen address (Docker defaults to `0.0.0.0:8171`)        |
+| `--data-dir`          | `QDGO_DATA_DIR`      | `/var/lib/qdgo`  | Directory for SQLite DB, lock file, screenshots, and Bun cache |
 | `--version`           | —                    | —                | Print version and exit                                         |
 | `--reset-admin-token` | —                    | —                | Generate and save a new random admin token, print it, and exit |
 
-### MCP Server
+## Docs
 
-`qdgo` provides a Streamable HTTP MCP server endpoint at `/mcp` on the main HTTP server.
-
-## Building from Source
-
-Requirements:
-
-- Go `1.27+`
-- Node.js `24+` (with `npm`)
-
-1. Build the frontend (required before building the Go binary, since `frontend/dist` is embedded):
-
-   ```bash
-   cd frontend
-   npm ci
-   npm run build
-   cd ..
-   ```
-
-2. Build the backend binary:
-
-   ```bash
-   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o qdgo .
-   ```
-
-### Building the Docker Image Locally
-
-```bash
-docker build -t qdgo:local .
-```
-
-## Releases
-
-Pushing a tag matching `v*` (for example `git tag v0.1.0 && git push origin v0.1.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
-
-1. Builds the frontend and cross-compiles `qdgo-linux-amd64` and `qdgo-linux-arm64`, publishing them to **GitHub Releases**.
-2. Builds and pushes a multi-arch (`linux/amd64`, `linux/arm64`) Docker image to **GitHub Packages** (`ghcr.io/<owner>/qdgo`).
-
-[qd-today/qd]: https://github.com/qd-today/qd
+| Document | Description |
+| --- | --- |
+| [Task Runners](docs/task-runners.md) | `url` tasks, embedded `goja` JS runtime, Full Runtime (Bun), npm dependencies, and return conventions |
+| [Browser & AI OCR](docs/browser-and-ocr.md) | Real Browser (`real_browser`), Virtual CDP Proxy (`CDP_URL`), debug screenshots, and AI OCR (`OCR_URL`) |
+| [Templates & Cookies](docs/templates-and-cookies.md) | Profiles, Cookie Store, CloudCookie slots, per-task cookie cache, Envs, Assertions, and QD HAR Importer |
+| [Scheduling & Operations](docs/scheduling-and-operations.md) | Cron syntax, global queue concurrency, retries, saved filters, log retention, DB vacuum, and Telegram notifications |
+| [MCP & Authentication](docs/mcp-and-api.md) | Built-in Streamable HTTP MCP server (`/mcp`), Admin & MCP tokens, and available MCP tools |
+| [Deployment & Development](docs/deployment-and-development.md) | Docker Compose (`latest` / `latest-full`), building from source, and release workflow |

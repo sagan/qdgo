@@ -2,6 +2,8 @@ package store
 
 import (
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -951,5 +953,108 @@ func TestFormatDotEnvMergeTaskEnvAndSelfCookieCache(t *testing.T) {
 	}
 	if csID != -1 || stale {
 		t.Fatalf("expected csID=-1 and stale=false, got csID=%d stale=%v", csID, stale)
+	}
+}
+
+func TestPruneTaskLogsWithScreenshots(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	profiles, _ := st.ListProfiles()
+	task := Task{
+		Name:      "prune-shots",
+		URL:       "https://example.com",
+		ProfileID: profiles[0].ID,
+		CronExpr:  "0 8 * * *",
+		Enabled:   false,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	oldWithShot := TaskLog{TaskID: task.ID, Status: "success", TriggeredBy: "cron", Screenshot: "old_shot.png"}
+	oldNoShot := TaskLog{TaskID: task.ID, Status: "success", TriggeredBy: "cron"}
+	recentWithShot := TaskLog{TaskID: task.ID, Status: "success", TriggeredBy: "cron", Screenshot: "recent_shot.png"}
+	for _, l := range []*TaskLog{&oldWithShot, &oldNoShot, &recentWithShot} {
+		if err := st.InsertTaskLog(l); err != nil {
+			t.Fatalf("InsertTaskLog: %v", err)
+		}
+	}
+
+	oldTime := time.Now().UTC().AddDate(0, 0, -10)
+	for _, id := range []int64{oldWithShot.ID, oldNoShot.ID} {
+		if _, err := st.db.Exec(`UPDATE task_logs SET created_at = ? WHERE id = ?`, oldTime, id); err != nil {
+			t.Fatalf("backdate log %d: %v", id, err)
+		}
+	}
+
+	deleted, files, err := st.PruneTaskLogsWithScreenshots(7)
+	if err != nil {
+		t.Fatalf("PruneTaskLogsWithScreenshots: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("expected 2 deleted logs, got %d", deleted)
+	}
+	if len(files) != 1 || files[0] != "old_shot.png" {
+		t.Fatalf("expected [old_shot.png], got %v", files)
+	}
+
+	remainingShots, err := st.ListTaskLogScreenshots(task.ID)
+	if err != nil {
+		t.Fatalf("ListTaskLogScreenshots: %v", err)
+	}
+	if len(remainingShots) != 1 || remainingShots[0] != "recent_shot.png" {
+		t.Fatalf("expected remaining [recent_shot.png], got %v", remainingShots)
+	}
+}
+
+func TestDatabaseStatsAndVacuum(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// Create and delete rows to generate free pages in SQLite.
+	if _, err := st.db.Exec(`CREATE TABLE tmp_vacuum_test (id INTEGER PRIMARY KEY, pad TEXT)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	big := strings.Repeat("x", 2048)
+	for i := 0; i < 100; i++ {
+		if _, err := st.db.Exec(`INSERT INTO tmp_vacuum_test (pad) VALUES (?)`, big); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	if _, err := st.db.Exec(`DROP TABLE tmp_vacuum_test`); err != nil {
+		t.Fatalf("drop table: %v", err)
+	}
+
+	before, err := st.GetDatabaseStats()
+	if err != nil {
+		t.Fatalf("GetDatabaseStats before: %v", err)
+	}
+	if before.PageSize <= 0 || before.PageCount <= 0 || before.TotalSizeBytes <= 0 {
+		t.Fatalf("unexpected stats before vacuum: %+v", before)
+	}
+	if before.FreelistCount == 0 || before.ReclaimableBytes == 0 {
+		t.Fatalf("expected non-zero freelist/reclaimable bytes after drop, got %+v", before)
+	}
+
+	after, reclaimed, err := st.VacuumDatabase()
+	if err != nil {
+		t.Fatalf("VacuumDatabase: %v", err)
+	}
+	if after.FreelistCount != 0 || after.ReclaimableBytes != 0 {
+		t.Fatalf("expected 0 freelist after vacuum, got %+v", after)
+	}
+	if after.TotalSizeBytes >= before.TotalSizeBytes {
+		t.Fatalf("expected total size to shrink after vacuum: before=%d after=%d", before.TotalSizeBytes, after.TotalSizeBytes)
+	}
+	if reclaimed <= 0 {
+		t.Fatalf("expected positive reclaimed bytes, got %d", reclaimed)
 	}
 }

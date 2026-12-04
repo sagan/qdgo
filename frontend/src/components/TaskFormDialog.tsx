@@ -143,6 +143,7 @@ export default function TaskFormDialog({
   const [tagInput, setTagInput] = useState("");
   const [rawEnvMode, setRawEnvMode] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [schedulerTimezone, setSchedulerTimezone] = useState("");
 
   useEffect(() => {
     if (open) {
@@ -153,6 +154,24 @@ export default function TaskFormDialog({
       setSaveError("");
     }
   }, [open, initialForm]);
+
+  useEffect(() => {
+    if (!open || schedulerTimezone) return;
+    let active = true;
+    api
+      .getSettings()
+      .then((cfg) => {
+        if (active && cfg.scheduler_timezone) {
+          setSchedulerTimezone(cfg.scheduler_timezone);
+        }
+      })
+      .catch(() => {
+        // Ignore; cron helper text still renders without timezone suffix.
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, schedulerTimezone]);
 
   useEffect(() => {
     setRawEnvMode(false);
@@ -473,7 +492,11 @@ export default function TaskFormDialog({
             label="Schedule (Cron)"
             value={form.cron_expr}
             onChange={(e) => setForm({ ...form, cron_expr: e.target.value })}
-            helperText="Supports standard cron (0 8 * * *), OpenBSD random (~ 8 * * *, 0~3~ 8 * * *), and Jenkins hash (H 8 * * *)"
+            helperText={
+              schedulerTimezone
+                ? `Supports standard cron (0 8 * * *), OpenBSD random (~ 8 * * *, 0~3~ 8 * * *), and Jenkins hash (H 8 * * *). Timezone: ${schedulerTimezone}`
+                : "Supports standard cron (0 8 * * *), OpenBSD random (~ 8 * * *, 0~3~ 8 * * *), and Jenkins hash (H 8 * * *)"
+            }
             fullWidth
           />
 

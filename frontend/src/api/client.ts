@@ -224,6 +224,7 @@ export interface Settings {
   detected_bun_path?: string;
   log_retention_days: number;
   max_concurrent_tasks: number;
+  scheduler_timezone?: string;
   ai_base_url: string;
   ai_api_token: string;
   ai_model_id: string;
@@ -232,6 +233,19 @@ export interface Settings {
 export interface BunRuntimeInfo {
   path: string;
   version: string;
+}
+
+export interface DatabaseStats {
+  db_path: string;
+  journal_mode: string;
+  page_size: number;
+  page_count: number;
+  freelist_count: number;
+  db_size_bytes: number;
+  wal_size_bytes: number;
+  shm_size_bytes: number;
+  total_size_bytes: number;
+  reclaimable_bytes: number;
 }
 
 export interface AuthStatus {
@@ -443,7 +457,7 @@ export const api = {
   },
 
   getSettings: () => request<Settings>("/api/v1/settings"),
-  saveSettings: (s: Settings) => request<Settings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(s) }),
+  saveSettings: (s: Partial<Settings>) => request<Settings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(s) }),
   testTelegram: () => request<{ sent: boolean }>("/api/v1/settings/test-telegram", { method: "POST" }),
   testBrowserCDP: (payload: { browser_cdp_url: string }) =>
     request<{ ok: boolean; product?: string; protocol_version?: string; user_agent?: string }>(
@@ -464,5 +478,10 @@ export const api = {
     request<{ ok: boolean; reply: string }>("/api/v1/settings/ai/test", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  getDatabaseStats: () => request<DatabaseStats>("/api/v1/settings/database"),
+  vacuumDatabase: () =>
+    request<{ stats: DatabaseStats; reclaimed_bytes: number }>("/api/v1/settings/database/vacuum", {
+      method: "POST",
     }),
 };

@@ -22,10 +22,9 @@ import (
 	"github.com/sagan/qdgo/internal/store"
 )
 
-const (
-	version        = "0.1.0"
-	defaultDataDir = "/var/lib/qdgo"
-)
+var version = "dev"
+
+const defaultDataDir = "/var/lib/qdgo"
 
 func main() {
 	var (

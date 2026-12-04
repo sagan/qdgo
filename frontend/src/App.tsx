@@ -91,7 +91,13 @@ export default function App() {
   const isTransitioningRef = useRef(false);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("qdgo-dark-mode") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const [loginError, setLoginError] = useState("");
@@ -184,6 +190,14 @@ export default function App() {
       }),
     [darkMode],
   );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("qdgo-dark-mode", String(darkMode));
+    } catch {
+      // Ignore storage errors (e.g., private mode or quota exceeded)
+    }
+  }, [darkMode]);
 
   useEffect(() => {
     api
@@ -481,7 +495,7 @@ export default function App() {
               </Box>
 
               <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexShrink: 0 }}>
-                <IconButton color="inherit" onClick={() => setDarkMode(!darkMode)} title="Toggle theme">
+                <IconButton color="inherit" onClick={() => setDarkMode((prev) => !prev)} title="Toggle theme">
                   {darkMode ? <Brightness7Icon /> : <Brightness4Icon />}
                 </IconButton>
                 <IconButton color="inherit" onClick={handleLogout} title="Sign out">
