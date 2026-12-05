@@ -612,14 +612,14 @@ export default function TaskFormDialog({
                     {(form.real_browser || selectedTemplate?.type === "url") && form.template_id === "" && (
                       <TextFieldWithCopy
                         label="Script Code (Optional)"
-                        placeholder={`(async () => {\n  document.querySelector("#checkin-btn")?.click();\n  return { exit_status: 0, update_cookies: true };\n})()`}
+                        placeholder={`(async () => {\n  await page.waitForSelector("#checkin-btn");\n  await page.click("#checkin-btn");\n  return { exit_status: 0, update_cookies: true };\n})()`}
                         value={form.script}
                         onChange={(e) => setForm({ ...form, script: e.target.value })}
                         multiline
                         minRows={6}
                         fullWidth
                         slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-                        helperText="Optional page script injected via CDP Runtime.evaluate after the load event (returned Promises are awaited). Throwing/rejecting or returning a non-zero number (or { exit_status }) fails the task; { exit_status, update_env, update_cookies, clear_cookies, update_local_storage, clear_local_storage } are handled like JS tasks, JSON return values are recorded in the task log, and the task Assertion is still checked afterwards."
+                        helperText="Optional page script injected into an isolated world (transparent to page JS) via CDP after the load event (returned Promises are awaited). Exposes Playwright/Puppeteer-style `page` (click, dblclick, hover, fill, type, press, focus, waitForSelector, waitForTimeout, evaluate, mouse, keyboard), `Input` (dispatchMouseEvent, dispatchKeyEvent, insertText) for isTrusted=true events, `cdpCall(method, params)`, and `cdpEval(expr)` (runs in page main world). Throwing/rejecting or returning a non-zero number (or { exit_status }) fails the task; { exit_status, update_env, update_cookies, clear_cookies, update_local_storage, clear_local_storage } are handled like JS tasks, JSON return values are recorded in the task log, and the task Assertion is still checked afterwards."
                       />
                     )}
                   </>

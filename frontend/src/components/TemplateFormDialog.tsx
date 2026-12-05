@@ -204,7 +204,8 @@ export default function TemplateFormDialog({
             placeholder={
               form.type === "url"
                 ? `(async () => {
-  document.querySelector("#checkin-btn")?.click();
+  await page.waitForSelector("#checkin-btn");
+  await page.click("#checkin-btn");
   return { exit_status: 0, update_cookies: true };
 })();`
                 : `(async () => {
@@ -224,7 +225,7 @@ export default function TemplateFormDialog({
             slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
             helperText={
               form.type === "url"
-                ? "Reusable page script for Real Browser URL tasks (tasks using this template auto-enable Real Browser and require a URL). Executed in the loaded page via CDP Runtime.evaluate after the load event; returned Promises are awaited. Throwing/rejecting or returning a non-zero number (or { exit_status }) fails the task; { exit_status, update_env, update_cookies, clear_cookies, update_local_storage, clear_local_storage } are handled like JS tasks, JSON return values are recorded in the task log, and the task Assertion is still checked afterwards."
+                ? "Reusable page script for Real Browser URL tasks (tasks using this template auto-enable Real Browser and require a URL). Executed in an isolated world (transparent to page JS) via CDP after the load event; returned Promises are awaited. Exposes Playwright/Puppeteer-style `page` (click, dblclick, hover, fill, type, press, focus, waitForSelector, waitForTimeout, evaluate, mouse, keyboard), `Input` (dispatchMouseEvent, dispatchKeyEvent, insertText) for isTrusted=true events, `cdpCall(method, params)`, and `cdpEval(expr)` (runs in page main world). Throwing/rejecting or returning a non-zero number (or { exit_status }) fails the task; { exit_status, update_env, update_cookies, clear_cookies, update_local_storage, clear_local_storage } are handled like JS tasks, JSON return values are recorded in the task log, and the task Assertion is still checked afterwards."
                 : "Reusable JS script (per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals (including process.env.OCR_URL for multimodal OCR via POST/PUT with image URL, data URL, binary bytes, or base64). Prefer adding a mininal 'process.env' polyfill for compatibility. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } to update task env / persist or clear cached cookies. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Declare template required variables in header JSDoc block '@param' directive."
             }
           />

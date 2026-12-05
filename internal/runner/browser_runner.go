@@ -808,7 +808,7 @@ func (r *Runner) runRealBrowserTask(
 	if !redirectStopped {
 		if strings.TrimSpace(task.Script) != "" {
 			var scriptErr error
-			scriptEval, scriptResultJSON, scriptErr = evalRealBrowserScript(runCtx, cdp, sid, task.Script)
+			scriptEval, scriptResultJSON, scriptErr = evalRealBrowserScript(runCtx, cdp, sid, navRes.FrameID, task.Script)
 			if scriptErr != nil {
 				if debugEnabled {
 					debugLog = formatRealBrowserDebugLog(cdpURL, method, task.URL, cookieRes.Count, proxyServer, ua, extraHeaders, statusCode, mimeType, isHTML, headersText, respText, scriptResultJSON)
@@ -860,7 +860,345 @@ func (r *Runner) runRealBrowserTask(
 	return statusCode, headersText, respText, scriptEval, scriptResultJSON, debugLog, screenshotData, nil
 }
 
-func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, script string) (*jsReturnEval, string, error) {
+const isolatedWorldName = "qdgo"
+
+const isolatedWorldBootstrapJS = `(() => {
+  const send = globalThis.__qdgo_cdp_call;
+  if (typeof send !== "function") {
+    throw new Error("qdgo CDP binding not initialized");
+  }
+  let nextId = 1;
+  const pending = new Map();
+
+  Object.defineProperty(globalThis, "__qdgo_cdp_resolve", {
+    value: (id, ok, payload) => {
+      const entry = pending.get(id);
+      if (!entry) return;
+      pending.delete(id);
+      if (ok) entry.resolve(payload);
+      else entry.reject(new Error(typeof payload === "string" ? payload : JSON.stringify(payload)));
+    },
+    configurable: false,
+    enumerable: false,
+    writable: false,
+  });
+
+  function callHost(req) {
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      try {
+        send(JSON.stringify({ id, ...req }));
+      } catch (err) {
+        pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  const cdpCall = (method, params = {}) => callHost({ kind: "cdp", method, params });
+  const cdpEval = (expression) => callHost({ kind: "eval", expression: String(expression) });
+
+  const Input = {
+    dispatchMouseEvent: (params) => cdpCall("Input.dispatchMouseEvent", params),
+    dispatchKeyEvent: (params) => cdpCall("Input.dispatchKeyEvent", params),
+    insertText: (textOrParams) =>
+      cdpCall("Input.insertText", typeof textOrParams === "string" ? { text: textOrParams } : textOrParams),
+  };
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function getEl(selector) {
+    const el = document.querySelector(selector);
+    if (!el) throw new Error("Element not found for selector: " + selector);
+    return el;
+  }
+
+  function isVisible(el) {
+    const style = window.getComputedStyle(el);
+    if (style.visibility === "hidden" || style.display === "none") return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function getCenter(el, offset) {
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const rect = el.getBoundingClientRect();
+    return {
+      x: rect.left + (offset && typeof offset.x === "number" ? offset.x : rect.width / 2),
+      y: rect.top + (offset && typeof offset.y === "number" ? offset.y : rect.height / 2),
+    };
+  }
+
+  const SPECIAL_KEYS = {
+    Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+    Tab: { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 },
+    Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+    Backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
+    Delete: { key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 },
+    ArrowUp: { key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 },
+    ArrowDown: { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
+    ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 },
+    ArrowRight: { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 },
+    Home: { key: "Home", code: "Home", windowsVirtualKeyCode: 36 },
+    End: { key: "End", code: "End", windowsVirtualKeyCode: 35 },
+    PageUp: { key: "PageUp", code: "PageUp", windowsVirtualKeyCode: 33 },
+    PageDown: { key: "PageDown", code: "PageDown", windowsVirtualKeyCode: 34 },
+    Space: { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+    " ": { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+  };
+
+  function resolveKey(key) {
+    if (SPECIAL_KEYS[key]) return SPECIAL_KEYS[key];
+    if (key.length === 1) {
+      const code = key.toUpperCase().charCodeAt(0);
+      const isLetter = code >= 65 && code <= 90;
+      const isDigit = code >= 48 && code <= 57;
+      return {
+        key,
+        code: isLetter ? "Key" + key.toUpperCase() : isDigit ? "Digit" + key : "",
+        windowsVirtualKeyCode: code,
+        text: key,
+      };
+    }
+    return { key };
+  }
+
+  let mouseX = 0;
+  let mouseY = 0;
+
+  const mouse = {
+    async move(x, y, options = {}) {
+      const steps = Math.max(1, options.steps || 1);
+      const startX = mouseX;
+      const startY = mouseY;
+      for (let i = 1; i <= steps; i++) {
+        mouseX = startX + ((x - startX) * i) / steps;
+        mouseY = startY + ((y - startY) * i) / steps;
+        await Input.dispatchMouseEvent({ type: "mouseMoved", x: mouseX, y: mouseY });
+      }
+    },
+    async down(options = {}) {
+      await Input.dispatchMouseEvent({
+        type: "mousePressed",
+        x: mouseX,
+        y: mouseY,
+        button: options.button || "left",
+        clickCount: options.clickCount || 1,
+      });
+    },
+    async up(options = {}) {
+      await Input.dispatchMouseEvent({
+        type: "mouseReleased",
+        x: mouseX,
+        y: mouseY,
+        button: options.button || "left",
+        clickCount: options.clickCount || 1,
+      });
+    },
+    async click(x, y, options = {}) {
+      const button = options.button || "left";
+      const clickCount = options.clickCount || 1;
+      const delay = options.delay || 0;
+      await mouse.move(x, y);
+      await mouse.down({ button, clickCount });
+      if (delay > 0) await sleep(delay);
+      await mouse.up({ button, clickCount });
+    },
+  };
+
+  const keyboard = {
+    async down(key) {
+      const def = resolveKey(key);
+      await Input.dispatchKeyEvent({
+        type: def.text ? "keyDown" : "rawKeyDown",
+        key: def.key,
+        code: def.code,
+        windowsVirtualKeyCode: def.windowsVirtualKeyCode,
+        text: def.text,
+      });
+    },
+    async up(key) {
+      const def = resolveKey(key);
+      await Input.dispatchKeyEvent({
+        type: "keyUp",
+        key: def.key,
+        code: def.code,
+        windowsVirtualKeyCode: def.windowsVirtualKeyCode,
+      });
+    },
+    async press(key, options = {}) {
+      await keyboard.down(key);
+      if (options.delay > 0) await sleep(options.delay);
+      await keyboard.up(key);
+    },
+    async insertText(text) {
+      await Input.insertText(String(text));
+    },
+    async type(text, options = {}) {
+      const str = String(text);
+      const delay = options.delay || 0;
+      if (delay <= 0) {
+        await Input.insertText(str);
+        return;
+      }
+      for (const ch of str) {
+        await keyboard.press(ch);
+        await sleep(delay);
+      }
+    },
+  };
+
+  const page = {
+    mouse,
+    keyboard,
+    waitForTimeout: sleep,
+    evaluate(fnOrExpr, ...args) {
+      if (typeof fnOrExpr === "function") {
+        const serializedArgs = args.map((a) => JSON.stringify(a)).join(",");
+        return cdpEval("(" + fnOrExpr.toString() + ")(" + serializedArgs + ")");
+      }
+      return cdpEval(fnOrExpr);
+    },
+    async waitForSelector(selector, options = {}) {
+      const timeout = typeof options.timeout === "number" ? options.timeout : 30000;
+      const visible = Boolean(options.visible);
+      const deadline = Date.now() + timeout;
+      while (true) {
+        const el = document.querySelector(selector);
+        if (el && (!visible || isVisible(el))) return el;
+        if (Date.now() >= deadline) {
+          throw new Error("Timeout waiting for selector: " + selector);
+        }
+        await sleep(50);
+      }
+    },
+    focus(selector) {
+      getEl(selector).focus();
+    },
+    async hover(selector) {
+      const { x, y } = getCenter(getEl(selector));
+      await mouse.move(x, y);
+    },
+    async click(selector, options = {}) {
+      const { x, y } = getCenter(getEl(selector), options.offset);
+      await mouse.click(x, y, options);
+    },
+    async dblclick(selector, options = {}) {
+      const { x, y } = getCenter(getEl(selector), options.offset);
+      const button = options.button || "left";
+      await mouse.move(x, y);
+      await mouse.down({ button, clickCount: 1 });
+      await mouse.up({ button, clickCount: 1 });
+      await mouse.down({ button, clickCount: 2 });
+      await mouse.up({ button, clickCount: 2 });
+    },
+    async fill(selector, value) {
+      const el = getEl(selector);
+      el.focus();
+      if ("value" in el) {
+        el.value = "";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      await Input.insertText(String(value));
+    },
+    async type(selector, text, options = {}) {
+      await page.click(selector);
+      await keyboard.type(text, options);
+    },
+    async press(selectorOrKey, keyOrOptions, options) {
+      if (typeof keyOrOptions === "string") {
+        await page.click(selectorOrKey);
+        await keyboard.press(keyOrOptions, options);
+      } else {
+        await keyboard.press(selectorOrKey, keyOrOptions);
+      }
+    },
+  };
+
+  globalThis.cdpCall = cdpCall;
+  globalThis.cdpEval = cdpEval;
+  globalThis.Input = Input;
+  globalThis.page = page;
+  globalThis.sleep = sleep;
+})();`
+
+func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, frameID string, script string) (*jsReturnEval, string, error) {
+	if err := cdp.call(ctx, sid, "Runtime.enable", nil, nil); err != nil {
+		return nil, "", fmt.Errorf("browser script error: enable Runtime: %w", err)
+	}
+	if frameID == "" {
+		var treeRes struct {
+			FrameTree struct {
+				Frame struct {
+					ID string `json:"id"`
+				} `json:"frame"`
+			} `json:"frameTree"`
+		}
+		if err := cdp.call(ctx, sid, "Page.getFrameTree", nil, &treeRes); err == nil {
+			frameID = treeRes.FrameTree.Frame.ID
+		}
+	}
+	var isoRes struct {
+		ExecutionContextID int64 `json:"executionContextId"`
+	}
+	if err := cdp.call(ctx, sid, "Page.createIsolatedWorld", map[string]any{
+		"frameId":   frameID,
+		"worldName": isolatedWorldName,
+	}, &isoRes); err != nil {
+		return nil, "", fmt.Errorf("browser script error: createIsolatedWorld: %w", err)
+	}
+	if err := cdp.call(ctx, sid, "Runtime.addBinding", map[string]any{
+		"name":                 "__qdgo_cdp_call",
+		"executionContextName": isolatedWorldName,
+	}, nil); err != nil {
+		return nil, "", fmt.Errorf("browser script error: addBinding: %w", err)
+	}
+
+	var bootRes struct {
+		ExceptionDetails *cdpExceptionDetails `json:"exceptionDetails"`
+	}
+	if err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"contextId":  isoRes.ExecutionContextID,
+		"expression": isolatedWorldBootstrapJS,
+	}, &bootRes); err != nil {
+		return nil, "", fmt.Errorf("browser script error: bootstrap isolated world: %w", err)
+	}
+	if bootRes.ExceptionDetails != nil {
+		return nil, "", fmt.Errorf("browser script error: bootstrap isolated world: %s", formatCDPException(bootRes.ExceptionDetails))
+	}
+
+	evalCtx, evalCancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-evalCtx.Done():
+				return
+			case <-cdp.done:
+				return
+			case ev := <-cdp.events:
+				if ev.SessionID != sid || ev.Method != "Runtime.bindingCalled" {
+					continue
+				}
+				var p struct {
+					Name    string `json:"name"`
+					Payload string `json:"payload"`
+				}
+				if json.Unmarshal(ev.Params, &p) != nil || p.Name != "__qdgo_cdp_call" {
+					continue
+				}
+				wg.Add(1)
+				go func(rawPayload string) {
+					defer wg.Done()
+					handleIsolatedWorldBindingCall(evalCtx, cdp, sid, isoRes.ExecutionContextID, rawPayload)
+				}(p.Payload)
+			}
+		}
+	}()
+
 	var scriptEvalRes struct {
 		Result struct {
 			Type        string          `json:"type"`
@@ -868,36 +1206,22 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, scri
 			Value       json.RawMessage `json:"value"`
 			Description string          `json:"description"`
 		} `json:"result"`
-		ExceptionDetails *struct {
-			Text      string `json:"text"`
-			Exception *struct {
-				Type        string `json:"type"`
-				Subtype     string `json:"subtype"`
-				Description string `json:"description"`
-				Value       any    `json:"value"`
-			} `json:"exception"`
-		} `json:"exceptionDetails"`
+		ExceptionDetails *cdpExceptionDetails `json:"exceptionDetails"`
 	}
-	if err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+	err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"contextId":     isoRes.ExecutionContextID,
 		"expression":    script,
 		"awaitPromise":  true,
 		"returnByValue": true,
-	}, &scriptEvalRes); err != nil {
+	}, &scriptEvalRes)
+	evalCancel()
+	wg.Wait()
+
+	if err != nil {
 		return nil, "", fmt.Errorf("browser script error: %w", err)
 	}
 	if scriptEvalRes.ExceptionDetails != nil {
-		errMsg := strings.TrimSpace(scriptEvalRes.ExceptionDetails.Text)
-		if ex := scriptEvalRes.ExceptionDetails.Exception; ex != nil {
-			if strings.TrimSpace(ex.Description) != "" {
-				errMsg = strings.TrimSpace(ex.Description)
-			} else if ex.Value != nil {
-				errMsg = fmt.Sprint(ex.Value)
-			}
-		}
-		if errMsg == "" {
-			errMsg = "script execution failed"
-		}
-		return nil, "", fmt.Errorf("browser script error: %s", errMsg)
+		return nil, "", fmt.Errorf("browser script error: %s", formatCDPException(scriptEvalRes.ExceptionDetails))
 	}
 
 	var scriptResultJSON string
@@ -919,6 +1243,95 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, scri
 
 	ev := evalAnyReturnValue(retVal)
 	return &ev, scriptResultJSON, nil
+}
+
+type cdpExceptionDetails struct {
+	Text      string `json:"text"`
+	Exception *struct {
+		Type        string `json:"type"`
+		Subtype     string `json:"subtype"`
+		Description string `json:"description"`
+		Value       any    `json:"value"`
+	} `json:"exception"`
+}
+
+func formatCDPException(exDetails *cdpExceptionDetails) string {
+	errMsg := strings.TrimSpace(exDetails.Text)
+	if ex := exDetails.Exception; ex != nil {
+		if strings.TrimSpace(ex.Description) != "" {
+			errMsg = strings.TrimSpace(ex.Description)
+		} else if ex.Value != nil {
+			errMsg = fmt.Sprint(ex.Value)
+		}
+	}
+	if errMsg == "" {
+		return "script execution failed"
+	}
+	return errMsg
+}
+
+func handleIsolatedWorldBindingCall(ctx context.Context, cdp *cdpClient, sid string, isoCtxID int64, rawPayload string) {
+	var req struct {
+		ID         int64           `json:"id"`
+		Kind       string          `json:"kind"`
+		Method     string          `json:"method"`
+		Params     json.RawMessage `json:"params"`
+		Expression string          `json:"expression"`
+	}
+	if err := json.Unmarshal([]byte(rawPayload), &req); err != nil || req.ID <= 0 {
+		return
+	}
+
+	ok := true
+	payloadExpr := "undefined"
+
+	if req.Kind == "eval" {
+		var mainEvalRes struct {
+			Result struct {
+				Type        string          `json:"type"`
+				Value       json.RawMessage `json:"value"`
+				Description string          `json:"description"`
+			} `json:"result"`
+			ExceptionDetails *cdpExceptionDetails `json:"exceptionDetails"`
+		}
+		if err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+			"expression":    req.Expression,
+			"awaitPromise":  true,
+			"returnByValue": true,
+		}, &mainEvalRes); err != nil {
+			ok = false
+			b, _ := json.Marshal(err.Error())
+			payloadExpr = string(b)
+		} else if mainEvalRes.ExceptionDetails != nil {
+			ok = false
+			b, _ := json.Marshal(formatCDPException(mainEvalRes.ExceptionDetails))
+			payloadExpr = string(b)
+		} else if len(mainEvalRes.Result.Value) > 0 {
+			payloadExpr = string(mainEvalRes.Result.Value)
+		} else if mainEvalRes.Result.Type != "" && mainEvalRes.Result.Type != "undefined" && mainEvalRes.Result.Description != "" {
+			b, _ := json.Marshal(mainEvalRes.Result.Description)
+			payloadExpr = string(b)
+		}
+	} else {
+		var paramsAny any
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &paramsAny)
+		}
+		var rawResult json.RawMessage
+		if err := cdp.call(ctx, sid, req.Method, paramsAny, &rawResult); err != nil {
+			ok = false
+			b, _ := json.Marshal(err.Error())
+			payloadExpr = string(b)
+		} else if len(rawResult) > 0 {
+			payloadExpr = string(rawResult)
+		}
+	}
+
+	resolveExpr := fmt.Sprintf("globalThis.__qdgo_cdp_resolve(%d, %t, %s)", req.ID, ok, payloadExpr)
+	_ = cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"contextId":  isoCtxID,
+		"expression": resolveExpr,
+	}, nil)
 }
 
 func applyRealBrowserScriptEffects(ctx context.Context, r *Runner, cdp *cdpClient, sid string, taskID int64, ret *jsReturnEval) {

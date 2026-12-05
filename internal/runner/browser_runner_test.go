@@ -1129,11 +1129,17 @@ func TestRealBrowserURLScriptExecution(t *testing.T) {
 						},
 					},
 				})
+			case "Page.createIsolatedWorld":
+				sendResult(map[string]any{"executionContextId": 42})
 			case "Runtime.evaluate":
 				var p evalRecord
 				_ = json.Unmarshal(req.Params, &p)
 				if strings.Contains(p.Expression, "document.documentElement") {
 					sendResult(map[string]any{"result": map[string]any{"type": "string", "value": "<html><body>CheckedInOK</body></html>"}})
+					continue
+				}
+				if strings.Contains(p.Expression, "__qdgo_cdp_call") {
+					sendResult(map[string]any{"result": map[string]any{"type": "undefined"}})
 					continue
 				}
 				mu.Lock()
@@ -1328,5 +1334,263 @@ func TestRealBrowserURLScriptExecution(t *testing.T) {
 	}
 	if log5.Status != "failed" || !strings.Contains(log5.Message, "boom from page script") {
 		t.Fatalf("expected failed with script exception message, got %+v", log5)
+	}
+}
+
+func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
+	origQuiet := networkIdleQuietDuration
+	origMax := networkIdleMaxWait
+	networkIdleQuietDuration = 20 * time.Millisecond
+	networkIdleMaxWait = 200 * time.Millisecond
+	defer func() {
+		networkIdleQuietDuration = origQuiet
+		networkIdleMaxWait = origMax
+	}()
+
+	var mu sync.Mutex
+	var createdWorldName string
+	var createdWorldFrame string
+	var bindingName string
+	var bindingWorldName string
+	var userScriptContextID int64
+	var dispatchedMouse map[string]any
+	var mainWorldEvalExpr string
+	var resolvedCalls []string
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	srvURL := "http://" + ln.Addr().String()
+
+	handler := fhttp.HandlerFunc(func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		if r.URL.Path == "/json/version" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"Browser":              "Chrome/146.0.0.0",
+				"webSocketDebuggerUrl": "ws://" + ln.Addr().String() + "/devtools/browser/test",
+			})
+			return
+		}
+		if r.URL.Path != "/devtools/browser/test" {
+			fhttp.NotFound(w, r)
+			return
+		}
+		upgrader := websocket.Upgrader{CheckOrigin: func(*fhttp.Request) bool { return true }}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		var writeMu sync.Mutex
+		sendJSON := func(v any) {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.WriteJSON(v)
+		}
+
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID        int64           `json:"id"`
+				Method    string          `json:"method"`
+				Params    json.RawMessage `json:"params"`
+				SessionID string          `json:"sessionId"`
+			}
+			if json.Unmarshal(data, &req) != nil {
+				continue
+			}
+			sendResult := func(res any) {
+				sendJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": res})
+			}
+			sendEvent := func(method string, params any) {
+				sendJSON(map[string]any{"method": method, "sessionId": req.SessionID, "params": params})
+			}
+
+			switch req.Method {
+			case "Target.createBrowserContext":
+				sendResult(map[string]string{"browserContextId": "bc-iso"})
+			case "Target.createTarget":
+				sendResult(map[string]string{"targetId": "tgt-iso"})
+			case "Target.attachToTarget":
+				sendResult(map[string]string{"sessionId": "sid-iso"})
+			case "Page.navigate":
+				sendResult(map[string]string{"frameId": "frame-iso-1", "loaderId": "loader-1"})
+				sendEvent("Network.responseReceived", map[string]any{
+					"requestId": "req-doc-1",
+					"frameId":   "frame-iso-1",
+					"type":      "Document",
+					"response": map[string]any{
+						"status":   200,
+						"mimeType": "text/html",
+						"headers":  map[string]string{"Content-Type": "text/html"},
+					},
+				})
+				sendEvent("Page.loadEventFired", map[string]any{"timestamp": 1.0})
+			case "Page.createIsolatedWorld":
+				var p struct {
+					FrameID   string `json:"frameId"`
+					WorldName string `json:"worldName"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				createdWorldFrame = p.FrameID
+				createdWorldName = p.WorldName
+				mu.Unlock()
+				sendResult(map[string]any{"executionContextId": 99})
+			case "Runtime.addBinding":
+				var p struct {
+					Name                 string `json:"name"`
+					ExecutionContextName string `json:"executionContextName"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				bindingName = p.Name
+				bindingWorldName = p.ExecutionContextName
+				mu.Unlock()
+				sendResult(map[string]any{})
+			case "Input.dispatchMouseEvent":
+				var p map[string]any
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				dispatchedMouse = p
+				mu.Unlock()
+				sendResult(map[string]any{})
+			case "Runtime.evaluate":
+				var p struct {
+					ContextID     int64  `json:"contextId"`
+					Expression    string `json:"expression"`
+					AwaitPromise  bool   `json:"awaitPromise"`
+					ReturnByValue bool   `json:"returnByValue"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				if strings.Contains(p.Expression, "document.documentElement") {
+					sendResult(map[string]any{"result": map[string]any{"type": "string", "value": "<html><body>OK</body></html>"}})
+					continue
+				}
+				if strings.Contains(p.Expression, "__qdgo_cdp_call") {
+					sendResult(map[string]any{"result": map[string]any{"type": "undefined"}})
+					continue
+				}
+				if strings.HasPrefix(p.Expression, "globalThis.__qdgo_cdp_resolve(") {
+					mu.Lock()
+					resolvedCalls = append(resolvedCalls, p.Expression)
+					count := len(resolvedCalls)
+					mu.Unlock()
+					sendResult(map[string]any{"result": map[string]any{"type": "undefined"}})
+					if count == 2 {
+						// Both bindings resolved; now finish the user script evaluation.
+						// (Handled by the goroutine waiting below.)
+					}
+					continue
+				}
+				if p.ContextID == 0 {
+					// Main world eval from cdpEval()
+					mu.Lock()
+					mainWorldEvalExpr = p.Expression
+					mu.Unlock()
+					sendResult(map[string]any{"result": map[string]any{"type": "string", "value": "secret-token"}})
+					continue
+				}
+				// User script in isolated world
+				mu.Lock()
+				userScriptContextID = p.ContextID
+				mu.Unlock()
+				go func(reqID int64, sid string) {
+					sendEvent("Runtime.bindingCalled", map[string]any{
+						"name":    "__qdgo_cdp_call",
+						"payload": `{"id":1,"kind":"cdp","method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":10,"y":20,"button":"left"}}`,
+					})
+					sendEvent("Runtime.bindingCalled", map[string]any{
+						"name":    "__qdgo_cdp_call",
+						"payload": `{"id":2,"kind":"eval","expression":"window.__APP_STATE__.token"}`,
+					})
+					for i := 0; i < 50; i++ {
+						mu.Lock()
+						done := len(resolvedCalls) >= 2
+						mu.Unlock()
+						if done {
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					sendJSON(map[string]any{
+						"id":        reqID,
+						"sessionId": sid,
+						"result": map[string]any{
+							"result": map[string]any{
+								"type":  "object",
+								"value": map[string]any{"ok": true},
+							},
+						},
+					})
+				}(req.ID, req.SessionID)
+			default:
+				sendResult(map[string]any{})
+			}
+		}
+	})
+	srv := &fhttp.Server{Handler: handler}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg, _ := st.GetSettings()
+	cfg.BrowserCDPURL = srvURL
+	_ = st.SaveSettings(cfg)
+
+	prof := store.Profile{Name: "p-iso", TLSProfile: "chrome_146"}
+	if err := st.CreateProfile(&prof); err != nil {
+		t.Fatal(err)
+	}
+	task := store.Task{
+		Name:        "rb-iso-task",
+		TaskType:    "url",
+		ProfileID:   prof.ID,
+		URL:         "https://app.example.com/",
+		RealBrowser: true,
+		Script:      `(async () => { await Input.dispatchMouseEvent({ type: "mousePressed", x: 10, y: 20, button: "left" }); const tok = await cdpEval("window.__APP_STATE__.token"); return { ok: true, tok }; })()`,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	logEntry, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if logEntry.Status != "success" {
+		t.Fatalf("expected success, got %+v", logEntry)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if createdWorldFrame != "frame-iso-1" || createdWorldName != isolatedWorldName {
+		t.Fatalf("unexpected isolated world creation: frame=%q name=%q", createdWorldFrame, createdWorldName)
+	}
+	if bindingName != "__qdgo_cdp_call" || bindingWorldName != isolatedWorldName {
+		t.Fatalf("unexpected binding registration: name=%q world=%q", bindingName, bindingWorldName)
+	}
+	if userScriptContextID != 99 {
+		t.Fatalf("expected user script to run in contextId=99, got %d", userScriptContextID)
+	}
+	if dispatchedMouse["type"] != "mousePressed" || dispatchedMouse["button"] != "left" {
+		t.Fatalf("expected Input.dispatchMouseEvent to be forwarded, got %+v", dispatchedMouse)
+	}
+	if mainWorldEvalExpr != "window.__APP_STATE__.token" {
+		t.Fatalf("expected cdpEval to run in main world, got %q", mainWorldEvalExpr)
+	}
+	if len(resolvedCalls) != 2 {
+		t.Fatalf("expected 2 resolved binding callbacks, got %d: %v", len(resolvedCalls), resolvedCalls)
 	}
 }
