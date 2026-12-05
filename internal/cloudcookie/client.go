@@ -3,10 +3,12 @@ package cloudcookie
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"sort"
 	"strconv"
@@ -15,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+const maxBinaryMetaLen = 1024 * 1024 // 1 MiB safety cap for binary frame metadata JSON
 
 type Config struct {
 	ServerURL   string
@@ -38,12 +42,18 @@ type SlotSummary struct {
 
 type cachedMeta struct {
 	payload   *Slot0Payload
+	version   uint64
 	fetchedAt time.Time
 }
 
 type cachedSlotData struct {
 	payload   *SlotDataPayload
 	version   uint64
+	fetchedAt time.Time
+}
+
+type cachedListSlots struct {
+	slots     []SlotSummary
 	fetchedAt time.Time
 }
 
@@ -57,6 +67,7 @@ type Client struct {
 
 	mu        sync.RWMutex
 	metaCache *cachedMeta
+	listCache *cachedListSlots
 	slotCache map[uint32]cachedSlotData
 }
 
@@ -102,21 +113,21 @@ func (c *Client) ClientID() string {
 	return c.keys.ClientID
 }
 
-func (c *Client) doSync(ctx context.Context, action string, slot *uint32) (*SyncResponse, error) {
-	resp, err := c.doSyncOnce(ctx, action, slot)
+func (c *Client) doSync(ctx context.Context, action string, slot *uint32, ifNoneMatchVersion *uint64) (*SyncResponse, error) {
+	resp, err := c.doSyncOnce(ctx, action, slot, ifNoneMatchVersion)
 	if err != nil {
 		var srvErr *ServerError
 		if errors.As(err, &srvErr) && srvErr.Code == "timestamp_expired" && srvErr.ServerTime != nil {
 			offset := *srvErr.ServerTime - time.Now().Unix()
 			c.clockOffset.Store(offset)
-			return c.doSyncOnce(ctx, action, slot)
+			return c.doSyncOnce(ctx, action, slot, ifNoneMatchVersion)
 		}
 		return nil, err
 	}
 	return resp, nil
 }
 
-func (c *Client) doSyncOnce(ctx context.Context, action string, slot *uint32) (*SyncResponse, error) {
+func (c *Client) doSyncOnce(ctx context.Context, action string, slot *uint32, ifNoneMatchVersion *uint64) (*SyncResponse, error) {
 	nonce, err := GenerateNonce()
 	if err != nil {
 		return nil, err
@@ -130,12 +141,13 @@ func (c *Client) doSyncOnce(ctx context.Context, action string, slot *uint32) (*
 	sig := SignRequest(c.keys.PrivateKey, action, c.keys.ClientID, slotOrAll, "-", ts, nonce, emptySHA256Hex)
 
 	reqBody := SyncRequest{
-		Action:    action,
-		ClientID:  c.keys.ClientID,
-		Slot:      slot,
-		Timestamp: ts,
-		Nonce:     nonce,
-		Signature: sig,
+		Action:             action,
+		ClientID:           c.keys.ClientID,
+		Slot:               slot,
+		IfNoneMatchVersion: ifNoneMatchVersion,
+		Timestamp:          ts,
+		Nonce:              nonce,
+		Signature:          sig,
 	}
 
 	bodyBytes, err := json.Marshal(reqBody)
@@ -148,7 +160,7 @@ func (c *Client) doSyncOnce(ctx context.Context, action string, slot *uint32) (*
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Accept", BinaryContentType+", application/json;q=0.9")
 
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -162,8 +174,15 @@ func (c *Client) doSyncOnce(ctx context.Context, action string, slot *uint32) (*
 	}
 
 	var syncResp SyncResponse
-	if err := json.Unmarshal(respBytes, &syncResp); err != nil {
-		return nil, fmt.Errorf("invalid json response (status %d): %w", httpResp.StatusCode, err)
+	if isBinarySyncResponse(httpResp.Header.Get("Content-Type")) {
+		syncResp, err = parseBinarySyncResponse(respBytes)
+		if err != nil {
+			return nil, fmt.Errorf("invalid binary response (status %d): %w", httpResp.StatusCode, err)
+		}
+	} else {
+		if err := json.Unmarshal(respBytes, &syncResp); err != nil {
+			return nil, fmt.Errorf("invalid json response (status %d): %w", httpResp.StatusCode, err)
+		}
 	}
 
 	if httpResp.StatusCode != http.StatusOK || !syncResp.OK {
@@ -188,8 +207,56 @@ func (c *Client) doSyncOnce(ctx context.Context, action string, slot *uint32) (*
 	return &syncResp, nil
 }
 
+func isBinarySyncResponse(contentType string) bool {
+	if strings.TrimSpace(contentType) == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(mediaType, BinaryContentType)
+}
+
+func parseBinarySyncResponse(respBytes []byte) (SyncResponse, error) {
+	var syncResp SyncResponse
+	if len(respBytes) < 8 {
+		return syncResp, errors.New("binary frame shorter than 8-byte header")
+	}
+	if string(respBytes[:4]) != BinaryFrameMagic {
+		return syncResp, fmt.Errorf("unexpected binary frame magic %q", string(respBytes[:4]))
+	}
+	metaLen := binary.BigEndian.Uint32(respBytes[4:8])
+	if metaLen > maxBinaryMetaLen {
+		return syncResp, fmt.Errorf("binary frame meta_len %d exceeds limit %d", metaLen, maxBinaryMetaLen)
+	}
+	totalHeader := 8 + int(metaLen)
+	if totalHeader > len(respBytes) {
+		return syncResp, fmt.Errorf("binary frame meta_len %d exceeds body length %d", metaLen, len(respBytes))
+	}
+	if err := json.Unmarshal(respBytes[8:totalHeader], &syncResp); err != nil {
+		return syncResp, fmt.Errorf("unmarshal binary frame meta: %w", err)
+	}
+	if syncResp.Encrypted != "" {
+		return syncResp, errors.New("binary frame meta must not contain encrypted field")
+	}
+	encryptedRaw := respBytes[totalHeader:]
+	if len(encryptedRaw) < minEncryptedLen {
+		return syncResp, errors.New("binary frame encrypted payload shorter than nonce + tag")
+	}
+	syncResp.EncryptedRaw = encryptedRaw
+	return syncResp, nil
+}
+
+func decryptSyncPayload(encKey [32]byte, clientID string, slot uint32, resp *SyncResponse) ([]byte, error) {
+	if len(resp.EncryptedRaw) > 0 {
+		return DecryptSlotRaw(encKey, clientID, slot, resp.Version, resp.EncryptedRaw)
+	}
+	return DecryptSlot(encKey, clientID, slot, resp.Version, resp.Encrypted)
+}
+
 func (c *Client) ListServerSlots(ctx context.Context) ([]ListSlotEntry, error) {
-	resp, err := c.doSync(ctx, "list", nil)
+	resp, err := c.doSync(ctx, "list", nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -197,27 +264,55 @@ func (c *Client) ListServerSlots(ctx context.Context) ([]ListSlotEntry, error) {
 }
 
 func (c *Client) GetMeta(ctx context.Context, refresh bool) (*Slot0Payload, error) {
-	if !refresh && c.cacheTTL > 0 {
-		c.mu.RLock()
-		if c.metaCache != nil && time.Since(c.metaCache.fetchedAt) < c.cacheTTL {
+	var (
+		haveCached    bool
+		cachedVer     uint64
+		cachedPayload *Slot0Payload
+	)
+	c.mu.RLock()
+	if c.metaCache != nil {
+		if !refresh && c.cacheTTL > 0 && time.Since(c.metaCache.fetchedAt) < c.cacheTTL {
 			p := c.metaCache.payload
 			c.mu.RUnlock()
 			return p, nil
 		}
-		c.mu.RUnlock()
+		haveCached = true
+		cachedVer = c.metaCache.version
+		cachedPayload = c.metaCache.payload
+	}
+	c.mu.RUnlock()
+
+	var ifNoneMatch *uint64
+	if haveCached {
+		ifNoneMatch = &cachedVer
 	}
 
 	slot0 := uint32(0)
-	resp, err := c.doSync(ctx, "get", &slot0)
+	resp, err := c.doSync(ctx, "get", &slot0, ifNoneMatch)
 	if err != nil {
 		var srvErr *ServerError
 		if errors.As(err, &srvErr) && srvErr.Code == "no_data" {
+			c.mu.Lock()
+			c.metaCache = nil
+			c.mu.Unlock()
 			return nil, nil
 		}
 		return nil, err
 	}
 
-	plain, err := DecryptSlot(c.keys.EncKey, c.keys.ClientID, 0, resp.Version, resp.Encrypted)
+	if resp.NotModified {
+		if !haveCached {
+			return nil, errors.New("server returned not_modified without cached slot 0 metadata")
+		}
+		c.mu.Lock()
+		if c.metaCache != nil && c.metaCache.version == cachedVer {
+			c.metaCache.fetchedAt = time.Now()
+		}
+		c.mu.Unlock()
+		return cachedPayload, nil
+	}
+
+	plain, err := decryptSyncPayload(c.keys.EncKey, c.keys.ClientID, 0, resp)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt slot 0: %w", err)
 	}
@@ -227,11 +322,9 @@ func (c *Client) GetMeta(ctx context.Context, refresh bool) (*Slot0Payload, erro
 		return nil, fmt.Errorf("parse slot 0 json: %w", err)
 	}
 
-	if c.cacheTTL > 0 {
-		c.mu.Lock()
-		c.metaCache = &cachedMeta{payload: &meta, fetchedAt: time.Now()}
-		c.mu.Unlock()
-	}
+	c.mu.Lock()
+	c.metaCache = &cachedMeta{payload: &meta, version: resp.Version, fetchedAt: time.Now()}
+	c.mu.Unlock()
 	return &meta, nil
 }
 
@@ -240,21 +333,45 @@ func (c *Client) GetSlotData(ctx context.Context, slot uint32, refresh bool) (*S
 		return nil, 0, errors.New("slot 0 is metadata, not cookie data; specify slot >= 1")
 	}
 
-	if !refresh && c.cacheTTL > 0 {
-		c.mu.RLock()
-		if cached, ok := c.slotCache[slot]; ok && time.Since(cached.fetchedAt) < c.cacheTTL {
-			c.mu.RUnlock()
-			return cached.payload, cached.version, nil
-		}
+	c.mu.RLock()
+	cached, haveCached := c.slotCache[slot]
+	if !refresh && c.cacheTTL > 0 && haveCached && time.Since(cached.fetchedAt) < c.cacheTTL {
 		c.mu.RUnlock()
+		return cached.payload, cached.version, nil
+	}
+	c.mu.RUnlock()
+
+	var ifNoneMatch *uint64
+	if haveCached {
+		v := cached.version
+		ifNoneMatch = &v
 	}
 
-	resp, err := c.doSync(ctx, "get", &slot)
+	resp, err := c.doSync(ctx, "get", &slot, ifNoneMatch)
 	if err != nil {
+		var srvErr *ServerError
+		if errors.As(err, &srvErr) && srvErr.Code == "no_data" {
+			c.mu.Lock()
+			delete(c.slotCache, slot)
+			c.mu.Unlock()
+		}
 		return nil, 0, err
 	}
 
-	plain, err := DecryptSlot(c.keys.EncKey, c.keys.ClientID, slot, resp.Version, resp.Encrypted)
+	if resp.NotModified {
+		if !haveCached {
+			return nil, 0, fmt.Errorf("server returned not_modified without cached slot %d data", slot)
+		}
+		c.mu.Lock()
+		if cur, ok := c.slotCache[slot]; ok && cur.version == cached.version {
+			cur.fetchedAt = time.Now()
+			c.slotCache[slot] = cur
+		}
+		c.mu.Unlock()
+		return cached.payload, cached.version, nil
+	}
+
+	plain, err := decryptSyncPayload(c.keys.EncKey, c.keys.ClientID, slot, resp)
 	if err != nil {
 		return nil, 0, fmt.Errorf("decrypt slot %d: %w", slot, err)
 	}
@@ -264,19 +381,27 @@ func (c *Client) GetSlotData(ctx context.Context, slot uint32, refresh bool) (*S
 		return nil, 0, fmt.Errorf("parse slot %d json: %w", slot, err)
 	}
 
-	if c.cacheTTL > 0 {
-		c.mu.Lock()
-		c.slotCache[slot] = cachedSlotData{
-			payload:   &data,
-			version:   resp.Version,
-			fetchedAt: time.Now(),
-		}
-		c.mu.Unlock()
+	c.mu.Lock()
+	c.slotCache[slot] = cachedSlotData{
+		payload:   &data,
+		version:   resp.Version,
+		fetchedAt: time.Now(),
 	}
+	c.mu.Unlock()
 	return &data, resp.Version, nil
 }
 
 func (c *Client) ListSlots(ctx context.Context, refresh bool) ([]SlotSummary, error) {
+	if !refresh && c.cacheTTL > 0 {
+		c.mu.RLock()
+		if c.listCache != nil && time.Since(c.listCache.fetchedAt) < c.cacheTTL {
+			slots := append([]SlotSummary(nil), c.listCache.slots...)
+			c.mu.RUnlock()
+			return slots, nil
+		}
+		c.mu.RUnlock()
+	}
+
 	meta, err := c.GetMeta(ctx, refresh)
 	if err != nil {
 		return nil, err
@@ -303,11 +428,11 @@ func (c *Client) ListSlots(ctx context.Context, refresh bool) ([]SlotSummary, er
 				Slot:      entry.Slot,
 				Name:      entry.Name,
 				CreatedAt: entry.CreatedAt,
-				UpdatedAt: entry.UpdatedAt,
 			}
 			if srv, ok := serverMap[entry.Slot]; ok {
 				summary.Version = srv.Version
 				summary.SizeBytes = srv.SizeBytes
+				summary.UpdatedAt = parseServerUpdatedAt(srv.UpdatedAt)
 			}
 			result = append(result, summary)
 		}
@@ -319,6 +444,7 @@ func (c *Client) ListSlots(ctx context.Context, refresh bool) ([]SlotSummary, er
 			result = append(result, SlotSummary{
 				Slot:      srv.Slot,
 				Name:      fmt.Sprintf("Slot %d", srv.Slot),
+				UpdatedAt: parseServerUpdatedAt(srv.UpdatedAt),
 				Version:   srv.Version,
 				SizeBytes: srv.SizeBytes,
 			})
@@ -330,6 +456,14 @@ func (c *Client) ListSlots(ctx context.Context, refresh bool) ([]SlotSummary, er
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Slot < result[j].Slot
 	})
+	if c.cacheTTL > 0 {
+		c.mu.Lock()
+		c.listCache = &cachedListSlots{
+			slots:     append([]SlotSummary(nil), result...),
+			fetchedAt: time.Now(),
+		}
+		c.mu.Unlock()
+	}
 	return result, nil
 }
 
@@ -359,4 +493,32 @@ func (c *Client) ResolveSlot(ctx context.Context, requestedSlot *uint32, refresh
 		}
 	}
 	return best.Slot, nil
+}
+
+func parseServerUpdatedAt(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		if ms := t.UnixMilli(); ms > 0 {
+			return ms
+		}
+		return 0
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02T15:04:05.999999999"} {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			if ms := t.UnixMilli(); ms > 0 {
+				return ms
+			}
+			return 0
+		}
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+		if n < 1e11 {
+			return n * 1000
+		}
+		return n
+	}
+	return 0
 }

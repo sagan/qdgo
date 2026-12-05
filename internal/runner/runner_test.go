@@ -1273,6 +1273,8 @@ func TestCloudCookieSmartSlotSelection(t *testing.T) {
 			},
 		},
 	}
+	// Simulate TTL expiry so Runner re-fetches from the server
+	r.resetCloudCookieClientCache()
 	// Run 3: slot=0 immediately switches to slot 3 without any failure/rotation
 	zLog3, err := r.RunTask(context.Background(), urlZeroTask.ID, "manual")
 	if err != nil || zLog3.Status != "success" {
@@ -1454,5 +1456,136 @@ func TestRunnerGlobalQueueConcurrencyAndDedup(t *testing.T) {
 	}
 	if maxSeen.Load() > 2 {
 		t.Fatalf("expected max concurrency <= 2, got %d", maxSeen.Load())
+	}
+}
+
+func TestRunnerSharedCloudCookieClientCache(t *testing.T) {
+	e2eKey1 := strings.Repeat("11", 32)
+	e2eKey2 := strings.Repeat("22", 32)
+	root1, _ := cloudcookie.ParseRootKey(e2eKey1)
+	keys1, _ := cloudcookie.DeriveKeys(root1)
+	root2, _ := cloudcookie.ParseRootKey(e2eKey2)
+	keys2, _ := cloudcookie.DeriveKeys(root2)
+
+	var ccHits atomic.Int32
+	expLong := float64(time.Now().Add(24 * time.Hour).Unix())
+	ccSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ccHits.Add(1)
+		var req cloudcookie.SyncRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		k := keys1
+		val := "c1"
+		if req.ClientID == keys2.ClientID {
+			k = keys2
+			val = "c2"
+		}
+		slot := uint32(1)
+		if req.Slot != nil {
+			slot = *req.Slot
+		}
+		plain, _ := json.Marshal(cloudcookie.SlotDataPayload{
+			SchemaVersion: 1,
+			Slot:          slot,
+			Cookies: map[string][]cloudcookie.SerializedCookie{
+				"127.0.0.1": {{Name: "sid", Value: val, Domain: "127.0.0.1", Path: "/", ExpirationDate: &expLong}},
+			},
+		})
+		enc, _ := cloudcookie.EncryptSlot(k.EncKey, k.ClientID, slot, 1, plain)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cloudcookie.SyncResponse{
+			OK:        true,
+			Action:    "get",
+			ClientID:  k.ClientID,
+			Slot:      &slot,
+			Version:   1,
+			Encrypted: enc,
+		})
+	}))
+	defer ccSrv.Close()
+
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer targetSrv.Close()
+
+	st, err := store.Open(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cs1 := store.CookieSource{Name: "CC1", Type: "cloudcookie", ServerURL: ccSrv.URL, E2EKey: e2eKey1, Slot: 1}
+	cs1Dup := store.CookieSource{Name: "CC1-Dup", Type: "cloudcookie", ServerURL: ccSrv.URL + "/", E2EKey: e2eKey1, Slot: 1}
+	cs2 := store.CookieSource{Name: "CC2", Type: "cloudcookie", ServerURL: ccSrv.URL, E2EKey: e2eKey2, Slot: 1}
+	for _, cs := range []*store.CookieSource{&cs1, &cs1Dup, &cs2} {
+		if err := st.CreateCookieSource(cs); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	p1 := store.Profile{Name: "P1", DefaultCookieSourceID: &cs1.ID}
+	p1Dup := store.Profile{Name: "P1-Dup", DefaultCookieSourceID: &cs1Dup.ID}
+	p2 := store.Profile{Name: "P2", DefaultCookieSourceID: &cs2.ID}
+	for _, p := range []*store.Profile{&p1, &p1Dup, &p2} {
+		if err := st.CreateProfile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// CacheCookie: false ensures only Runner's shared CloudCookie client cache is exercised.
+	task1 := store.Task{Name: "T1", TaskType: "url", ProfileID: p1.ID, URL: targetSrv.URL, Method: "GET", CacheCookie: false}
+	task2 := store.Task{Name: "T2", TaskType: "url", ProfileID: p1Dup.ID, URL: targetSrv.URL, Method: "GET", CacheCookie: false}
+	task3 := store.Task{Name: "T3", TaskType: "url", ProfileID: p2.ID, URL: targetSrv.URL, Method: "GET", CacheCookie: false}
+	for _, tk := range []*store.Task{&task1, &task2, &task3} {
+		if err := st.CreateTask(tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := NewRunner(st, nil)
+	c1, err := r.getOrCreateCloudCookieClient(cs1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1Dup, err := r.getOrCreateCloudCookieClient(cs1Dup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := r.getOrCreateCloudCookieClient(cs2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1 != c1Dup {
+		t.Fatalf("expected same client instance for same server_url + client_id")
+	}
+	if c1 == c2 {
+		t.Fatalf("expected different client instance for different client_id")
+	}
+
+	if log1, err := r.RunTask(context.Background(), task1.ID, "manual"); err != nil || log1.Status != "success" {
+		t.Fatalf("task1 failed: %+v err=%v", log1, err)
+	}
+	if ccHits.Load() != 1 {
+		t.Fatalf("expected 1 CloudCookie request after task1, got %d", ccHits.Load())
+	}
+
+	// task2 shares the same (server_url, client_id) client and must hit the short TTL cache without network requests.
+	if log2, err := r.RunTask(context.Background(), task2.ID, "manual"); err != nil || log2.Status != "success" {
+		t.Fatalf("task2 failed: %+v err=%v", log2, err)
+	}
+	if ccHits.Load() != 1 {
+		t.Fatalf("expected 0 additional CloudCookie requests for task2 within TTL, got total %d", ccHits.Load())
+	}
+
+	// task3 has a different client_id and must fetch independently.
+	if log3, err := r.RunTask(context.Background(), task3.ID, "manual"); err != nil || log3.Status != "success" {
+		t.Fatalf("task3 failed: %+v err=%v", log3, err)
+	}
+	if ccHits.Load() != 2 {
+		t.Fatalf("expected 2 total CloudCookie requests after task3, got %d", ccHits.Load())
 	}
 }

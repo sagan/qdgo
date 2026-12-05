@@ -176,6 +176,11 @@ func DecryptSlot(encKey [32]byte, clientID string, slot uint32, version uint64, 
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64 payload: %w", err)
 	}
+	return DecryptSlotRaw(encKey, clientID, slot, version, raw)
+}
+
+// DecryptSlotRaw decrypts a raw binary XAES-256-GCM payload (nonce || ciphertext || tag) with AAD bound to clientID, slot, and version.
+func DecryptSlotRaw(encKey [32]byte, clientID string, slot uint32, version uint64, raw []byte) ([]byte, error) {
 	if len(raw) < minEncryptedLen {
 		return nil, errors.New("encrypted payload shorter than nonce + tag")
 	}
@@ -205,28 +210,37 @@ func DecryptSlot(encKey [32]byte, clientID string, slot uint32, version uint64, 
 	return plaintext, nil
 }
 
-// EncryptSlot encrypts plaintext using XAES-256-GCM with AAD bound to clientID, slot, and version.
+// EncryptSlot encrypts plaintext using XAES-256-GCM with AAD bound to clientID, slot, and version, returning base64.
 func EncryptSlot(encKey [32]byte, clientID string, slot uint32, version uint64, plaintext []byte) (string, error) {
+	raw, err := EncryptSlotRaw(encKey, clientID, slot, version, plaintext)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
+}
+
+// EncryptSlotRaw encrypts plaintext using XAES-256-GCM with AAD bound to clientID, slot, and version, returning raw bytes (nonce || ciphertext || tag).
+func EncryptSlotRaw(encKey [32]byte, clientID string, slot uint32, version uint64, plaintext []byte) ([]byte, error) {
 	nonce := make([]byte, nonceLen)
 	if _, err := rand.Read(nonce); err != nil {
-		return "", fmt.Errorf("generate nonce: %w", err)
+		return nil, fmt.Errorf("generate nonce: %w", err)
 	}
 	kx, n2, err := xaesDeriveSubkey(encKey, nonce)
 	if err != nil {
-		return "", fmt.Errorf("xaes key derivation: %w", err)
+		return nil, fmt.Errorf("xaes key derivation: %w", err)
 	}
 	gcmBlock, err := aes.NewCipher(kx[:])
 	if err != nil {
-		return "", fmt.Errorf("aes cipher: %w", err)
+		return nil, fmt.Errorf("aes cipher: %w", err)
 	}
 	aead, err := cipher.NewGCM(gcmBlock)
 	if err != nil {
-		return "", fmt.Errorf("aes-gcm: %w", err)
+		return nil, fmt.Errorf("aes-gcm: %w", err)
 	}
 	aad := fmt.Sprintf("%s:%s:%d:%d", protocolSalt, clientID, slot, version)
 	ciphertext := aead.Seal(nil, n2[:], plaintext, []byte(aad))
 	out := make([]byte, 0, len(nonce)+len(ciphertext))
 	out = append(out, nonce...)
 	out = append(out, ciphertext...)
-	return base64.StdEncoding.EncodeToString(out), nil
+	return out, nil
 }

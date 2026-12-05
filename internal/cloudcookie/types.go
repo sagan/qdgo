@@ -1,14 +1,20 @@
 package cloudcookie
 
+const (
+	BinaryContentType = "application/vnd.cloudcookie.v1+bin"
+	BinaryFrameMagic  = "CC01"
+)
+
 type SyncRequest struct {
-	Action          string  `json:"action"`
-	ClientID        string  `json:"client_id"`
-	Slot            *uint32 `json:"slot,omitempty"`
-	ExpectedVersion *uint64 `json:"expected_version,omitempty"`
-	Timestamp       int64   `json:"timestamp"`
-	Nonce           string  `json:"nonce"`
-	Encrypted       string  `json:"encrypted,omitempty"`
-	Signature       string  `json:"signature"`
+	Action             string  `json:"action"`
+	ClientID           string  `json:"client_id"`
+	Slot               *uint32 `json:"slot,omitempty"`
+	ExpectedVersion    *uint64 `json:"expected_version,omitempty"`
+	IfNoneMatchVersion *uint64 `json:"if_none_match_version,omitempty"`
+	Timestamp          int64   `json:"timestamp"`
+	Nonce              string  `json:"nonce"`
+	Encrypted          string  `json:"encrypted,omitempty"`
+	Signature          string  `json:"signature"`
 }
 
 type ListSlotEntry struct {
@@ -24,6 +30,8 @@ type SyncResponse struct {
 	ClientID       string          `json:"client_id,omitempty"`
 	Slot           *uint32         `json:"slot,omitempty"`
 	Encrypted      string          `json:"encrypted,omitempty"`
+	EncryptedRaw   []byte          `json:"-"`
+	NotModified    bool            `json:"not_modified,omitempty"`
 	UpdatedAt      string          `json:"updated_at,omitempty"`
 	Version        uint64          `json:"version,omitempty"`
 	Slots          []ListSlotEntry `json:"slots,omitempty"`
