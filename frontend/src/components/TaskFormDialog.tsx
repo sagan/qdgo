@@ -182,14 +182,20 @@ export default function TaskFormDialog({
     [open, form, initialSnapshot],
   );
 
-  const sortedTemplates = useMemo(() => [...templates].sort((a, b) => b.id - a.id), [templates]);
+  const sortedTemplates = useMemo(
+    () =>
+      templates
+        .filter((t) => (t.type || "js") === form.task_type)
+        .sort((a, b) => b.id - a.id),
+    [templates, form.task_type],
+  );
 
   const selectedTemplate = useMemo(
     () =>
-      form.task_type === "js" && form.template_id !== ""
-        ? (templates.find((t) => t.id === Number(form.template_id)) ?? null)
+      form.template_id !== ""
+        ? (sortedTemplates.find((t) => t.id === Number(form.template_id)) ?? null)
         : null,
-    [form.task_type, form.template_id, templates],
+    [form.template_id, sortedTemplates],
   );
 
   const templateParams = useMemo(
@@ -216,9 +222,9 @@ export default function TaskFormDialog({
       const tags = pendingTag && !form.tags.includes(pendingTag) ? [...form.tags, pendingTag] : form.tags;
       const payload: Partial<Task> = {
         task_type: form.task_type,
-        template_id: form.task_type === "js" && form.template_id !== "" ? Number(form.template_id) : null,
+        template_id: form.template_id !== "" ? Number(form.template_id) : null,
         url: form.url.trim(),
-        script: form.task_type === "js" && form.template_id !== "" ? "" : form.script,
+        script: form.template_id !== "" ? "" : form.script,
         env: form.env,
         name: form.name.trim(),
         note: form.note,
@@ -236,7 +242,7 @@ export default function TaskFormDialog({
         enabled: form.enabled,
         debug_mode: form.debug_mode,
         cache_cookie: form.cache_cookie,
-        real_browser: form.task_type === "url" ? form.real_browser : false,
+        real_browser: form.task_type === "url" ? (selectedTemplate?.type === "url" ? true : form.real_browser) : false,
         full_runtime: form.task_type === "js" ? form.full_runtime : false,
         ...(form.id ? { updated_at: form.updated_at } : {}),
       };
@@ -257,13 +263,7 @@ export default function TaskFormDialog({
   const isDirty = isFormFieldsDirty || tagInput !== "";
 
   return (
-    <Dialog
-      open={open}
-      {...makeDirtyDialogProps(isDirty, onClose)}
-      maxWidth="sm"
-      fullWidth
-      fullScreen={isMobile}
-    >
+    <Dialog open={open} {...makeDirtyDialogProps(isDirty, onClose)} maxWidth="sm" fullWidth fullScreen={isMobile}>
       <DirtyDialogTitle isDirty={isDirty}>{form.id ? "Edit Task #" + form.id : "Create Task"}</DirtyDialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ mt: 1 }}>
@@ -277,7 +277,7 @@ export default function TaskFormDialog({
                 setForm({
                   ...form,
                   task_type: nextType,
-                  template_id: nextType === "js" ? form.template_id : "",
+                  template_id: nextType === form.task_type ? form.template_id : "",
                 });
               }}
             >
@@ -306,35 +306,34 @@ export default function TaskFormDialog({
             </Select>
           </FormControl>
 
-          {form.task_type === "js" && (
-            <Autocomplete
-              autoHighlight
-              options={sortedTemplates}
-              value={selectedTemplate}
-              onChange={(_, val) =>
-                setForm({
-                  ...form,
-                  template_id: val ? val.id : "",
-                })
-              }
-              getOptionLabel={(opt) => `#${opt.id} — ${opt.name} (${opt.type})`}
-              isOptionEqualToValue={(a, b) => a.id === b.id}
-              filterOptions={(options, state) => {
-                const q = state.inputValue.trim().toLowerCase();
-                if (!q) return options;
-                const qNoHash = q.startsWith("#") ? q.slice(1) : q;
-                return options.filter((opt) => String(opt.id).includes(qNoHash) || opt.name.toLowerCase().includes(q));
-              }}
-              clearOnEscape
-              renderInput={(params) => (
-                <TextField
-                  {...params}
-                  label="Template (Optional)"
-                  placeholder="Search by ID or name (leave empty for custom script)..."
-                />
-              )}
-            />
-          )}
+          <Autocomplete
+            autoHighlight
+            options={sortedTemplates}
+            value={selectedTemplate}
+            onChange={(_, val) =>
+              setForm({
+                ...form,
+                template_id: val ? val.id : "",
+                real_browser: val && (val.type || "js") === "url" ? true : form.real_browser,
+              })
+            }
+            getOptionLabel={(opt) => `#${opt.id} — ${opt.name} (${opt.type})`}
+            isOptionEqualToValue={(a, b) => a.id === b.id}
+            filterOptions={(options, state) => {
+              const q = state.inputValue.trim().toLowerCase();
+              if (!q) return options;
+              const qNoHash = q.startsWith("#") ? q.slice(1) : q;
+              return options.filter((opt) => String(opt.id).includes(qNoHash) || opt.name.toLowerCase().includes(q));
+            }}
+            clearOnEscape
+            renderInput={(params) => (
+              <TextField
+                {...params}
+                label="Template (Optional)"
+                placeholder="Search by ID or name (leave empty for custom script)..."
+              />
+            )}
+          />
 
           {form.task_type === "js" && form.template_id === "" && (
             <TextFieldWithCopy
@@ -357,7 +356,7 @@ export default function TaskFormDialog({
             value={form.url}
             onChange={(e) => setForm({ ...form, url: e.target.value })}
             fullWidth
-            autoFocus={form.task_type === "url"}
+            autoFocus={!form.id && form.task_type === "url"}
             helperText={
               form.task_type === "js"
                 ? "Optional. Supports ${VAR} substitution and is exposed as process.env.URL."
@@ -435,7 +434,7 @@ export default function TaskFormDialog({
             )}
           />
 
-          {form.task_type === "js" && templateParams.length > 0 && !rawEnvMode ? (
+          {templateParams.length > 0 && !rawEnvMode ? (
             <Stack spacing={1}>
               <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between" }}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
@@ -468,7 +467,7 @@ export default function TaskFormDialog({
             </Stack>
           ) : (
             <Stack spacing={0.5}>
-              {form.task_type === "js" && templateParams.length > 0 && (
+              {templateParams.length > 0 && (
                 <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
                   <Button size="small" onClick={() => setRawEnvMode(false)}>
                     Use template fields
@@ -595,15 +594,35 @@ export default function TaskFormDialog({
                   label="Cache cookie (CloudCookie only; clears on HTTP failure)"
                 />
                 {form.task_type === "url" && (
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={form.real_browser}
-                        onChange={(e) => setForm({ ...form, real_browser: e.target.checked })}
+                  <>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={form.real_browser || selectedTemplate?.type === "url"}
+                          disabled={selectedTemplate?.type === "url"}
+                          onChange={(e) => setForm({ ...form, real_browser: e.target.checked })}
+                        />
+                      }
+                      label={
+                        selectedTemplate?.type === "url"
+                          ? "Real Browser (required by URL template; waits for load, runs template script, & matches DOM innerHTML)"
+                          : "Real Browser (use CDP headless browser; waits for load, optionally runs Script Code, & matches DOM innerHTML)"
+                      }
+                    />
+                    {(form.real_browser || selectedTemplate?.type === "url") && form.template_id === "" && (
+                      <TextFieldWithCopy
+                        label="Script Code (Optional)"
+                        placeholder={`(async () => {\n  document.querySelector("#checkin-btn")?.click();\n  return { exit_status: 0, update_cookies: true };\n})()`}
+                        value={form.script}
+                        onChange={(e) => setForm({ ...form, script: e.target.value })}
+                        multiline
+                        minRows={6}
+                        fullWidth
+                        slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
+                        helperText="Optional page script injected via CDP Runtime.evaluate after the load event (returned Promises are awaited). Throwing/rejecting or returning a non-zero number (or { exit_status }) fails the task; { exit_status, update_env, update_cookies, clear_cookies, update_local_storage, clear_local_storage } are handled like JS tasks, JSON return values are recorded in the task log, and the task Assertion is still checked afterwards."
                       />
-                    }
-                    label="Real Browser (use CDP headless browser; waits for load & matches DOM innerHTML)"
-                  />
+                    )}
+                  </>
                 )}
                 {form.task_type === "js" && (
                   <FormControlLabel

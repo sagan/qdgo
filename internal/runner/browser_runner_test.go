@@ -1019,3 +1019,314 @@ func TestRealBrowserLocalStorageInjection(t *testing.T) {
 		t.Fatalf("expected real_browser to inject localStorage script before navigation, got: %q", gotScript)
 	}
 }
+
+func TestRealBrowserURLScriptExecution(t *testing.T) {
+	origQuiet := networkIdleQuietDuration
+	origMax := networkIdleMaxWait
+	networkIdleQuietDuration = 20 * time.Millisecond
+	networkIdleMaxWait = 200 * time.Millisecond
+	defer func() {
+		networkIdleQuietDuration = origQuiet
+		networkIdleMaxWait = origMax
+	}()
+
+	type evalRecord struct {
+		Expression    string `json:"expression"`
+		AwaitPromise  bool   `json:"awaitPromise"`
+		ReturnByValue bool   `json:"returnByValue"`
+	}
+
+	var mu sync.Mutex
+	var evalMode string // "obj_ok" | "nonzero" | "other_ok" | "exception"
+	var evalCalls []evalRecord
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	srvURL := "http://" + ln.Addr().String()
+
+	handler := fhttp.HandlerFunc(func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		if r.URL.Path == "/json/version" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"Browser":              "Chrome/146.0.0.0",
+				"webSocketDebuggerUrl": "ws://" + ln.Addr().String() + "/devtools/browser/test",
+			})
+			return
+		}
+		if r.URL.Path != "/devtools/browser/test" {
+			fhttp.NotFound(w, r)
+			return
+		}
+		upgrader := websocket.Upgrader{CheckOrigin: func(*fhttp.Request) bool { return true }}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		var writeMu sync.Mutex
+		sendJSON := func(v any) {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.WriteJSON(v)
+		}
+
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID        int64           `json:"id"`
+				Method    string          `json:"method"`
+				Params    json.RawMessage `json:"params"`
+				SessionID string          `json:"sessionId"`
+			}
+			if json.Unmarshal(data, &req) != nil {
+				continue
+			}
+			sendResult := func(res any) {
+				sendJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": res})
+			}
+			sendEvent := func(method string, params any) {
+				sendJSON(map[string]any{"method": method, "sessionId": req.SessionID, "params": params})
+			}
+
+			switch req.Method {
+			case "Target.createBrowserContext":
+				sendResult(map[string]string{"browserContextId": "bc-script"})
+			case "Target.createTarget":
+				sendResult(map[string]string{"targetId": "tgt-script"})
+			case "Target.attachToTarget":
+				sendResult(map[string]string{"sessionId": "sid-script"})
+			case "Page.navigate":
+				sendResult(map[string]string{"frameId": "frame-1", "loaderId": "loader-1"})
+				sendEvent("Network.responseReceived", map[string]any{
+					"requestId": "req-doc-1",
+					"frameId":   "frame-1",
+					"type":      "Document",
+					"response": map[string]any{
+						"status":   200,
+						"mimeType": "text/html",
+						"headers":  map[string]string{"Content-Type": "text/html"},
+					},
+				})
+				sendEvent("Page.loadEventFired", map[string]any{"timestamp": 1.0})
+			case "Network.getAllCookies":
+				sendResult(map[string]any{
+					"cookies": []map[string]any{
+						{
+							"name":     "sid",
+							"value":    "fresh-cookie",
+							"domain":   "app.example.com",
+							"path":     "/",
+							"secure":   true,
+							"httpOnly": true,
+							"session":  true,
+						},
+					},
+				})
+			case "Runtime.evaluate":
+				var p evalRecord
+				_ = json.Unmarshal(req.Params, &p)
+				if strings.Contains(p.Expression, "document.documentElement") {
+					sendResult(map[string]any{"result": map[string]any{"type": "string", "value": "<html><body>CheckedInOK</body></html>"}})
+					continue
+				}
+				mu.Lock()
+				evalCalls = append(evalCalls, p)
+				mode := evalMode
+				mu.Unlock()
+				switch mode {
+				case "obj_ok":
+					sendResult(map[string]any{
+						"result": map[string]any{
+							"type": "object",
+							"value": map[string]any{
+								"exit_status":    0,
+								"update_env":     map[string]string{"TOKEN": "tok-123"},
+								"update_cookies": true,
+								"points":         42,
+							},
+						},
+					})
+				case "nonzero":
+					sendResult(map[string]any{
+						"result": map[string]any{
+							"type":  "number",
+							"value": 2,
+						},
+					})
+				case "other_ok":
+					sendResult(map[string]any{
+						"result": map[string]any{
+							"type":  "object",
+							"value": map[string]any{"msg": "done"},
+						},
+					})
+				case "exception":
+					sendResult(map[string]any{
+						"result": map[string]any{"type": "object"},
+						"exceptionDetails": map[string]any{
+							"text": "Uncaught (in promise)",
+							"exception": map[string]any{
+								"type":        "object",
+								"subtype":     "error",
+								"description": "Error: boom from page script",
+							},
+						},
+					})
+				}
+			default:
+				sendResult(map[string]any{})
+			}
+		}
+	})
+	srv := &fhttp.Server{Handler: handler}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg, err := st.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.BrowserCDPURL = srvURL
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	prof := store.Profile{Name: "p-rb-script", TLSProfile: "chrome_146"}
+	if err := st.CreateProfile(&prof); err != nil {
+		t.Fatal(err)
+	}
+	assertion := store.Assertion{
+		Name:        "Check DOM",
+		StatusCodes: "200",
+		BodyRegex:   "CheckedInOK",
+	}
+	if err := st.CreateAssertion(&assertion); err != nil {
+		t.Fatal(err)
+	}
+
+	urlTpl := store.Template{
+		Name:   "Browser Checkin Tpl",
+		Type:   "url",
+		Script: `(async () => ({ exit_status: 0, update_env: { TOKEN: "tok-123" }, update_cookies: true, points: 42 }))()`,
+	}
+	if err := st.CreateTemplate(&urlTpl); err != nil {
+		t.Fatal(err)
+	}
+
+	task := store.Task{
+		Name:        "rb-script-task",
+		TaskType:    "url",
+		TemplateID:  &urlTpl.ID,
+		ProfileID:   prof.ID,
+		AssertionID: &assertion.ID,
+		URL:         "https://app.example.com/checkin",
+		DebugMode:   true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+	if !task.RealBrowser {
+		t.Fatalf("expected RealBrowser=true from url template")
+	}
+
+	r := NewRunner(st, nil)
+
+	// 1. Object return with exit_status: 0, update_env, update_cookies + assertion pass
+	mu.Lock()
+	evalMode = "obj_ok"
+	evalCalls = nil
+	mu.Unlock()
+	log1, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask obj_ok: %v", err)
+	}
+	if log1.Status != "success" {
+		t.Fatalf("expected success, got %+v", log1)
+	}
+	if !strings.Contains(log1.ResponseSnippet, `"points":42`) || !strings.Contains(log1.DebugLog, "=== SCRIPT RESULT ===") {
+		t.Fatalf("expected script JSON in response_snippet and debug_log, got snippet=%q debug=%q", log1.ResponseSnippet, log1.DebugLog)
+	}
+	mu.Lock()
+	if len(evalCalls) != 1 || !evalCalls[0].AwaitPromise || !evalCalls[0].ReturnByValue || evalCalls[0].Expression != urlTpl.Script {
+		t.Fatalf("unexpected Runtime.evaluate call: %+v", evalCalls)
+	}
+	mu.Unlock()
+	updatedTask, err := st.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(updatedTask.Env, "TOKEN=tok-123") {
+		t.Fatalf("expected TOKEN=tok-123 in task env, got %q", updatedTask.Env)
+	}
+	if !updatedTask.HasCachedCookie {
+		t.Fatalf("expected task cached cookies to be saved via update_cookies")
+	}
+
+	// 2. Non-zero numeric return -> task fails
+	mu.Lock()
+	evalMode = "nonzero"
+	mu.Unlock()
+	log2, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask nonzero: %v", err)
+	}
+	if log2.Status != "failed" || !strings.Contains(log2.Message, "non-zero") {
+		t.Fatalf("expected failed with non-zero message, got %+v", log2)
+	}
+
+	// 3. Other return value -> succeeds if assertion passes
+	mu.Lock()
+	evalMode = "other_ok"
+	mu.Unlock()
+	log3, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask other_ok: %v", err)
+	}
+	if log3.Status != "success" {
+		t.Fatalf("expected success for other return value, got %+v", log3)
+	}
+
+	// 4. Assertion still checked after script succeeds
+	badAssertion := store.Assertion{
+		Name:        "Missing Marker",
+		StatusCodes: "200",
+		BodyRegex:   "NEVER_MATCHES",
+	}
+	if err := st.CreateAssertion(&badAssertion); err != nil {
+		t.Fatal(err)
+	}
+	updatedTask.AssertionID = &badAssertion.ID
+	if err := st.UpdateTask(&updatedTask); err != nil {
+		t.Fatal(err)
+	}
+	log4, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask bad assertion: %v", err)
+	}
+	if log4.Status != "failed" {
+		t.Fatalf("expected failed when assertion fails after script, got %+v", log4)
+	}
+
+	// 5. Script throws / rejects -> task fails
+	mu.Lock()
+	evalMode = "exception"
+	mu.Unlock()
+	log5, err := r.RunTask(context.Background(), task.ID, "manual")
+	if err != nil {
+		t.Fatalf("RunTask exception: %v", err)
+	}
+	if log5.Status != "failed" || !strings.Contains(log5.Message, "boom from page script") {
+		t.Fatalf("expected failed with script exception message, got %+v", log5)
+	}
+}

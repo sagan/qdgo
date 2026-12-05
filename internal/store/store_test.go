@@ -645,6 +645,76 @@ func TestCreateJSTaskWithTemplateExtractsURL(t *testing.T) {
 	}
 }
 
+func TestURLTemplateAndTask(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	profiles, err := st.ListProfiles()
+	if err != nil || len(profiles) == 0 {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+
+	// url template cannot enable full_runtime
+	badTpl := Template{
+		Name:        "Bad URL Tpl",
+		Type:        "url",
+		Script:      "(() => ({ ok: true }))()",
+		FullRuntime: true,
+	}
+	if err := st.CreateTemplate(&badTpl); err == nil {
+		t.Fatalf("expected error creating url template with full_runtime=true")
+	}
+
+	urlTpl := Template{
+		Name:   "URL Checkin Tpl",
+		Type:   "url",
+		Script: "(() => ({ ok: true }))()",
+		Note:   "clicks checkin button",
+	}
+	if err := st.CreateTemplate(&urlTpl); err != nil {
+		t.Fatalf("CreateTemplate url: %v", err)
+	}
+
+	// Creating a url task from url template without URL must fail
+	missingURLTask := Task{
+		TaskType:   "url",
+		TemplateID: &urlTpl.ID,
+		ProfileID:  profiles[0].ID,
+		CronExpr:   "0 8 * * *",
+	}
+	if err := st.CreateTask(&missingURLTask); err == nil {
+		t.Fatalf("expected error creating url task from url template without URL")
+	}
+
+	// Creating a url task from url template auto-enables real_browser even if false
+	okTask := Task{
+		TaskType:    "url",
+		TemplateID:  &urlTpl.ID,
+		ProfileID:   profiles[0].ID,
+		URL:         "https://example.com/checkin",
+		RealBrowser: false,
+		CronExpr:    "0 8 * * *",
+	}
+	if err := st.CreateTask(&okTask); err != nil {
+		t.Fatalf("CreateTask url from template: %v", err)
+	}
+	if !okTask.RealBrowser {
+		t.Fatalf("expected RealBrowser=true when created from url template")
+	}
+
+	// Updating keeps RealBrowser=true
+	okTask.RealBrowser = false
+	if err := st.UpdateTask(&okTask); err != nil {
+		t.Fatalf("UpdateTask url from template: %v", err)
+	}
+	if !okTask.RealBrowser {
+		t.Fatalf("expected RealBrowser=true when updated with url template")
+	}
+}
+
 func TestLogRetentionAndPagination(t *testing.T) {
 	st, err := Open(":memory:")
 	if err != nil {

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -347,7 +348,7 @@ func (r *Runner) runRealBrowserTask(
 	cookieRes resolvedCookies,
 	localStorageEnv string,
 	debugEnabled bool,
-) (statusCode int, headersText string, respText string, debugLog string, screenshotData []byte, err error) {
+) (statusCode int, headersText string, respText string, scriptEval *jsReturnEval, scriptResultJSON string, debugLog string, screenshotData []byte, err error) {
 	timeout := task.TimeoutSeconds
 	if timeout <= 0 {
 		timeout = 30
@@ -357,18 +358,18 @@ func (r *Runner) runRealBrowserTask(
 
 	wsURL, err := resolveCDPWebSocketURL(runCtx, cdpURL)
 	if err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 
 	cdp, err := dialCDP(runCtx, wsURL)
 	if err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 	defer cdp.Close()
 
 	proxyServer, proxyUser, proxyPass, err := parseProxyForCDP(profile.ProxyURL)
 	if err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 
 	ctxParams := map[string]any{
@@ -381,7 +382,7 @@ func (r *Runner) runRealBrowserTask(
 		BrowserContextID string `json:"browserContextId"`
 	}
 	if err := cdp.call(runCtx, "", "Target.createBrowserContext", ctxParams, &ctxRes); err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -398,7 +399,7 @@ func (r *Runner) runRealBrowserTask(
 		"url":              "about:blank",
 		"browserContextId": ctxRes.BrowserContextID,
 	}, &targetRes); err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 
 	var attachRes struct {
@@ -408,15 +409,15 @@ func (r *Runner) runRealBrowserTask(
 		"targetId": targetRes.TargetID,
 		"flatten":  true,
 	}, &attachRes); err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 	sid := attachRes.SessionID
 
 	if err := cdp.call(runCtx, sid, "Network.enable", map[string]any{}, nil); err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 	if err := cdp.call(runCtx, sid, "Page.enable", map[string]any{}, nil); err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 	if debugEnabled {
 		defer func() {
@@ -470,7 +471,7 @@ func (r *Runner) runRealBrowserTask(
 		if err := cdp.call(runCtx, sid, "Network.setExtraHTTPHeaders", map[string]any{
 			"headers": extraHeaders,
 		}, nil); err != nil {
-			return 0, "", "", "", nil, err
+			return 0, "", "", nil, "", "", nil, err
 		}
 	}
 
@@ -497,7 +498,7 @@ func (r *Runner) runRealBrowserTask(
 			uaParams["acceptLanguage"] = acceptLang
 		}
 		if err := cdp.call(runCtx, sid, "Emulation.setUserAgentOverride", uaParams, nil); err != nil {
-			return 0, "", "", "", nil, err
+			return 0, "", "", nil, "", "", nil, err
 		}
 	}
 
@@ -528,7 +529,7 @@ func (r *Runner) runRealBrowserTask(
 		if err := cdp.call(runCtx, sid, "Network.setCookies", map[string]any{
 			"cookies": cdpCookies,
 		}, nil); err != nil {
-			return 0, "", "", "", nil, err
+			return 0, "", "", nil, "", "", nil, err
 		}
 	}
 
@@ -542,7 +543,7 @@ func (r *Runner) runRealBrowserTask(
 		if err := cdp.call(runCtx, sid, "Page.addScriptToEvaluateOnNewDocument", map[string]any{
 			"source": lsScript,
 		}, nil); err != nil {
-			return 0, "", "", "", nil, err
+			return 0, "", "", nil, "", "", nil, err
 		}
 	}
 
@@ -573,7 +574,7 @@ func (r *Runner) runRealBrowserTask(
 			"patterns":           patterns,
 			"handleAuthRequests": proxyHasAuth,
 		}, nil); err != nil {
-			return 0, "", "", "", nil, err
+			return 0, "", "", nil, "", "", nil, err
 		}
 	}
 
@@ -585,10 +586,10 @@ func (r *Runner) runRealBrowserTask(
 	if err := cdp.call(runCtx, sid, "Page.navigate", map[string]any{
 		"url": task.URL,
 	}, &navRes); err != nil {
-		return 0, "", "", "", nil, err
+		return 0, "", "", nil, "", "", nil, err
 	}
 	if navRes.ErrorText != "" {
-		return 0, "", "", "", nil, fmt.Errorf("browser navigation error: %s", navRes.ErrorText)
+		return 0, "", "", nil, "", "", nil, fmt.Errorf("browser navigation error: %s", navRes.ErrorText)
 	}
 
 	var (
@@ -604,9 +605,9 @@ func (r *Runner) runRealBrowserTask(
 	for !loadFired && !redirectStopped {
 		select {
 		case <-runCtx.Done():
-			return statusCode, formatCDPHeaders(respHeaders), "", "", nil, fmt.Errorf("browser page load timeout: %w", runCtx.Err())
+			return statusCode, formatCDPHeaders(respHeaders), "", nil, "", "", nil, fmt.Errorf("browser page load timeout: %w", runCtx.Err())
 		case <-cdp.done:
-			return statusCode, formatCDPHeaders(respHeaders), "", "", nil, errors.New("CDP connection closed during page load")
+			return statusCode, formatCDPHeaders(respHeaders), "", nil, "", "", nil, errors.New("CDP connection closed during page load")
 		case ev := <-cdp.events:
 			if ev.SessionID != sid {
 				continue
@@ -718,7 +719,7 @@ func (r *Runner) runRealBrowserTask(
 					delete(inFlight, p.RequestID)
 					if p.Type == "Document" && (p.RequestID == docRequestID || docRequestID == "") {
 						if !redirectStopped {
-							return statusCode, formatCDPHeaders(respHeaders), "", "", nil, fmt.Errorf("browser request failed: %s", p.ErrorText)
+							return statusCode, formatCDPHeaders(respHeaders), "", nil, "", "", nil, fmt.Errorf("browser request failed: %s", p.ErrorText)
 						}
 					}
 				}
@@ -770,7 +771,7 @@ func (r *Runner) runRealBrowserTask(
 			case <-maxIdleTimer.C:
 				idleDone = true
 			case <-runCtx.Done():
-				return statusCode, headersText, "", "", nil, fmt.Errorf("browser page load timeout: %w", runCtx.Err())
+				return statusCode, headersText, "", nil, "", "", nil, fmt.Errorf("browser page load timeout: %w", runCtx.Err())
 			case <-cdp.done:
 				idleDone = true
 			case ev := <-cdp.events:
@@ -805,6 +806,20 @@ func (r *Runner) runRealBrowserTask(
 	}
 
 	if !redirectStopped {
+		if strings.TrimSpace(task.Script) != "" {
+			var scriptErr error
+			scriptEval, scriptResultJSON, scriptErr = evalRealBrowserScript(runCtx, cdp, sid, task.Script)
+			if scriptErr != nil {
+				if debugEnabled {
+					debugLog = formatRealBrowserDebugLog(cdpURL, method, task.URL, cookieRes.Count, proxyServer, ua, extraHeaders, statusCode, mimeType, isHTML, headersText, respText, scriptResultJSON)
+				}
+				return statusCode, headersText, "", nil, scriptResultJSON, debugLog, nil, scriptErr
+			}
+			if task.ID > 0 && scriptEval != nil {
+				applyRealBrowserScriptEffects(runCtx, r, cdp, sid, task.ID, scriptEval)
+			}
+		}
+
 		if isHTML {
 			var evalRes struct {
 				Result struct {
@@ -816,7 +831,7 @@ func (r *Runner) runRealBrowserTask(
 				"expression":    `document.documentElement ? document.documentElement.innerHTML : (document.body ? document.body.innerHTML : "")`,
 				"returnByValue": true,
 			}, &evalRes); err != nil {
-				return statusCode, headersText, "", "", nil, fmt.Errorf("read DOM innerHTML: %w", err)
+				return statusCode, headersText, "", scriptEval, scriptResultJSON, "", nil, fmt.Errorf("read DOM innerHTML: %w", err)
 			}
 			respText = evalRes.Result.Value
 		} else if docRequestID != "" {
@@ -839,10 +854,185 @@ func (r *Runner) runRealBrowserTask(
 	}
 
 	if debugEnabled {
-		debugLog = formatRealBrowserDebugLog(cdpURL, method, task.URL, cookieRes.Count, proxyServer, ua, extraHeaders, statusCode, mimeType, isHTML, headersText, respText)
+		debugLog = formatRealBrowserDebugLog(cdpURL, method, task.URL, cookieRes.Count, proxyServer, ua, extraHeaders, statusCode, mimeType, isHTML, headersText, respText, scriptResultJSON)
 	}
 
-	return statusCode, headersText, respText, debugLog, screenshotData, nil
+	return statusCode, headersText, respText, scriptEval, scriptResultJSON, debugLog, screenshotData, nil
+}
+
+func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, script string) (*jsReturnEval, string, error) {
+	var scriptEvalRes struct {
+		Result struct {
+			Type        string          `json:"type"`
+			Subtype     string          `json:"subtype"`
+			Value       json.RawMessage `json:"value"`
+			Description string          `json:"description"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text      string `json:"text"`
+			Exception *struct {
+				Type        string `json:"type"`
+				Subtype     string `json:"subtype"`
+				Description string `json:"description"`
+				Value       any    `json:"value"`
+			} `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	if err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"expression":    script,
+		"awaitPromise":  true,
+		"returnByValue": true,
+	}, &scriptEvalRes); err != nil {
+		return nil, "", fmt.Errorf("browser script error: %w", err)
+	}
+	if scriptEvalRes.ExceptionDetails != nil {
+		errMsg := strings.TrimSpace(scriptEvalRes.ExceptionDetails.Text)
+		if ex := scriptEvalRes.ExceptionDetails.Exception; ex != nil {
+			if strings.TrimSpace(ex.Description) != "" {
+				errMsg = strings.TrimSpace(ex.Description)
+			} else if ex.Value != nil {
+				errMsg = fmt.Sprint(ex.Value)
+			}
+		}
+		if errMsg == "" {
+			errMsg = "script execution failed"
+		}
+		return nil, "", fmt.Errorf("browser script error: %s", errMsg)
+	}
+
+	var scriptResultJSON string
+	var retVal any
+	if len(scriptEvalRes.Result.Value) > 0 {
+		var compactBuf bytes.Buffer
+		if json.Compact(&compactBuf, scriptEvalRes.Result.Value) == nil {
+			scriptResultJSON = compactBuf.String()
+		} else {
+			scriptResultJSON = strings.TrimSpace(string(scriptEvalRes.Result.Value))
+		}
+		_ = json.Unmarshal(scriptEvalRes.Result.Value, &retVal)
+	} else if scriptEvalRes.Result.Type != "" && scriptEvalRes.Result.Type != "undefined" && scriptEvalRes.Result.Description != "" {
+		if b, mErr := json.Marshal(scriptEvalRes.Result.Description); mErr == nil {
+			scriptResultJSON = string(b)
+		}
+		retVal = scriptEvalRes.Result.Description
+	}
+
+	ev := evalAnyReturnValue(retVal)
+	return &ev, scriptResultJSON, nil
+}
+
+func applyRealBrowserScriptEffects(ctx context.Context, r *Runner, cdp *cdpClient, sid string, taskID int64, ret *jsReturnEval) {
+	if len(ret.UpdateEnv) > 0 {
+		if err := r.store.MergeTaskEnv(taskID, ret.UpdateEnv); err != nil {
+			ret.Message = fmt.Sprintf("%s (update_env error: %v)", ret.Message, err)
+		}
+	}
+	if ret.ClearLocalStorage {
+		if err := r.store.DeleteTaskEnvKeys(taskID, []string{localStorageEnvKey}); err != nil {
+			ret.Message = fmt.Sprintf("%s (clear_local_storage error: %v)", ret.Message, err)
+		}
+	} else if ret.UpdateLocalStorage {
+		host, data, lsErr := collectBrowserPageLocalStorage(ctx, cdp, sid)
+		if lsErr != nil {
+			ret.Message = fmt.Sprintf("%s (update_local_storage error: %v)", ret.Message, lsErr)
+		} else if host != "" {
+			if len(data) == 0 {
+				if err := r.store.DeleteTaskEnvKeys(taskID, []string{localStorageEnvKey}); err != nil {
+					ret.Message = fmt.Sprintf("%s (update_local_storage error: %v)", ret.Message, err)
+				}
+			} else {
+				lsMap := map[string]cloudcookie.LocalStorageEntry{
+					host: {
+						UpdatedAt: time.Now().UnixMilli(),
+						Data:      data,
+					},
+				}
+				if lsBytes, mErr := json.Marshal(lsMap); mErr == nil {
+					if err := r.store.MergeTaskEnv(taskID, map[string]string{localStorageEnvKey: string(lsBytes)}); err != nil {
+						ret.Message = fmt.Sprintf("%s (update_local_storage error: %v)", ret.Message, err)
+					}
+				}
+			}
+		}
+	}
+	if ret.ClearCookies {
+		_ = r.store.ClearTaskCookieCache(taskID)
+	} else if ret.UpdateCookies {
+		if payload, cErr := collectBrowserCookiesPayload(ctx, cdp, sid); cErr == nil && payload != nil {
+			if b, mErr := json.Marshal(payload); mErr == nil {
+				_ = r.store.SetTaskCookieCache(taskID, selfManagedCookieSourceID, string(b))
+			}
+		}
+	}
+}
+
+func collectBrowserPageLocalStorage(ctx context.Context, cdp *cdpClient, sid string) (string, map[string]string, error) {
+	var evalRes struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"expression":    `(() => { const data = {}; for (let i = 0; i < window.localStorage.length; i++) { const k = window.localStorage.key(i); data[k] = window.localStorage.getItem(k); } return JSON.stringify({ host: window.location.hostname || "", data }); })()`,
+		"returnByValue": true,
+	}, &evalRes); err != nil {
+		return "", nil, err
+	}
+	var parsed struct {
+		Host string            `json:"host"`
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(evalRes.Result.Value), &parsed); err != nil {
+		return "", nil, err
+	}
+	return cloudcookie.NormalizeDomain(parsed.Host), parsed.Data, nil
+}
+
+func collectBrowserCookiesPayload(ctx context.Context, cdp *cdpClient, sid string) (*cloudcookie.SlotDataPayload, error) {
+	var cookiesRes struct {
+		Cookies []struct {
+			Name     string  `json:"name"`
+			Value    string  `json:"value"`
+			Domain   string  `json:"domain"`
+			Path     string  `json:"path"`
+			Expires  float64 `json:"expires"`
+			HTTPOnly bool    `json:"httpOnly"`
+			Secure   bool    `json:"secure"`
+			SameSite string  `json:"sameSite"`
+			Session  bool    `json:"session"`
+		} `json:"cookies"`
+	}
+	if err := cdp.call(ctx, sid, "Network.getAllCookies", nil, &cookiesRes); err != nil {
+		return nil, err
+	}
+	payload := &cloudcookie.SlotDataPayload{
+		Cookies: make(map[string][]cloudcookie.SerializedCookie),
+	}
+	for _, c := range cookiesRes.Cookies {
+		host := cloudcookie.NormalizeDomain(c.Domain)
+		if host == "" {
+			continue
+		}
+		sc := cloudcookie.SerializedCookie{
+			Name:     c.Name,
+			Value:    c.Value,
+			Domain:   c.Domain,
+			Path:     c.Path,
+			Secure:   c.Secure,
+			HTTPOnly: c.HTTPOnly,
+			Session:  c.Session || c.Expires <= 0,
+			HostOnly: !strings.HasPrefix(c.Domain, "."),
+		}
+		if c.SameSite != "" {
+			sc.SameSite = strings.ToLower(c.SameSite)
+		}
+		if !sc.Session && c.Expires > 0 {
+			exp := c.Expires
+			sc.ExpirationDate = &exp
+		}
+		payload.Cookies[host] = append(payload.Cookies[host], sc)
+	}
+	return payload, nil
 }
 
 func formatRealBrowserDebugLog(
@@ -858,6 +1048,7 @@ func formatRealBrowserDebugLog(
 	isHTML bool,
 	headersText string,
 	body string,
+	scriptResultJSON string,
 ) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "=== REAL BROWSER (CDP: %s) ===\n", cdpURL)
@@ -871,6 +1062,10 @@ func formatRealBrowserDebugLog(
 	}
 	if len(extraHeaders) > 0 {
 		b.WriteString(formatCDPHeaders(extraHeaders))
+	}
+
+	if scriptResultJSON != "" {
+		fmt.Fprintf(&b, "\n=== SCRIPT RESULT ===\n%s\n", scriptResultJSON)
 	}
 
 	fmt.Fprintf(&b, "\n=== RESPONSE ===\n")

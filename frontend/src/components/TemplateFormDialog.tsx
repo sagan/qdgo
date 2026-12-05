@@ -26,7 +26,7 @@ import TextFieldWithCopy from "./TextFieldWithCopy";
 export interface TemplateForm {
   id?: number;
   name: string;
-  type: "js";
+  type: "js" | "url";
   script: string;
   note: string;
   full_runtime: boolean;
@@ -46,10 +46,10 @@ export function templateToForm(tpl: Template): TemplateForm {
   return {
     id: tpl.id,
     name: tpl.name,
-    type: "js",
+    type: tpl.type === "url" ? "url" : "js",
     script: tpl.script,
     note: tpl.note || "",
-    full_runtime: Boolean(tpl.full_runtime),
+    full_runtime: tpl.type === "url" ? false : Boolean(tpl.full_runtime),
     updated_at: tpl.updated_at,
   };
 }
@@ -185,39 +185,60 @@ export default function TemplateFormDialog({
             <Select
               label="Type"
               value={form.type}
-              disabled
-              onChange={(e) => setForm({ ...form, type: e.target.value as "js" })}
+              MenuProps={{ sx: { zIndex: (theme) => theme.zIndex.modal + 2 } }}
+              onChange={(e) => {
+                const nextType = e.target.value as "js" | "url";
+                setForm({
+                  ...form,
+                  type: nextType,
+                  full_runtime: nextType === "url" ? false : form.full_runtime,
+                });
+              }}
             >
               <MenuItem value="js">JavaScript (js)</MenuItem>
+              <MenuItem value="url">URL Page Script (url)</MenuItem>
             </Select>
           </FormControl>
           <TextFieldWithCopy
             label="JavaScript Code *"
-            placeholder={`(async () => {
+            placeholder={
+              form.type === "url"
+                ? `(async () => {
+  document.querySelector("#checkin-btn")?.click();
+  return { exit_status: 0, update_cookies: true };
+})();`
+                : `(async () => {
   globalThis.process = globalThis.process || {};
   process.env = process.env || {};
 
   const res = await fetch(process.env.URL);
   console.log("status:", res.status);
   return res.ok ? 0 : 1;
-})();`}
+})();`
+            }
             value={form.script}
             onChange={(e) => setForm({ ...form, script: e.target.value })}
             multiline
             minRows={10}
             fullWidth
             slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: "0.875rem" } } }}
-            helperText="Reusable JS script (per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals (including process.env.OCR_URL for multimodal OCR via POST/PUT with image URL, data URL, binary bytes, or base64). Prefer adding a mininal 'process.env' polyfill for compatibility. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } to update task env / persist or clear cached cookies. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Declare template required variables in header JSDoc block '@param' directive."
-          />
-          <FormControlLabel
-            control={
-              <Switch
-                checked={form.full_runtime}
-                onChange={(e) => setForm({ ...form, full_runtime: e.target.checked })}
-              />
+            helperText={
+              form.type === "url"
+                ? "Reusable page script for Real Browser URL tasks (tasks using this template auto-enable Real Browser and require a URL). Executed in the loaded page via CDP Runtime.evaluate after the load event; returned Promises are awaited. Throwing/rejecting or returning a non-zero number (or { exit_status }) fails the task; { exit_status, update_env, update_cookies, clear_cookies, update_local_storage, clear_local_storage } are handled like JS tasks, JSON return values are recorded in the task log, and the task Assertion is still checked afterwards."
+                : "Reusable JS script (per-run CookieJar seeded from self-cached cookies or Cookie Source and auto-updated by Set-Cookie). Supports fetch(), crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout, Promises, and 'process.env' globals (including process.env.OCR_URL for multimodal OCR via POST/PUT with image URL, data URL, binary bytes, or base64). Prefer adding a mininal 'process.env' polyfill for compatibility. Return 0 (or resolve) for success, non-zero (or reject) for failure, or return { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } to update task env / persist or clear cached cookies. Top-level await/return works via an auto-wrapped async IIFE workaround, though an explicit async IIFE is still recommended. Declare template required variables in header JSDoc block '@param' directive."
             }
-            label="Full JavaScript Runtime (run with Bun; supports npm imports)"
           />
+          {form.type === "js" && (
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={form.full_runtime}
+                  onChange={(e) => setForm({ ...form, full_runtime: e.target.checked })}
+                />
+              }
+              label="Full JavaScript Runtime (run with Bun; supports npm imports)"
+            />
+          )}
           <TextFieldWithCopy
             label="Note (Optional)"
             placeholder="Optional description or usage notes"

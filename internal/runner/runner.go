@@ -569,17 +569,20 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		envVars["URL"] = resolvedURL
 	}
 
-	if task.TaskType == "js" {
-		if task.TemplateID != nil && *task.TemplateID > 0 {
-			tpl, err := r.store.GetTemplate(*task.TemplateID)
-			if err != nil {
-				return finalize("failed", 0, 0, fmt.Sprintf("load template %d: %v", *task.TemplateID, err), "", "")
-			}
-			resolvedTask.Script = tpl.Script
-			if tpl.FullRuntime {
-				resolvedTask.FullRuntime = true
-			}
+	if task.TemplateID != nil && *task.TemplateID > 0 {
+		tpl, err := r.store.GetTemplate(*task.TemplateID)
+		if err != nil {
+			return finalize("failed", 0, 0, fmt.Sprintf("load template %d: %v", *task.TemplateID, err), "", "")
 		}
+		resolvedTask.Script = tpl.Script
+		if tpl.Type == "url" {
+			resolvedTask.RealBrowser = true
+		} else if tpl.FullRuntime {
+			resolvedTask.FullRuntime = true
+		}
+	}
+
+	if task.TaskType == "js" {
 		if len(resolvedProfile.CustomHeaders) > 0 {
 			mapping := func(key string) (string, bool) {
 				val, ok := envVars[key]
@@ -618,11 +621,13 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 	cookiesUsed := cookieRes.Count
 
 	var (
-		statusCode  int
-		headersText string
-		respText    string
-		snippet     string
-		debugLog    string
+		statusCode       int
+		headersText      string
+		respText         string
+		snippet          string
+		debugLog         string
+		scriptEval       *jsReturnEval
+		scriptResultJSON string
 	)
 
 	if resolvedTask.RealBrowser {
@@ -634,10 +639,24 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		if cdpURL == "" {
 			return finalize("failed", 0, cookiesUsed, "real browser mode requires browser_cdp_url to be configured in Settings", "", "")
 		}
-		statusCode, headersText, respText, debugLog, screenshotData, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, envVars[localStorageEnvKey], debugEnabled)
-		snippet = truncateSnippet(respText, 1000)
+		statusCode, headersText, respText, scriptEval, scriptResultJSON, debugLog, screenshotData, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, envVars[localStorageEnvKey], debugEnabled)
+		if scriptResultJSON != "" {
+			if respText != "" {
+				snippet = truncateSnippet("[Script Result]\n"+scriptResultJSON+"\n\n[Response]\n"+respText, 1000)
+			} else {
+				snippet = truncateSnippet("[Script Result]\n"+scriptResultJSON, 1000)
+			}
+		} else {
+			snippet = truncateSnippet(respText, 1000)
+		}
 		if err != nil {
 			return finalize("failed", statusCode, cookiesUsed, err.Error(), snippet, debugLog)
+		}
+		if scriptEval != nil && !scriptEval.Success {
+			if task.CacheCookie && cookieRes.IsCloudCookie {
+				_ = r.store.MarkTaskCookieCacheStale(task.ID)
+			}
+			return finalize("failed", statusCode, cookiesUsed, scriptEval.Message, snippet, debugLog)
 		}
 	} else {
 		// 2. Build tls-client
@@ -743,7 +762,8 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		}
 		return finalize("failed", statusCode, cookiesUsed, reason, snippet, debugLog)
 	}
-	if task.CacheCookie && cookieRes.IsCloudCookie && cookieRes.Payload != nil {
+	scriptHandledCookies := scriptEval != nil && (scriptEval.UpdateCookies || scriptEval.ClearCookies)
+	if !scriptHandledCookies && task.CacheCookie && cookieRes.IsCloudCookie && cookieRes.Payload != nil {
 		if !cookieRes.FromCache || payloadCookieCount(cookieRes.Payload) != len(cookieRes.Matched) {
 			r.saveTaskCookieCache(task.ID, cookieRes.CookieSourceID, cookieRes.Payload, cookieRes.Matched)
 		}

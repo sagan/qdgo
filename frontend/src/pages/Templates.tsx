@@ -227,11 +227,13 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
   );
 
   const openCreateTask = (tpl: Template) => {
+    const isURL = tpl.type === "url";
     setTaskInitialForm(
       emptyTaskForm(profiles[0]?.id ?? "", {
-        task_type: "js",
+        task_type: isURL ? "url" : "js",
         template_id: tpl.id,
         name: tpl.name,
+        real_browser: isURL,
       }),
     );
     setTaskDialogOpen(true);
@@ -471,7 +473,7 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
                         color: "text.secondary",
                       }}
                     >
-                      No templates yet. Create a JavaScript template to reuse across tasks.
+                      No templates yet. Create a JavaScript or URL template to reuse across tasks.
                     </Typography>
                   </TableCell>
                 </TableRow>

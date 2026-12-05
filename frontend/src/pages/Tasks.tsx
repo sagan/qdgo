@@ -1713,7 +1713,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             </ListItemIcon>
             <ListItemText>View logs</ListItemText>
           </MenuItem>,
-          ...(actionMenu.task.task_type === "js" && actionMenu.task.template_id
+          ...(actionMenu.task.template_id
             ? [
                 <MenuItem
                   key="edit-template"

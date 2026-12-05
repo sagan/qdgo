@@ -43,7 +43,7 @@ const mcpInstructions = `qdgo is a self-hosted scheduled HTTP automation and che
    - In "js" tasks, variables are exposed via the "process.env" object.
 3. **Profiles** (required for tasks): Define the HTTP client identity—TLS/HTTP2 fingerprint (see list_tls_profiles), User-Agent, Accept-Language, optional proxy_url (test with test_profile_proxy), cookie_source_id, and env_id.
 4. **Assertions** (optional, reusable): Validate HTTP responses via status_codes (e.g. "200-299" or "200,302"), body_regex, body_not_regex, and header_regex (list_assertions / create_assertion / update_assertion / delete_assertion).
-5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template; browse/import QD HAR templates with list_qd_repo / import_qd_template). Currently supports "js" templates (script, note, full_runtime). Declare required variables in script header JSDoc block "@param" directives. Use "process.env" to access variables at runtime. The current task resolved "url" (if defined) is available at "process.env.URL". To provide better compatibility across runtimes, it's recommended to add a minimal "process.env" polyfill in the script.
+5. **Templates** (optional, reusable): Reusable task property units (list_templates / create_template / update_template / delete_template; browse/import QD HAR templates with list_qd_repo / import_qd_template). Supports "js" templates (script, note, full_runtime) and "url" templates (script, note; tasks using a "url" template automatically enable real_browser: true and require url). For "js" templates, declare required variables in script header JSDoc block "@param" directives, use "process.env" to access variables at runtime, and note that the resolved "url" (if defined) is available at "process.env.URL" (add a minimal "process.env" polyfill for compatibility).
 
 Sample js template script:
 >>>
@@ -87,7 +87,7 @@ export default async function () {
 <<<
 
 6. **Tasks**:
-   - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id.
+   - "url" tasks: execute a single HTTP request (url, method, body) and validate with an optional assertion_id. When real_browser: true (or using a "url" template via template_id, which auto-enables real_browser: true), loads the page in a real Chromium/Chrome browser via CDP; if script (or template_id) is set, injects it into the loaded page via CDP Runtime.evaluate after the load event (returned Promises are awaited; exceptions/rejections fail the task; return values follow the same 0 / non-zero / { exit_status, update_env, update_cookies, clear_cookies, update_local_storage, clear_local_storage } conventions as "js" tasks; JSON return values are recorded in the task log; and the task's assertion_id / default HTTP 200-299 check is still evaluated afterwards against the post-script DOM/response).
    - "js" tasks: execute a JavaScript workflow (script, or template_id to reuse a JS template) with fetch() (using the profile's TLS/HTTP2 fingerprint, default request headers, proxy, and cookies), URL, URLSearchParams, Headers, crypto (Web Crypto API: getRandomValues, randomUUID, subtle), TextEncoder/TextDecoder, console, setTimeout/clearTimeout, btoa/atob, env, profile, and task globals; return 0 (or resolve) for success, non-zero (or reject/throw) for failure, or return an object { exit_status?: number, update_env?: Record<string, string>, update_cookies?: boolean, clear_cookies?: boolean } (exit_status defaults to 0; update_env merges key/value pairs into the task's env; update_cookies: true persists cookies from fetch()-visited URLs in the CookieJar into the task's cached cookies for subsequent runs even without CloudCookie; clear_cookies: true clears cached cookies and cached_cookie_source_id so the next run reloads fresh cookies from the Cookie Source). Top-level await and return work via an automatic async IIFE wrapper workaround, though writing an explicit async IIFE ((async () => { ... })()) is still recommended for portability. Each JS task run uses an isolated per-execution in-memory CookieJar seeded from the task's self-cached cookies (if present) or the profile's Cookie Source; Set-Cookie headers from fetch() responses automatically update this CookieJar for subsequent fetch() calls in the same run (unless a fetch() explicitly sets a Cookie header), and are persisted when update_cookies: true is returned.
    - "js" tasks with full_runtime: true (can be set on the Task or inherited from its Template): executes in a full Bun JavaScript runtime environment instead of the built-in lightweight engine. You can import or require any npm package in the script (e.g. "import puppeteer from 'puppeteer-core';"), and qdgo will automatically detect and install dependencies at runtime before bundling and executing the script. The configured real browser CDP endpoint is exposed via "process.env.CDP_URL", allowing scripts to control a real browser (e.g. "puppeteer.connect({ browserURL: process.env.CDP_URL, defaultViewport: null })") to open pages, click buttons, and perform interactive check-ins. In full_runtime mode, fetch() is polyfilled to route through qdgo's backend TLS/proxy/cookie engine. The CDP_URL is also proxified to inject the proxy & cookies. The same top-level return / { exit_status, update_env, update_cookies, clear_cookies } conventions still works, but it's recommended to write ES Module and export default function and return result in function instead.
    - Built-in OCR endpoint ("process.env.OCR_URL"): available in both standard and full_runtime "js" tasks. It points to a per-run local HTTP service (with dynamic auth token) backed by the multimodal LLM configured in AI Settings. Send a POST or PUT request via fetch(process.env.OCR_URL, { method: "POST", body: ... }) with an image URL, a data URL (data:[<media-type>][;base64],<data>), raw binary image bytes (e.g. Uint8Array/ArrayBuffer), or base64-encoded image string in the request body; the response body is the recognized text (text/plain).
@@ -697,12 +697,12 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	})
 
 	s.AddTool(mcp.NewTool("create_template",
-		mcp.WithDescription("Create a reusable task Template (currently only type 'js' is supported)"),
+		mcp.WithDescription("Create a reusable task Template ('js' or 'url')"),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Unique template name")),
-		mcp.WithString("type", mcp.Description("Template type, currently fixed to 'js'")),
+		mcp.WithString("type", mcp.Description("Template type: 'js' (default) or 'url' (page script for real_browser URL tasks)")),
 		mcp.WithString("script", mcp.Required(), mcp.Description("Reusable JavaScript code")),
 		mcp.WithString("note", mcp.Description("Optional note")),
-		mcp.WithBoolean("full_runtime", mcp.Description("Run using full Bun JavaScript runtime (supports npm imports and CDP_URL), default false")),
+		mcp.WithBoolean("full_runtime", mcp.Description("Run using full Bun JavaScript runtime (for 'js' templates; supports npm imports and CDP_URL), default false")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		tpl := store.Template{
 			Name:        req.GetString("name", ""),
@@ -721,10 +721,10 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithDescription("Update an existing Template"),
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Template ID")),
 		mcp.WithString("name", mcp.Description("Template name")),
-		mcp.WithString("type", mcp.Description("Template type (currently 'js')")),
+		mcp.WithString("type", mcp.Description("Template type ('js' or 'url')")),
 		mcp.WithString("script", mcp.Description("Reusable JavaScript code")),
 		mcp.WithString("note", mcp.Description("Optional note")),
-		mcp.WithBoolean("full_runtime", mcp.Description("Run using full Bun JavaScript runtime (supports npm imports and CDP_URL)")),
+		mcp.WithBoolean("full_runtime", mcp.Description("Run using full Bun JavaScript runtime (for 'js' templates; supports npm imports and CDP_URL)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := int64(req.GetInt("id", 0))
 		tpl, err := deps.Store.GetTemplate(id)
@@ -846,9 +846,9 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 	s.AddTool(mcp.NewTool("create_task",
 		mcp.WithDescription("Create a url or js check-in task"),
 		mcp.WithString("task_type", mcp.Description("Task type: 'url' (default) or 'js'")),
-		mcp.WithNumber("template_id", mcp.Description("Optional Template ID (for 'js' tasks; reuses template script)")),
+		mcp.WithNumber("template_id", mcp.Description("Optional Template ID (matching task_type; 'url' templates auto-enable real_browser and require url)")),
 		mcp.WithString("url", mcp.Description("Check-in URL (required for 'url' task; optional for 'js' task, exposed as env.URL)")),
-		mcp.WithString("script", mcp.Description("JavaScript code (required for 'js' task unless template_id is set)")),
+		mcp.WithString("script", mcp.Description("JavaScript code (required for 'js' task unless template_id is set; optional page script for 'url' task with real_browser: true)")),
 		mcp.WithString("env", mcp.Description("Optional task-scope .env variables (KEY=VALUE lines), merged over Profile Env")),
 		mcp.WithNumber("profile_id", mcp.Required(), mcp.Description("Profile ID")),
 		mcp.WithString("name", mcp.Description("Task name (auto-derived from URL if omitted)")),
@@ -909,12 +909,12 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithDescription("Update an existing check-in task"),
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("Task ID")),
 		mcp.WithString("task_type", mcp.Description("Task type: 'url' or 'js'")),
-		mcp.WithNumber("template_id", mcp.Description("Template ID for 'js' task (0 to clear)")),
+		mcp.WithNumber("template_id", mcp.Description("Template ID matching task_type (0 to clear; 'url' templates auto-enable real_browser)")),
 		mcp.WithString("name", mcp.Description("Task name")),
 		mcp.WithString("note", mcp.Description("Custom note")),
 		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Task tags")),
 		mcp.WithString("url", mcp.Description("Check-in URL (also exposed as env.URL)")),
-		mcp.WithString("script", mcp.Description("JavaScript code (for 'js' task without template)")),
+		mcp.WithString("script", mcp.Description("JavaScript code (for 'js' task or 'url' real_browser task without template)")),
 		mcp.WithString("env", mcp.Description("Task-scope .env variables (KEY=VALUE lines)")),
 		mcp.WithNumber("profile_id", mcp.Description("Profile ID")),
 		mcp.WithNumber("assertion_id", mcp.Description("Reusable Assertion ID (0 to clear)")),

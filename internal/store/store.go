@@ -107,7 +107,7 @@ type Assertion struct {
 type Template struct {
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
-	Type        string    `json:"type"` // currently "js"
+	Type        string    `json:"type"` // "js" | "url"
 	Script      string    `json:"script"`
 	Note        string    `json:"note"`
 	FullRuntime bool      `json:"full_runtime"`
@@ -944,8 +944,11 @@ func validateTemplate(tpl *Template) error {
 	if tpl.Type == "" {
 		tpl.Type = "js"
 	}
-	if tpl.Type != "js" {
-		return fmt.Errorf("unsupported template type %q (only \"js\" is supported)", tpl.Type)
+	if tpl.Type != "js" && tpl.Type != "url" {
+		return fmt.Errorf("unsupported template type %q (only \"js\" and \"url\" are supported)", tpl.Type)
+	}
+	if tpl.FullRuntime && tpl.Type != "js" {
+		return errors.New("full_runtime is only supported for js templates")
 	}
 	if strings.TrimSpace(tpl.Script) == "" {
 		return errors.New("script is required")
@@ -1108,6 +1111,9 @@ func (s *Store) CreateTask(t *Task) error {
 		if tpl.Type != t.TaskType {
 			return fmt.Errorf("template %q type %q does not match task_type %q", tpl.Name, tpl.Type, t.TaskType)
 		}
+		if tpl.Type == "url" {
+			t.RealBrowser = true
+		}
 		if t.TaskType == "js" && t.URL == "" {
 			if u := extractFirstURL(tpl.Script); u != "" {
 				t.URL = u
@@ -1155,6 +1161,9 @@ func (s *Store) UpdateTask(t *Task) error {
 		}
 		if tpl.Type != t.TaskType {
 			return fmt.Errorf("template %q type %q does not match task_type %q", tpl.Name, tpl.Type, t.TaskType)
+		}
+		if tpl.Type == "url" {
+			t.RealBrowser = true
 		}
 	}
 	if err := validateTask(t); err != nil {
@@ -2060,9 +2069,7 @@ func applyTaskDefaults(t *Task) {
 	if t.TaskType == "" {
 		t.TaskType = "url"
 	}
-	if t.TaskType != "js" {
-		t.TemplateID = nil
-	} else if t.TemplateID != nil && *t.TemplateID <= 0 {
+	if t.TemplateID != nil && *t.TemplateID <= 0 {
 		t.TemplateID = nil
 	}
 	if t.TaskType == "js" && t.URL == "" {
