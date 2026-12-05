@@ -863,12 +863,10 @@ func (r *Runner) runRealBrowserTask(
 const isolatedWorldName = "qdgo"
 
 const isolatedWorldBootstrapJS = `(() => {
-  const send = globalThis.__qdgo_cdp_call;
-  if (typeof send !== "function") {
-    throw new Error("qdgo CDP binding not initialized");
-  }
   let nextId = 1;
   const pending = new Map();
+  const queue = [];
+  let waiter = null;
 
   Object.defineProperty(globalThis, "__qdgo_cdp_resolve", {
     value: (id, ok, payload) => {
@@ -883,12 +881,31 @@ const isolatedWorldBootstrapJS = `(() => {
     writable: false,
   });
 
+  Object.defineProperty(globalThis, "__qdgo_next_request", {
+    value: () => {
+      if (queue.length > 0) return queue.shift();
+      return new Promise((resolve) => {
+        waiter = resolve;
+      });
+    },
+    configurable: false,
+    enumerable: false,
+    writable: false,
+  });
+
   function callHost(req) {
     return new Promise((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
       try {
-        send(JSON.stringify({ id, ...req }));
+        const raw = JSON.stringify({ id, ...req });
+        if (waiter) {
+          const w = waiter;
+          waiter = null;
+          w(raw);
+        } else {
+          queue.push(raw);
+        }
       } catch (err) {
         pending.delete(id);
         reject(err);
@@ -1124,9 +1141,6 @@ const isolatedWorldBootstrapJS = `(() => {
 })();`
 
 func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, frameID string, script string) (*jsReturnEval, string, error) {
-	if err := cdp.call(ctx, sid, "Runtime.enable", nil, nil); err != nil {
-		return nil, "", fmt.Errorf("browser script error: enable Runtime: %w", err)
-	}
 	if frameID == "" {
 		var treeRes struct {
 			FrameTree struct {
@@ -1148,12 +1162,6 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, fram
 	}, &isoRes); err != nil {
 		return nil, "", fmt.Errorf("browser script error: createIsolatedWorld: %w", err)
 	}
-	if err := cdp.call(ctx, sid, "Runtime.addBinding", map[string]any{
-		"name":                 "__qdgo_cdp_call",
-		"executionContextName": isolatedWorldName,
-	}, nil); err != nil {
-		return nil, "", fmt.Errorf("browser script error: addBinding: %w", err)
-	}
 
 	var bootRes struct {
 		ExceptionDetails *cdpExceptionDetails `json:"exceptionDetails"`
@@ -1170,7 +1178,7 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, fram
 
 	evalCtx, evalCancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for {
@@ -1179,23 +1187,38 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, fram
 				return
 			case <-cdp.done:
 				return
-			case ev := <-cdp.events:
-				if ev.SessionID != sid || ev.Method != "Runtime.bindingCalled" {
-					continue
-				}
-				var p struct {
-					Name    string `json:"name"`
-					Payload string `json:"payload"`
-				}
-				if json.Unmarshal(ev.Params, &p) != nil || p.Name != "__qdgo_cdp_call" {
-					continue
-				}
-				wg.Add(1)
-				go func(rawPayload string) {
-					defer wg.Done()
-					handleIsolatedWorldBindingCall(evalCtx, cdp, sid, isoRes.ExecutionContextID, rawPayload)
-				}(p.Payload)
+			case <-cdp.events:
 			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			if evalCtx.Err() != nil {
+				return
+			}
+			var nextRes struct {
+				Result struct {
+					Type  string `json:"type"`
+					Value string `json:"value"`
+				} `json:"result"`
+			}
+			if err := cdp.call(evalCtx, sid, "Runtime.evaluate", map[string]any{
+				"contextId":     isoRes.ExecutionContextID,
+				"expression":    "globalThis.__qdgo_next_request()",
+				"awaitPromise":  true,
+				"returnByValue": true,
+			}, &nextRes); err != nil {
+				return
+			}
+			if nextRes.Result.Value == "" {
+				return
+			}
+			wg.Add(1)
+			go func(rawPayload string) {
+				defer wg.Done()
+				handleIsolatedWorldBindingCall(evalCtx, cdp, sid, isoRes.ExecutionContextID, rawPayload)
+			}(nextRes.Result.Value)
 		}
 	}()
 

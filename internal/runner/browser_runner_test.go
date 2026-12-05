@@ -1138,7 +1138,11 @@ func TestRealBrowserURLScriptExecution(t *testing.T) {
 					sendResult(map[string]any{"result": map[string]any{"type": "string", "value": "<html><body>CheckedInOK</body></html>"}})
 					continue
 				}
-				if strings.Contains(p.Expression, "__qdgo_cdp_call") {
+				if strings.Contains(p.Expression, "__qdgo_next_request") || strings.Contains(p.Expression, "__qdgo_cdp_resolve") {
+					if p.Expression == "globalThis.__qdgo_next_request()" {
+						// Hold open until connection closes or context cancels; do not reply immediately.
+						continue
+					}
 					sendResult(map[string]any{"result": map[string]any{"type": "undefined"}})
 					continue
 				}
@@ -1350,12 +1354,13 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 	var mu sync.Mutex
 	var createdWorldName string
 	var createdWorldFrame string
-	var bindingName string
-	var bindingWorldName string
+	var runtimeEnableCalled bool
+	var runtimeAddBindingCalled bool
 	var userScriptContextID int64
 	var dispatchedMouse map[string]any
 	var mainWorldEvalExpr string
 	var resolvedCalls []string
+	var nextReqCount int
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1443,15 +1448,14 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 				createdWorldName = p.WorldName
 				mu.Unlock()
 				sendResult(map[string]any{"executionContextId": 99})
-			case "Runtime.addBinding":
-				var p struct {
-					Name                 string `json:"name"`
-					ExecutionContextName string `json:"executionContextName"`
-				}
-				_ = json.Unmarshal(req.Params, &p)
+			case "Runtime.enable":
 				mu.Lock()
-				bindingName = p.Name
-				bindingWorldName = p.ExecutionContextName
+				runtimeEnableCalled = true
+				mu.Unlock()
+				sendResult(map[string]any{})
+			case "Runtime.addBinding":
+				mu.Lock()
+				runtimeAddBindingCalled = true
 				mu.Unlock()
 				sendResult(map[string]any{})
 			case "Input.dispatchMouseEvent":
@@ -1473,20 +1477,30 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 					sendResult(map[string]any{"result": map[string]any{"type": "string", "value": "<html><body>OK</body></html>"}})
 					continue
 				}
-				if strings.Contains(p.Expression, "__qdgo_cdp_call") {
+				if p.Expression == "globalThis.__qdgo_next_request()" {
+					mu.Lock()
+					nextReqCount++
+					n := nextReqCount
+					mu.Unlock()
+					switch n {
+					case 1:
+						sendResult(map[string]any{"result": map[string]any{"type": "string", "value": `{"id":1,"kind":"cdp","method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":10,"y":20,"button":"left"}}`}})
+					case 2:
+						sendResult(map[string]any{"result": map[string]any{"type": "string", "value": `{"id":2,"kind":"eval","expression":"window.__APP_STATE__.token"}`}})
+					default:
+						// Hang on 3rd pull until cancelled when user script finishes.
+					}
+					continue
+				}
+				if strings.Contains(p.Expression, "__qdgo_next_request") {
 					sendResult(map[string]any{"result": map[string]any{"type": "undefined"}})
 					continue
 				}
 				if strings.HasPrefix(p.Expression, "globalThis.__qdgo_cdp_resolve(") {
 					mu.Lock()
 					resolvedCalls = append(resolvedCalls, p.Expression)
-					count := len(resolvedCalls)
 					mu.Unlock()
 					sendResult(map[string]any{"result": map[string]any{"type": "undefined"}})
-					if count == 2 {
-						// Both bindings resolved; now finish the user script evaluation.
-						// (Handled by the goroutine waiting below.)
-					}
 					continue
 				}
 				if p.ContextID == 0 {
@@ -1502,14 +1516,6 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 				userScriptContextID = p.ContextID
 				mu.Unlock()
 				go func(reqID int64, sid string) {
-					sendEvent("Runtime.bindingCalled", map[string]any{
-						"name":    "__qdgo_cdp_call",
-						"payload": `{"id":1,"kind":"cdp","method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":10,"y":20,"button":"left"}}`,
-					})
-					sendEvent("Runtime.bindingCalled", map[string]any{
-						"name":    "__qdgo_cdp_call",
-						"payload": `{"id":2,"kind":"eval","expression":"window.__APP_STATE__.token"}`,
-					})
 					for i := 0; i < 50; i++ {
 						mu.Lock()
 						done := len(resolvedCalls) >= 2
@@ -1575,11 +1581,14 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+	if runtimeEnableCalled {
+		t.Fatalf("expected Runtime.enable NOT to be called")
+	}
+	if runtimeAddBindingCalled {
+		t.Fatalf("expected Runtime.addBinding NOT to be called")
+	}
 	if createdWorldFrame != "frame-iso-1" || createdWorldName != isolatedWorldName {
 		t.Fatalf("unexpected isolated world creation: frame=%q name=%q", createdWorldFrame, createdWorldName)
-	}
-	if bindingName != "__qdgo_cdp_call" || bindingWorldName != isolatedWorldName {
-		t.Fatalf("unexpected binding registration: name=%q world=%q", bindingName, bindingWorldName)
 	}
 	if userScriptContextID != 99 {
 		t.Fatalf("expected user script to run in contextId=99, got %d", userScriptContextID)
