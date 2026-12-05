@@ -35,6 +35,7 @@ import { api, CookieSource, Env, formatSaveError, Profile, TLSProfileInfo } from
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
+import DirtyDialogTitle from "../components/DirtyDialogTitle";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 interface ProfileForm {
@@ -80,7 +81,7 @@ export default function Profiles() {
   const [envs, setEnvs] = useState<Env[]>(() => initialCached?.envs ?? []);
   const [tlsProfiles, setTlsProfiles] = useState<TLSProfileInfo[]>(() => initialCached?.tlsProfiles ?? []);
   const hasLoadedRef = useRef(Boolean(initialCached));
-  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<ProfileForm>(emptyProfile);
+  const { setOpen, form, setForm, openWith, isDirty, dialogProps } = useDirtyFormDialog<ProfileForm>(emptyProfile);
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -464,7 +465,7 @@ export default function Profiles() {
       </Card>
 
       <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
-        <DialogTitle>{form.id ? "Edit Profile" : "Create Profile"}</DialogTitle>
+        <DirtyDialogTitle isDirty={isDirty}>{form.id ? "Edit Profile" : "Create Profile"}</DirtyDialogTitle>
         <DialogContent>
           <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy

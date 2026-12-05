@@ -20,6 +20,7 @@ import {
 } from "@mui/material";
 import { api, ApiError, formatSaveError, QDImportResult, Template } from "../api/client";
 import { makeDirtyDialogProps } from "../utils/dirtyDialog";
+import DirtyDialogTitle from "./DirtyDialogTitle";
 import TextFieldWithCopy from "./TextFieldWithCopy";
 
 export interface TemplateForm {
@@ -155,7 +156,7 @@ export default function TemplateFormDialog({
       fullScreen={isMobile}
       sx={{ zIndex: (theme) => theme.zIndex.modal + 1 }}
     >
-      <DialogTitle>{form.id ? `Edit Template #${form.id}` : "Create Template"}</DialogTitle>
+      <DirtyDialogTitle isDirty={isDirty}>{form.id ? `Edit Template #${form.id}` : "Create Template"}</DirtyDialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ mt: 1 }}>
           {importNotice?.broken && (

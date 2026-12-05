@@ -30,6 +30,7 @@ import { api, Assertion, formatSaveError } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
+import DirtyDialogTitle from "../components/DirtyDialogTitle";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 interface AssertionForm {
@@ -65,7 +66,7 @@ export default function Assertions() {
   );
   const [assertions, setAssertions] = useState<Assertion[]>(() => initialCached?.assertions ?? []);
   const hasLoadedRef = useRef(Boolean(initialCached));
-  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<AssertionForm>(emptyAssertion);
+  const { setOpen, form, setForm, openWith, isDirty, dialogProps } = useDirtyFormDialog<AssertionForm>(emptyAssertion);
   const [deleteTarget, setDeleteTarget] = useState<Assertion | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -309,7 +310,7 @@ export default function Assertions() {
       </Card>
 
       <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
-        <DialogTitle>{form.id ? "Edit Assertion" : "Create Assertion"}</DialogTitle>
+        <DirtyDialogTitle isDirty={isDirty}>{form.id ? "Edit Assertion" : "Create Assertion"}</DirtyDialogTitle>
         <DialogContent>
           <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy

@@ -33,6 +33,7 @@ import { api, Env, formatSaveError } from "../api/client";
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
+import DirtyDialogTitle from "../components/DirtyDialogTitle";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 interface VarRow {
@@ -67,7 +68,7 @@ export default function Envs() {
   );
   const [envs, setEnvs] = useState<Env[]>(() => initialCached?.envs ?? []);
   const hasLoadedRef = useRef(Boolean(initialCached));
-  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<EnvForm>(emptyEnv);
+  const { setOpen, form, setForm, openWith, isDirty, dialogProps } = useDirtyFormDialog<EnvForm>(emptyEnv);
   const [showValues, setShowValues] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Env | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -354,7 +355,7 @@ export default function Envs() {
       </Card>
 
       <Dialog {...dialogProps} maxWidth="md" fullWidth fullScreen={isMobile}>
-        <DialogTitle>{form.id ? "Edit Env" : "Create Env"}</DialogTitle>
+        <DirtyDialogTitle isDirty={isDirty}>{form.id ? "Edit Env" : "Create Env"}</DirtyDialogTitle>
         <DialogContent sx={{ px: { xs: 2, sm: 3 } }}>
           <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy

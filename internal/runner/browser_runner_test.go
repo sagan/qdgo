@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -381,6 +382,12 @@ func TestRealBrowserSPANetworkIdleAndMaxWait(t *testing.T) {
 			return
 		}
 		defer conn.Close()
+		var writeMu sync.Mutex
+		writeJSON := func(v any) {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.WriteJSON(v)
+		}
 
 		for {
 			_, data, err := conn.ReadMessage()
@@ -398,7 +405,7 @@ func TestRealBrowserSPANetworkIdleAndMaxWait(t *testing.T) {
 			}
 			sendResult := func(res any) {
 				b, _ := json.Marshal(res)
-				_ = conn.WriteJSON(map[string]any{
+				writeJSON(map[string]any{
 					"id":        req.ID,
 					"sessionId": req.SessionID,
 					"result":    json.RawMessage(b),
@@ -406,7 +413,7 @@ func TestRealBrowserSPANetworkIdleAndMaxWait(t *testing.T) {
 			}
 			sendEvent := func(method string, params any) {
 				b, _ := json.Marshal(params)
-				_ = conn.WriteJSON(map[string]any{
+				writeJSON(map[string]any{
 					"method":    method,
 					"sessionId": req.SessionID,
 					"params":    json.RawMessage(b),
@@ -667,6 +674,12 @@ func TestRealBrowserDebugScreenshotLifecycle(t *testing.T) {
 			return
 		}
 		defer conn.Close()
+		var writeMu sync.Mutex
+		writeJSON := func(v any) {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.WriteJSON(v)
+		}
 
 		for {
 			_, data, err := conn.ReadMessage()
@@ -684,7 +697,7 @@ func TestRealBrowserDebugScreenshotLifecycle(t *testing.T) {
 			}
 			sendResult := func(res any) {
 				b, _ := json.Marshal(res)
-				_ = conn.WriteJSON(map[string]any{
+				writeJSON(map[string]any{
 					"id":        req.ID,
 					"sessionId": req.SessionID,
 					"result":    json.RawMessage(b),
@@ -692,7 +705,7 @@ func TestRealBrowserDebugScreenshotLifecycle(t *testing.T) {
 			}
 			sendEvent := func(method string, params any) {
 				b, _ := json.Marshal(params)
-				_ = conn.WriteJSON(map[string]any{
+				writeJSON(map[string]any{
 					"method":    method,
 					"sessionId": req.SessionID,
 					"params":    json.RawMessage(b),

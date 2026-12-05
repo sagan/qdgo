@@ -11,7 +11,7 @@
 
 ## 2. Global Execution Queue & Concurrency
 
-All task executions—whether triggered by cron, manual run, batch run, or MCP—pass through a global bounded execution queue in `Runner`.
+Batch task executions triggered by cron or frontend "Run All" go through a global bounded execution queue in `Runner`. Single manual or MCP—pass task execution is always proceeded immediately.
 
 - **Global Concurrency Limit (`max_concurrent_tasks`)**: Configurable in **Settings → General** (default: `20`, minimum: `1`).
   - Updating `max_concurrent_tasks` takes effect immediately without restarting `qdgo`.
@@ -24,6 +24,7 @@ All task executions—whether triggered by cron, manual run, batch run, or MCP�
 ## 3. Saved Filters (Tasks Page)
 
 When managing many tasks, you can save any combination of search text, tag, status, or view filters on the **Tasks** page as a **Saved Filter**:
+
 - Click **Save Filter** on the Tasks toolbar to persist the current query string under a custom name in SQLite.
 - Saved Filters appear as quick-select chips above the task list for one-click filtering, and can be deleted at any time.
 - Also manageable via MCP (`list_saved_filters`, `create_saved_filter`, `delete_saved_filter`).
@@ -48,5 +49,6 @@ When managing many tasks, you can save any combination of search text, tag, stat
 ## 5. Telegram Notifications
 
 Configure **Telegram Bot Token**, **Chat ID**, and **Notify Mode** (`on_failure`, `always`, or `never`) in **Settings → Notifications**:
+
 - Individual tasks can override the global mode via `notify_policy` (`inherit`, `always`, `on_failure`, `never`).
 - Use **Test Telegram** in Settings (or `test_telegram` via MCP) to verify delivery.

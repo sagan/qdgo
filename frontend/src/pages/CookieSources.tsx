@@ -47,6 +47,7 @@ import { api, CloudCookieSlotSummary, CookieSource, CookieStoreEntry, formatSave
 import { pageCache, useNavigationCache } from "../utils/pageCache";
 import { loadWithSwr, readApiCache } from "../utils/apiCache";
 import { useDirtyFormDialog } from "../utils/dirtyDialog";
+import DirtyDialogTitle from "../components/DirtyDialogTitle";
 import TextFieldWithCopy from "../components/TextFieldWithCopy";
 
 interface CSForm {
@@ -164,7 +165,7 @@ export default function CookieSources() {
   );
   const [sources, setSources] = useState<CookieSource[]>(() => initialCached?.sources ?? []);
   const hasLoadedRef = useRef(Boolean(initialCached));
-  const { setOpen, form, setForm, openWith, dialogProps } = useDirtyFormDialog<CSForm>(emptyCS);
+  const { setOpen, form, setForm, openWith, isDirty, dialogProps } = useDirtyFormDialog<CSForm>(emptyCS);
   const [deleteTarget, setDeleteTarget] = useState<CookieSource | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -611,7 +612,7 @@ export default function CookieSources() {
 
       {/* Add / Edit Cookie Source */}
       <Dialog {...dialogProps} maxWidth="sm" fullWidth fullScreen={isMobile}>
-        <DialogTitle>{form.id ? "Edit Cookie Source" : "Create Cookie Source"}</DialogTitle>
+        <DirtyDialogTitle isDirty={isDirty}>{form.id ? "Edit Cookie Source" : "Create Cookie Source"}</DirtyDialogTitle>
         <DialogContent>
           <Stack spacing={1} sx={{ mt: 1 }}>
             <TextFieldWithCopy

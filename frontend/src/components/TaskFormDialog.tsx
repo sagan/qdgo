@@ -11,7 +11,6 @@ import {
   Dialog,
   DialogActions,
   DialogContent,
-  DialogTitle,
   FormControl,
   FormControlLabel,
   InputLabel,
@@ -28,6 +27,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { api, Assertion, formatSaveError, Profile, Task, Template } from "../api/client";
 import { makeDirtyDialogProps } from "../utils/dirtyDialog";
 import { parseDotEnv, parseTemplateParams, updateDotEnvVar } from "../utils/templateParams";
+import DirtyDialogTitle from "./DirtyDialogTitle";
 import TextFieldWithCopy from "./TextFieldWithCopy";
 
 export interface TaskForm {
@@ -254,15 +254,17 @@ export default function TaskFormDialog({
     }
   };
 
+  const isDirty = isFormFieldsDirty || tagInput !== "";
+
   return (
     <Dialog
       open={open}
-      {...makeDirtyDialogProps(isFormFieldsDirty || tagInput !== "", onClose)}
+      {...makeDirtyDialogProps(isDirty, onClose)}
       maxWidth="sm"
       fullWidth
       fullScreen={isMobile}
     >
-      <DialogTitle>{form.id ? "Edit Task #" + form.id : "Create Task"}</DialogTitle>
+      <DirtyDialogTitle isDirty={isDirty}>{form.id ? "Edit Task #" + form.id : "Create Task"}</DirtyDialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ mt: 1 }}>
           <FormControl fullWidth>
