@@ -1284,22 +1284,43 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, fram
 	var scriptResultJSON string
 	var retVal any
 	if len(scriptEvalRes.Result.Value) > 0 {
-		var compactBuf bytes.Buffer
-		if json.Compact(&compactBuf, scriptEvalRes.Result.Value) == nil {
-			scriptResultJSON = compactBuf.String()
-		} else {
-			scriptResultJSON = strings.TrimSpace(string(scriptEvalRes.Result.Value))
-		}
+		scriptResultJSON = compactUnescapedJSON(scriptEvalRes.Result.Value)
 		_ = json.Unmarshal(scriptEvalRes.Result.Value, &retVal)
 	} else if scriptEvalRes.Result.Type != "" && scriptEvalRes.Result.Type != "undefined" && scriptEvalRes.Result.Description != "" {
-		if b, mErr := json.Marshal(scriptEvalRes.Result.Description); mErr == nil {
-			scriptResultJSON = string(b)
-		}
+		scriptResultJSON = marshalUnescapedJSON(scriptEvalRes.Result.Description)
 		retVal = scriptEvalRes.Result.Description
 	}
 
 	ev := evalAnyReturnValue(retVal)
 	return &ev, scriptResultJSON, nil
+}
+
+// compactUnescapedJSON re-serializes JSON with UseNumber and SetEscapeHTML(false)
+// so CDP \uXXXX escapes (such as CJK characters) render as readable UTF-8 in logs.
+func compactUnescapedJSON(raw json.RawMessage) string {
+	var val any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&val); err == nil {
+		if out := marshalUnescapedJSON(val); out != "" {
+			return out
+		}
+	}
+	var compactBuf bytes.Buffer
+	if json.Compact(&compactBuf, raw) == nil {
+		return compactBuf.String()
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func marshalUnescapedJSON(val any) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(val) != nil {
+		return ""
+	}
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 type cdpExceptionDetails struct {

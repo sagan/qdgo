@@ -1628,3 +1628,12 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 		t.Fatalf("unexpected injected process.env expression: %q", injectedProcessEnvExpr)
 	}
 }
+
+func TestCompactUnescapedJSON(t *testing.T) {
+	raw := json.RawMessage(`{"log": "\n                \u4eca\u65e5\u7b7e\u5230\u83b7\u5f97\u9e21\u817f5\u4e2a\uff0c\u5f53\u524d\u6392\u540d\u7b2c7186\n              ", "n": 1000000, "html": "<a&b>"}`)
+	got := compactUnescapedJSON(raw)
+	want := `{"html":"<a&b>","log":"\n                今日签到获得鸡腿5个，当前排名第7186\n              ","n":1000000}`
+	if got != want {
+		t.Fatalf("compactUnescapedJSON mismatch:\n got: %s\nwant: %s", got, want)
+	}
+}
