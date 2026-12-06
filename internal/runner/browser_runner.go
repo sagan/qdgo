@@ -346,9 +346,10 @@ func (r *Runner) runRealBrowserTask(
 	task store.Task,
 	profile store.Profile,
 	cookieRes resolvedCookies,
-	localStorageEnv string,
+	envVars map[string]string,
 	debugEnabled bool,
 ) (statusCode int, headersText string, respText string, scriptEval *jsReturnEval, scriptResultJSON string, debugLog string, screenshotData []byte, err error) {
+	localStorageEnv := envVars[localStorageEnvKey]
 	timeout := task.TimeoutSeconds
 	if timeout <= 0 {
 		timeout = 30
@@ -807,8 +808,9 @@ func (r *Runner) runRealBrowserTask(
 
 	if !redirectStopped {
 		if strings.TrimSpace(task.Script) != "" {
+			processEnv := buildRealBrowserProcessEnv(envVars, task, profile)
 			var scriptErr error
-			scriptEval, scriptResultJSON, scriptErr = evalRealBrowserScript(runCtx, cdp, sid, navRes.FrameID, task.Script)
+			scriptEval, scriptResultJSON, scriptErr = evalRealBrowserScript(runCtx, cdp, sid, navRes.FrameID, task.Script, processEnv)
 			if scriptErr != nil {
 				if debugEnabled {
 					debugLog = formatRealBrowserDebugLog(cdpURL, method, task.URL, cookieRes.Count, proxyServer, ua, extraHeaders, statusCode, mimeType, isHTML, headersText, respText, scriptResultJSON)
@@ -1140,7 +1142,23 @@ const isolatedWorldBootstrapJS = `(() => {
   globalThis.sleep = sleep;
 })();`
 
-func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, frameID string, script string) (*jsReturnEval, string, error) {
+func buildRealBrowserProcessEnv(envVars map[string]string, task store.Task, profile store.Profile) map[string]string {
+	merged := make(map[string]string, len(envVars)+8)
+	for k, v := range envVars {
+		merged[k] = v
+	}
+	merged["PROFILE_ID"] = fmt.Sprintf("%d", profile.ID)
+	merged["PROFILE_NAME"] = profile.Name
+	merged["PROFILE_TLS"] = profile.TLSProfile
+	merged["PROFILE_USER_AGENT"] = profile.UserAgent
+	merged["PROFILE_ACCEPT_LANGUAGE"] = profile.AcceptLanguage
+	merged["TASK_ID"] = fmt.Sprintf("%d", task.ID)
+	merged["TASK_NAME"] = task.Name
+	merged["TASK_URL"] = task.URL
+	return merged
+}
+
+func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, frameID string, script string, processEnv map[string]string) (*jsReturnEval, string, error) {
 	if frameID == "" {
 		var treeRes struct {
 			FrameTree struct {
@@ -1174,6 +1192,22 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, fram
 	}
 	if bootRes.ExceptionDetails != nil {
 		return nil, "", fmt.Errorf("browser script error: bootstrap isolated world: %s", formatCDPException(bootRes.ExceptionDetails))
+	}
+	envJSON, err := json.Marshal(processEnv)
+	if err != nil {
+		return nil, "", fmt.Errorf("browser script error: marshal process.env: %w", err)
+	}
+	var envBootRes struct {
+		ExceptionDetails *cdpExceptionDetails `json:"exceptionDetails"`
+	}
+	if err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"contextId":  isoRes.ExecutionContextID,
+		"expression": fmt.Sprintf("globalThis.process = globalThis.process || {}; globalThis.process.env = %s;", string(envJSON)),
+	}, &envBootRes); err != nil {
+		return nil, "", fmt.Errorf("browser script error: inject process.env: %w", err)
+	}
+	if envBootRes.ExceptionDetails != nil {
+		return nil, "", fmt.Errorf("browser script error: inject process.env: %s", formatCDPException(envBootRes.ExceptionDetails))
 	}
 
 	evalCtx, evalCancel := context.WithCancel(ctx)
@@ -1231,7 +1265,7 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, fram
 		} `json:"result"`
 		ExceptionDetails *cdpExceptionDetails `json:"exceptionDetails"`
 	}
-	err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+	err = cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
 		"contextId":     isoRes.ExecutionContextID,
 		"expression":    script,
 		"awaitPromise":  true,

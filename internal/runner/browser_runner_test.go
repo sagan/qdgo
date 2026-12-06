@@ -1138,7 +1138,7 @@ func TestRealBrowserURLScriptExecution(t *testing.T) {
 					sendResult(map[string]any{"result": map[string]any{"type": "string", "value": "<html><body>CheckedInOK</body></html>"}})
 					continue
 				}
-				if strings.Contains(p.Expression, "__qdgo_next_request") || strings.Contains(p.Expression, "__qdgo_cdp_resolve") {
+				if strings.Contains(p.Expression, "__qdgo_next_request") || strings.Contains(p.Expression, "__qdgo_cdp_resolve") || strings.HasPrefix(p.Expression, "globalThis.process = globalThis.process || {}") {
 					if p.Expression == "globalThis.__qdgo_next_request()" {
 						// Hold open until connection closes or context cancels; do not reply immediately.
 						continue
@@ -1361,6 +1361,7 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 	var mainWorldEvalExpr string
 	var resolvedCalls []string
 	var nextReqCount int
+	var injectedProcessEnvExpr string
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1496,6 +1497,13 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 					sendResult(map[string]any{"result": map[string]any{"type": "undefined"}})
 					continue
 				}
+				if strings.HasPrefix(p.Expression, "globalThis.process = globalThis.process || {}") {
+					mu.Lock()
+					injectedProcessEnvExpr = p.Expression
+					mu.Unlock()
+					sendResult(map[string]any{"result": map[string]any{"type": "undefined"}})
+					continue
+				}
 				if strings.HasPrefix(p.Expression, "globalThis.__qdgo_cdp_resolve(") {
 					mu.Lock()
 					resolvedCalls = append(resolvedCalls, p.Expression)
@@ -1554,7 +1562,17 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 	cfg.BrowserCDPURL = srvURL
 	_ = st.SaveSettings(cfg)
 
-	prof := store.Profile{Name: "p-iso", TLSProfile: "chrome_146"}
+	env := store.Env{
+		Name: "iso-env",
+		Vars: map[string]string{
+			"SHARED":   "from-profile",
+			"OVERRIDE": "from-profile",
+		},
+	}
+	if err := st.CreateEnv(&env); err != nil {
+		t.Fatal(err)
+	}
+	prof := store.Profile{Name: "p-iso", TLSProfile: "chrome_146", EnvID: &env.ID}
 	if err := st.CreateProfile(&prof); err != nil {
 		t.Fatal(err)
 	}
@@ -1563,6 +1581,7 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 		TaskType:    "url",
 		ProfileID:   prof.ID,
 		URL:         "https://app.example.com/",
+		Env:         "OVERRIDE=from-task\nTASK_ONLY=yes",
 		RealBrowser: true,
 		Script:      `(async () => { await Input.dispatchMouseEvent({ type: "mousePressed", x: 10, y: 20, button: "left" }); const tok = await cdpEval("window.__APP_STATE__.token"); return { ok: true, tok }; })()`,
 	}
@@ -1601,5 +1620,11 @@ func TestRealBrowserIsolatedWorldAndBindings(t *testing.T) {
 	}
 	if len(resolvedCalls) != 2 {
 		t.Fatalf("expected 2 resolved binding callbacks, got %d: %v", len(resolvedCalls), resolvedCalls)
+	}
+	if !strings.Contains(injectedProcessEnvExpr, `"SHARED":"from-profile"`) ||
+		!strings.Contains(injectedProcessEnvExpr, `"OVERRIDE":"from-task"`) ||
+		!strings.Contains(injectedProcessEnvExpr, `"TASK_ONLY":"yes"`) ||
+		!strings.Contains(injectedProcessEnvExpr, `"URL":"https://app.example.com/"`) {
+		t.Fatalf("unexpected injected process.env expression: %q", injectedProcessEnvExpr)
 	}
 }

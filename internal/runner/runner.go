@@ -639,7 +639,7 @@ func (r *Runner) runTaskDirect(ctx context.Context, taskID int64, triggeredBy st
 		if cdpURL == "" {
 			return finalize("failed", 0, cookiesUsed, "real browser mode requires browser_cdp_url to be configured in Settings", "", "")
 		}
-		statusCode, headersText, respText, scriptEval, scriptResultJSON, debugLog, screenshotData, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, envVars[localStorageEnvKey], debugEnabled)
+		statusCode, headersText, respText, scriptEval, scriptResultJSON, debugLog, screenshotData, err = r.runRealBrowserTask(ctx, cdpURL, resolvedTask, resolvedProfile, cookieRes, envVars, debugEnabled)
 		if scriptResultJSON != "" {
 			if respText != "" {
 				snippet = truncateSnippet("[Script Result]\n"+scriptResultJSON+"\n\n[Response]\n"+respText, 1000)
