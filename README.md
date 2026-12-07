@@ -2,6 +2,13 @@
 
 A self-hosted scheduled HTTP, JavaScript, and browser automation/check-in runner with an embedded Web UI, SQLite persistence, TLS fingerprinting, cookie management, AI-powered OCR, Telegram notifications, and a built-in MCP server. Inspired by [qd-today/qd](https://github.com/qd-today/qd).
 
+<details>
+<summary>Screenshot</summary>
+
+![Tasks](./docs/screenshots/tasks.png)
+
+</details>
+
 ## Highlights
 
 - **Multiple Execution Engines**:
@@ -53,11 +60,11 @@ docker run -d \
 
 ## Docs
 
-| Document | Description |
-| --- | --- |
-| [Task Runners](docs/task-runners.md) | `url` tasks, embedded `goja` JS runtime, Full Runtime (Bun), npm dependencies, and return conventions |
-| [Browser & AI OCR](docs/browser-and-ocr.md) | Real Browser (`real_browser`), Virtual CDP Proxy (`CDP_URL`), debug screenshots, and AI OCR (`OCR_URL`) |
-| [Templates & Cookies](docs/templates-and-cookies.md) | Profiles, Cookie Store, CloudCookie slots, per-task cookie cache, Envs, Assertions, and QD HAR Importer |
-| [Scheduling & Operations](docs/scheduling-and-operations.md) | Cron syntax, global queue concurrency, retries, saved filters, log retention, DB vacuum, and Telegram notifications |
-| [MCP & Authentication](docs/mcp-and-api.md) | Built-in Streamable HTTP MCP server (`/mcp`), Admin & MCP tokens, and available MCP tools |
-| [Deployment & Development](docs/deployment-and-development.md) | Docker Compose (`latest` / `latest-full`), building from source, and release workflow |
+| Document                                                       | Description                                                                                                         |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| [Task Runners](docs/task-runners.md)                           | `url` tasks, embedded `goja` JS runtime, Full Runtime (Bun), npm dependencies, and return conventions               |
+| [Browser & AI OCR](docs/browser-and-ocr.md)                    | Real Browser (`real_browser`), Virtual CDP Proxy (`CDP_URL`), debug screenshots, and AI OCR (`OCR_URL`)             |
+| [Templates & Cookies](docs/templates-and-cookies.md)           | Profiles, Cookie Store, CloudCookie slots, per-task cookie cache, Envs, Assertions, and QD HAR Importer             |
+| [Scheduling & Operations](docs/scheduling-and-operations.md)   | Cron syntax, global queue concurrency, retries, saved filters, log retention, DB vacuum, and Telegram notifications |
+| [MCP & Authentication](docs/mcp-and-api.md)                    | Built-in Streamable HTTP MCP server (`/mcp`), Admin & MCP tokens, and available MCP tools                           |
+| [Deployment & Development](docs/deployment-and-development.md) | Docker Compose (`latest` / `latest-full`), building from source, and release workflow                               |
