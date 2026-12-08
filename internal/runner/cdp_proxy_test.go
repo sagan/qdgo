@@ -527,3 +527,214 @@ func TestVirtualCDPProxyLocalStorageInjectAndCollect(t *testing.T) {
 		t.Fatalf("expected 2 DOMStorage queries, got %d (%v)", queriesCount, domQueries)
 	}
 }
+
+func TestVirtualCDPProxyInjectsBaseDomainCookiesPerSite(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cs := store.CookieSource{Name: "cs-multi", Type: "cookie_store"}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []*store.CookieStoreEntry{
+		{
+			CookieSourceID: cs.ID,
+			Domain:         ".example.com",
+			Path:           "/api/v1",
+			Name:           "ex_api",
+			Value:          "ex-val",
+		},
+		{
+			CookieSourceID: cs.ID,
+			Domain:         "api.example.com",
+			Path:           "/api/v1",
+			Name:           "ex_sub",
+			Value:          "sub-val",
+			HostOnly:       true,
+			Secure:         true,
+		},
+		{
+			CookieSourceID: cs.ID,
+			Domain:         ".other.co.uk",
+			Path:           "/admin",
+			Name:           "other_uk",
+			Value:          "uk-val",
+		},
+	} {
+		if err := st.UpsertCookieStoreEntry(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prof := store.Profile{
+		Name:                  "p-multi",
+		TLSProfile:            "chrome_146",
+		DefaultCookieSourceID: &cs.ID,
+	}
+	if err := st.CreateProfile(&prof); err != nil {
+		t.Fatal(err)
+	}
+	task := store.Task{
+		Name:        "t-multi",
+		TaskType:    "js",
+		FullRuntime: true,
+		ProfileID:   prof.ID,
+	}
+
+	var (
+		mu             sync.Mutex
+		setCookiesReqs [][]map[string]any
+	)
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *fhttp.Request) bool { return true }}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamBaseURL := "http://" + ln.Addr().String()
+	upstreamWSURL := "ws://" + ln.Addr().String() + "/devtools/browser/upstream-multi"
+
+	upstreamMux := fhttp.NewServeMux()
+	upstreamMux.HandleFunc("/json/version", func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Browser":              "Chrome/146.0",
+			"webSocketDebuggerUrl": upstreamWSURL,
+		})
+	})
+	upstreamMux.HandleFunc("/devtools/browser/upstream-multi", func(w fhttp.ResponseWriter, r *fhttp.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req cdpRequest
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			switch req.Method {
+			case "Target.createBrowserContext":
+				_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{"browserContextId": "ctx-multi"}})
+			case "Target.setAutoAttach":
+				_ = conn.WriteJSON(map[string]any{
+					"method": "Target.attachedToTarget",
+					"params": map[string]any{
+						"sessionId": "sess-multi-1",
+						"targetInfo": map[string]any{
+							"targetId":         "tgt-multi-1",
+							"type":             "page",
+							"browserContextId": "ctx-multi",
+						},
+					},
+				})
+				_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+			case "Network.setCookies":
+				var p struct {
+					Cookies []map[string]any `json:"cookies"`
+				}
+				if b, err := json.Marshal(req.Params); err == nil {
+					_ = json.Unmarshal(b, &p)
+				}
+				mu.Lock()
+				setCookiesReqs = append(setCookiesReqs, p.Cookies)
+				mu.Unlock()
+				_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+			default:
+				_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+			}
+		}
+	})
+	upstreamSrv := &fhttp.Server{Handler: upstreamMux}
+	go func() { _ = upstreamSrv.Serve(ln) }()
+	defer upstreamSrv.Close()
+
+	r := NewRunner(st, nil)
+	jar, _ := cookiejar.New(nil)
+	cm := newCookieMatcher(r, task, prof, jar)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	proxy, err := startVirtualCDPProxy(ctx, upstreamBaseURL, prof, cm, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+
+	verResp, err := http.Get(proxy.BaseURL() + "/json/version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verResp.Body.Close()
+	var verInfo struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	if err := json.NewDecoder(verResp.Body).Decode(&verInfo); err != nil {
+		t.Fatal(err)
+	}
+
+	clientConn, _, err := websocket.DefaultDialer.DialContext(ctx, verInfo.WebSocketDebuggerURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientConn.Close()
+
+	sendAndWait := func(id int64, payload map[string]any) {
+		payload["id"] = id
+		if err := clientConn.WriteJSON(payload); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			_, data, err := clientConn.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var msg cdpMessage
+			if json.Unmarshal(data, &msg) == nil && msg.ID == id {
+				return
+			}
+		}
+	}
+
+	sendAndWait(1, map[string]any{
+		"method": "Target.setAutoAttach",
+		"params": map[string]any{"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true},
+	})
+
+	// Navigate to https://www.example.com/ -> should inject ex_api and ex_sub, NOT other_uk.
+	sendAndWait(2, map[string]any{
+		"sessionId": "sess-multi-1",
+		"method":    "Page.navigate",
+		"params":    map[string]any{"url": "https://www.example.com/"},
+	})
+	// Navigating to another subdomain of example.com should not re-inject example.com cookies.
+	sendAndWait(3, map[string]any{
+		"sessionId": "sess-multi-1",
+		"method":    "Page.navigate",
+		"params":    map[string]any{"url": "https://app.example.com/dashboard"},
+	})
+	// Navigating to https://sub.other.co.uk/ -> should inject other_uk.
+	sendAndWait(4, map[string]any{
+		"sessionId": "sess-multi-1",
+		"method":    "Page.navigate",
+		"params":    map[string]any{"url": "https://sub.other.co.uk/"},
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(setCookiesReqs) != 2 {
+		t.Fatalf("expected 2 Network.setCookies calls (one per base domain), got %d: %+v", len(setCookiesReqs), setCookiesReqs)
+	}
+	if len(setCookiesReqs[0]) != 2 {
+		t.Fatalf("expected 2 cookies for example.com, got %+v", setCookiesReqs[0])
+	}
+	if len(setCookiesReqs[1]) != 1 || setCookiesReqs[1][0]["name"] != "other_uk" {
+		t.Fatalf("expected only other_uk for other.co.uk, got %+v", setCookiesReqs[1])
+	}
+}

@@ -820,7 +820,7 @@ func selectCloudCookieSlot(slots []cloudcookie.SlotSummary, lastSlot uint32, rot
 	return slots[0].Slot
 }
 
-func selectBestSlotForURL(ctx context.Context, cc *cloudcookie.Client, slots []cloudcookie.SlotSummary, targetURL string) (*cloudcookie.SlotDataPayload, error) {
+func selectBestSlotForURL(ctx context.Context, cc *cloudcookie.Client, slots []cloudcookie.SlotSummary, targetURL string, baseDomainMatch bool) (*cloudcookie.SlotDataPayload, error) {
 	if len(slots) == 0 {
 		return nil, fmt.Errorf("no active cookie slots found in CloudCookie")
 	}
@@ -851,9 +851,13 @@ func selectBestSlotForURL(ctx context.Context, cc *cloudcookie.Client, slots []c
 			if payload.Slot == 0 {
 				payload.Slot = summary.Slot
 			}
+			score := cloudcookie.ScoreSlotCookiesForURL(payload, targetURL, summary.UpdatedAt)
+			if baseDomainMatch {
+				score = cloudcookie.ScoreSlotCookiesForBaseDomain(payload, targetURL, summary.UpdatedAt)
+			}
 			results[idx] = slotFetchResult{
 				payload: payload,
-				score:   cloudcookie.ScoreSlotCookiesForURL(payload, targetURL, summary.UpdatedAt),
+				score:   score,
 			}
 		}(i, s)
 	}
@@ -928,7 +932,7 @@ func (r *Runner) resetCloudCookieClientCache() {
 	r.ccMu.Unlock()
 }
 
-func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store.Task, cs store.CookieSource, targetURL string) (*cloudcookie.SlotDataPayload, bool, error) {
+func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store.Task, cs store.CookieSource, targetURL string, baseDomainMatch bool) (*cloudcookie.SlotDataPayload, bool, error) {
 	if cs.Slot == -1 {
 		var lastSlot uint32
 		var rotate bool
@@ -969,7 +973,7 @@ func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store
 
 		// Initial run (no remembered slot yet): pick the slot with the newest matching cookies for targetURL.
 		if lastSlot == 0 {
-			payload, err := selectBestSlotForURL(ctx, cc, slots, targetURL)
+			payload, err := selectBestSlotForURL(ctx, cc, slots, targetURL, baseDomainMatch)
 			if err != nil {
 				return nil, false, err
 			}
@@ -999,7 +1003,7 @@ func (r *Runner) loadCloudCookiePayloadWithCache(ctx context.Context, task store
 		if err != nil {
 			return nil, false, err
 		}
-		payload, err := selectBestSlotForURL(ctx, cc, slots, targetURL)
+		payload, err := selectBestSlotForURL(ctx, cc, slots, targetURL, baseDomainMatch)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1097,6 +1101,19 @@ func (r *Runner) saveTaskCookieCache(taskID int64, cookieSourceID int64, payload
 	_ = r.store.SetTaskCookieCache(taskID, cookieSourceID, string(b))
 }
 
+func matchResolvedCookies(payload *cloudcookie.SlotDataPayload, rawURL string, baseDomainOnly, ignoreExpiration bool) ([]cloudcookie.SerializedCookie, error) {
+	if baseDomainOnly {
+		if ignoreExpiration {
+			return cloudcookie.MatchCookiesForBaseDomainIgnoreExpiration(payload, rawURL)
+		}
+		return cloudcookie.MatchCookiesForBaseDomain(payload, rawURL)
+	}
+	if ignoreExpiration {
+		return cloudcookie.MatchCookiesForURLIgnoreExpiration(payload, rawURL)
+	}
+	return cloudcookie.MatchCookiesForURL(payload, rawURL)
+}
+
 func (r *Runner) resolveCookies(ctx context.Context, task store.Task, rawURL string, profile store.Profile) (resolvedCookies, error) {
 	csID := profile.DefaultCookieSourceID
 	if csID == nil || *csID <= 0 {
@@ -1142,7 +1159,7 @@ func (r *Runner) resolveCookies(ctx context.Context, task store.Task, rawURL str
 				ExpirationDate: expPtr,
 			})
 		}
-		matched, err := cloudcookie.MatchCookiesForURL(payload, rawURL)
+		matched, err := matchResolvedCookies(payload, rawURL, task.RealBrowser, false)
 		if err != nil {
 			return resolvedCookies{}, err
 		}
@@ -1152,16 +1169,11 @@ func (r *Runner) resolveCookies(ctx context.Context, task store.Task, rawURL str
 			Matched: matched,
 		}, nil
 	case "cloudcookie":
-		payload, fromCache, err := r.loadCloudCookiePayloadWithCache(ctx, task, cs, rawURL)
+		payload, fromCache, err := r.loadCloudCookiePayloadWithCache(ctx, task, cs, rawURL, task.RealBrowser)
 		if err != nil {
 			return resolvedCookies{}, err
 		}
-		var matched []cloudcookie.SerializedCookie
-		if fromCache {
-			matched, err = cloudcookie.MatchCookiesForURLIgnoreExpiration(payload, rawURL)
-		} else {
-			matched, err = cloudcookie.MatchCookiesForURL(payload, rawURL)
-		}
+		matched, err := matchResolvedCookies(payload, rawURL, task.RealBrowser, fromCache)
 		if err != nil {
 			return resolvedCookies{}, err
 		}

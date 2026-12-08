@@ -188,6 +188,14 @@ func seedJarFromPayload(jar http.CookieJar, payload *cloudcookie.SlotDataPayload
 }
 
 func (cm *cookieMatcher) ensureLoaded(ctx context.Context, targetURL string) error {
+	return cm.ensureLoadedWithOptions(ctx, targetURL, false)
+}
+
+func (cm *cookieMatcher) ensureLoadedForBaseDomain(ctx context.Context, targetURL string) error {
+	return cm.ensureLoadedWithOptions(ctx, targetURL, true)
+}
+
+func (cm *cookieMatcher) ensureLoadedWithOptions(ctx context.Context, targetURL string, baseDomainMatch bool) error {
 	cm.once.Do(func() {
 		if strings.TrimSpace(targetURL) == "" {
 			targetURL = cm.task.URL
@@ -253,7 +261,7 @@ func (cm *cookieMatcher) ensureLoaded(ctx context.Context, targetURL string) err
 			cm.hasCS = true
 			cm.payload = payload
 		case "cloudcookie":
-			payload, fromCache, err := cm.runner.loadCloudCookiePayloadWithCache(ctx, cm.task, cs, targetURL)
+			payload, fromCache, err := cm.runner.loadCloudCookiePayloadWithCache(ctx, cm.task, cs, targetURL, baseDomainMatch)
 			if err != nil {
 				cm.loadErr = err
 				return
@@ -274,6 +282,15 @@ func (cm *cookieMatcher) ensureLoaded(ctx context.Context, targetURL string) err
 	return cm.loadErr
 }
 
+func (cm *cookieMatcher) recordMatchedCookies(matched []cloudcookie.SerializedCookie) {
+	if !cm.isCloudCookie || cm.fromCache || len(matched) == 0 {
+		return
+	}
+	cm.mu.Lock()
+	cm.matchedCookies = append(cm.matchedCookies, matched...)
+	cm.mu.Unlock()
+}
+
 func (cm *cookieMatcher) recordMatchedForURL(rawURL string) {
 	if !cm.isCloudCookie || cm.fromCache || cm.payload == nil {
 		return
@@ -282,9 +299,7 @@ func (cm *cookieMatcher) recordMatchedForURL(rawURL string) {
 	if err != nil || len(matched) == 0 {
 		return
 	}
-	cm.mu.Lock()
-	cm.matchedCookies = append(cm.matchedCookies, matched...)
-	cm.mu.Unlock()
+	cm.recordMatchedCookies(matched)
 }
 
 type jsRunResult struct {

@@ -2,10 +2,13 @@ package cloudcookie
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 func NormalizeDomain(domain string) string {
@@ -19,18 +22,64 @@ func NormalizeDomain(domain string) string {
 	return d
 }
 
+// ExtractBaseDomain returns the registrable base domain (eTLD+1) for hostOrDomain
+// using the built-in Public Suffix List, falling back to the normalized hostname
+// for IP addresses, single-label hosts (e.g. localhost), or domains without an eTLD+1 match.
+func ExtractBaseDomain(hostOrDomain string) string {
+	trimmed := strings.Trim(strings.TrimSpace(strings.ToLower(hostOrDomain)), "[]")
+	if net.ParseIP(trimmed) != nil {
+		return trimmed
+	}
+	host := NormalizeDomain(hostOrDomain)
+	if host == "" {
+		return ""
+	}
+	if net.ParseIP(host) != nil {
+		return host
+	}
+	if etldPlusOne, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil && etldPlusOne != "" {
+		return etldPlusOne
+	}
+	return host
+}
+
+// ExtractBaseDomainFromURL parses rawURL and returns its registrable base domain.
+func ExtractBaseDomainFromURL(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return ExtractBaseDomain(parsed.Hostname())
+}
+
 // MatchCookiesForURL filters non-expired cookies matching the URL per RFC 6265.
 func MatchCookiesForURL(payload *SlotDataPayload, rawURL string) ([]SerializedCookie, error) {
-	return matchCookiesForURL(payload, rawURL, false)
+	return matchCookiesForURL(payload, rawURL, false, false)
 }
 
 // MatchCookiesForURLIgnoreExpiration filters cookies matching the URL per RFC 6265
 // without rejecting cookies whose ExpirationDate is in the past (e.g. cached cookies).
 func MatchCookiesForURLIgnoreExpiration(payload *SlotDataPayload, rawURL string) ([]SerializedCookie, error) {
-	return matchCookiesForURL(payload, rawURL, true)
+	return matchCookiesForURL(payload, rawURL, true, false)
 }
 
-func matchCookiesForURL(payload *SlotDataPayload, rawURL string, ignoreExpiration bool) ([]SerializedCookie, error) {
+// MatchCookiesForBaseDomain filters non-expired cookies belonging to the same registrable
+// base domain (eTLD+1) as rawURL, ignoring path, secure, and hostOnly attributes.
+func MatchCookiesForBaseDomain(payload *SlotDataPayload, rawURL string) ([]SerializedCookie, error) {
+	return matchCookiesForURL(payload, rawURL, false, true)
+}
+
+// MatchCookiesForBaseDomainIgnoreExpiration filters cookies belonging to the same registrable
+// base domain (eTLD+1) as rawURL without rejecting expired cookies or checking path/secure/hostOnly.
+func MatchCookiesForBaseDomainIgnoreExpiration(payload *SlotDataPayload, rawURL string) ([]SerializedCookie, error) {
+	return matchCookiesForURL(payload, rawURL, true, true)
+}
+
+func matchCookiesForURL(payload *SlotDataPayload, rawURL string, ignoreExpiration, baseDomainOnly bool) ([]SerializedCookie, error) {
 	if payload == nil {
 		return nil, fmt.Errorf("slot payload is nil")
 	}
@@ -50,19 +99,27 @@ func matchCookiesForURL(payload *SlotDataPayload, rawURL string, ignoreExpiratio
 	if reqPath == "" {
 		reqPath = "/"
 	}
+	targetBase := ExtractBaseDomain(host)
+	isIP := net.ParseIP(strings.Trim(strings.TrimSpace(parsed.Hostname()), "[]")) != nil
 
 	nowUnix := float64(time.Now().Unix())
 	var matched []SerializedCookie
 	for _, list := range payload.Cookies {
 		for _, c := range list {
-			if !domainMatchesURL(c, host) {
-				continue
-			}
-			if !pathMatches(c.Path, reqPath) {
-				continue
-			}
-			if c.Secure && scheme != "https" {
-				continue
+			if baseDomainOnly {
+				if !domainMatchesBaseDomain(c, host, targetBase, isIP) {
+					continue
+				}
+			} else {
+				if !domainMatchesURL(c, host) {
+					continue
+				}
+				if !pathMatches(c.Path, reqPath) {
+					continue
+				}
+				if c.Secure && scheme != "https" {
+					continue
+				}
 			}
 			if !ignoreExpiration && isExpired(c, nowUnix) {
 				continue
@@ -101,6 +158,20 @@ func domainMatchesURL(c SerializedCookie, host string) bool {
 		return host == cDomain
 	}
 	return host == cDomain || strings.HasSuffix(host, "."+cDomain)
+}
+
+func domainMatchesBaseDomain(c SerializedCookie, host, targetBase string, isIP bool) bool {
+	cDomain := NormalizeDomain(c.Domain)
+	if cDomain == "" {
+		return false
+	}
+	if isIP {
+		return cDomain == host
+	}
+	if targetBase == "" {
+		return false
+	}
+	return cDomain == targetBase || strings.HasSuffix(cDomain, "."+targetBase)
 }
 
 func pathMatches(cookiePath, reqPath string) bool {
@@ -201,6 +272,16 @@ func (s SlotCookieScore) BetterThan(other SlotCookieScore) bool {
 // RFC 6265 cookie matching and localStorage presence/freshness while deprioritizing
 // CDN/anti-bot cookies.
 func ScoreSlotCookiesForURL(payload *SlotDataPayload, rawURL string, summaryUpdatedAt int64) SlotCookieScore {
+	return scoreSlotCookies(payload, rawURL, summaryUpdatedAt, false)
+}
+
+// ScoreSlotCookiesForBaseDomain scores a slot payload for the given rawURL using non-expired
+// base-domain cookie matching (ignoring path/secure/hostOnly) and localStorage presence/freshness.
+func ScoreSlotCookiesForBaseDomain(payload *SlotDataPayload, rawURL string, summaryUpdatedAt int64) SlotCookieScore {
+	return scoreSlotCookies(payload, rawURL, summaryUpdatedAt, true)
+}
+
+func scoreSlotCookies(payload *SlotDataPayload, rawURL string, summaryUpdatedAt int64, baseDomainOnly bool) SlotCookieScore {
 	score := SlotCookieScore{
 		UpdatedAt: summaryUpdatedAt,
 	}
@@ -217,7 +298,15 @@ func ScoreSlotCookiesForURL(payload *SlotDataPayload, rawURL string, summaryUpda
 	if hasLocalStorage {
 		score.LocalStorageUpdatedAt = lsEntry.UpdatedAt
 	}
-	matched, err := MatchCookiesForURL(payload, rawURL)
+	var (
+		matched []SerializedCookie
+		err     error
+	)
+	if baseDomainOnly {
+		matched, err = MatchCookiesForBaseDomain(payload, rawURL)
+	} else {
+		matched, err = MatchCookiesForURL(payload, rawURL)
+	}
 	if err != nil {
 		return score
 	}

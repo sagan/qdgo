@@ -504,29 +504,7 @@ func (r *Runner) runRealBrowserTask(
 	}
 
 	// Inject cookies from profile's cookie source.
-	if len(cookieRes.Matched) > 0 {
-		cdpCookies := make([]map[string]any, 0, len(cookieRes.Matched))
-		for _, c := range cookieRes.Matched {
-			item := map[string]any{
-				"name":     c.Name,
-				"value":    c.Value,
-				"path":     c.Path,
-				"secure":   c.Secure,
-				"httpOnly": c.HTTPOnly,
-			}
-			if item["path"] == "" {
-				item["path"] = "/"
-			}
-			if c.HostOnly || strings.TrimSpace(c.Domain) == "" {
-				item["url"] = task.URL
-			} else {
-				item["domain"] = c.Domain
-			}
-			if !cookieRes.FromCache && !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
-				item["expires"] = *c.ExpirationDate
-			}
-			cdpCookies = append(cdpCookies, item)
-		}
+	if cdpCookies := buildCDPCookies(cookieRes.Matched, task.URL, cookieRes.FromCache); len(cdpCookies) > 0 {
 		if err := cdp.call(runCtx, sid, "Network.setCookies", map[string]any{
 			"cookies": cdpCookies,
 		}, nil); err != nil {

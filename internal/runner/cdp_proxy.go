@@ -187,8 +187,9 @@ type cdpProxySession struct {
 	proxyUser          string
 	proxyPass          string
 	proxyHasAuth       bool
-	cookiesInjected    atomic.Bool
-	cookiesInjectMu    sync.Mutex
+	cookiesInjected     atomic.Bool
+	cookiesInjectMu     sync.Mutex
+	injectedBaseDomains map[string]struct{}
 	firstTargetURLMu   sync.Mutex
 	firstTargetURL     string
 	firstPageSessionID string
@@ -436,49 +437,50 @@ func (s *cdpProxySession) configurePageSession(ctx context.Context, sessionID st
 	}
 }
 
-func buildCDPCookiesFromPayload(payload *cloudcookie.SlotDataPayload, fromCache bool) []map[string]any {
-	if payload == nil {
+func buildCDPCookies(cookies []cloudcookie.SerializedCookie, fallbackURL string, fromCache bool) []map[string]any {
+	if len(cookies) == 0 {
 		return nil
 	}
 	nowUnix := float64(time.Now().Unix())
-	var out []map[string]any
-	for _, list := range payload.Cookies {
-		for _, c := range list {
-			if c.Name == "" || c.Domain == "" {
-				continue
-			}
-			if !fromCache && !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 && *c.ExpirationDate <= nowUnix {
-				continue
-			}
-			path := c.Path
-			if path == "" {
-				path = "/"
-			}
-			item := map[string]any{
-				"name":     c.Name,
-				"value":    c.Value,
-				"path":     path,
-				"secure":   c.Secure,
-				"httpOnly": c.HTTPOnly,
-			}
-			if c.HostOnly {
+	out := make([]map[string]any, 0, len(cookies))
+	for _, c := range cookies {
+		if c.Name == "" {
+			continue
+		}
+		if !fromCache && !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 && *c.ExpirationDate <= nowUnix {
+			continue
+		}
+		path := c.Path
+		if path == "" {
+			path = "/"
+		}
+		item := map[string]any{
+			"name":     c.Name,
+			"value":    c.Value,
+			"path":     path,
+			"secure":   c.Secure,
+			"httpOnly": c.HTTPOnly,
+		}
+		if c.HostOnly || strings.TrimSpace(c.Domain) == "" {
+			host := cloudcookie.NormalizeDomain(c.Domain)
+			if host != "" {
 				scheme := "http"
 				if c.Secure {
 					scheme = "https"
 				}
-				host := cloudcookie.NormalizeDomain(c.Domain)
-				if host == "" {
-					continue
-				}
 				item["url"] = scheme + "://" + host + path
+			} else if fallbackURL != "" {
+				item["url"] = fallbackURL
 			} else {
-				item["domain"] = c.Domain
+				continue
 			}
-			if !fromCache && !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
-				item["expires"] = *c.ExpirationDate
-			}
-			out = append(out, item)
+		} else {
+			item["domain"] = c.Domain
 		}
+		if !fromCache && !c.Session && c.ExpirationDate != nil && *c.ExpirationDate > 0 {
+			item["expires"] = *c.ExpirationDate
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -753,29 +755,41 @@ func (s *cdpProxySession) ensureCookiesInjected(ctx context.Context, sessionID, 
 	if s.proxy == nil || sessionID == "" {
 		return
 	}
-	if s.cookiesInjected.Load() {
-		s.injectLocalStorageForSession(ctx, sessionID)
-		return
-	}
+	baseDomain := cloudcookie.ExtractBaseDomainFromURL(targetURL)
 	s.cookiesInjectMu.Lock()
-	defer s.cookiesInjectMu.Unlock()
-	if s.cookiesInjected.Load() {
-		s.injectLocalStorageForSession(ctx, sessionID)
-		return
+	if s.injectedBaseDomains == nil {
+		s.injectedBaseDomains = make(map[string]struct{})
 	}
-	if s.proxy.cm != nil {
-		if err := s.proxy.cm.ensureLoaded(ctx, targetURL); err == nil && s.proxy.cm.payload != nil {
-			cdpCookies := buildCDPCookiesFromPayload(s.proxy.cm.payload, s.proxy.cm.fromCache)
-			if len(cdpCookies) > 0 {
-				if err := s.callUpstream(ctx, sessionID, "Network.setCookies", map[string]any{
-					"cookies": cdpCookies,
-				}, nil); err == nil {
-					s.proxy.cookiesCount.Add(int64(len(cdpCookies)))
+	_, alreadyInjected := s.injectedBaseDomains[baseDomain]
+	if !alreadyInjected && baseDomain != "" && s.proxy.cm != nil {
+		if err := s.proxy.cm.ensureLoadedForBaseDomain(ctx, targetURL); err == nil && s.proxy.cm.payload != nil {
+			var (
+				matched  []cloudcookie.SerializedCookie
+				matchErr error
+			)
+			if s.proxy.cm.fromCache {
+				matched, matchErr = cloudcookie.MatchCookiesForBaseDomainIgnoreExpiration(s.proxy.cm.payload, targetURL)
+			} else {
+				matched, matchErr = cloudcookie.MatchCookiesForBaseDomain(s.proxy.cm.payload, targetURL)
+			}
+			if matchErr == nil && len(matched) > 0 {
+				cdpCookies := buildCDPCookies(matched, targetURL, s.proxy.cm.fromCache)
+				if len(cdpCookies) > 0 {
+					if err := s.callUpstream(ctx, sessionID, "Network.setCookies", map[string]any{
+						"cookies": cdpCookies,
+					}, nil); err == nil {
+						s.proxy.cookiesCount.Add(int64(len(cdpCookies)))
+						s.proxy.cm.recordMatchedCookies(matched)
+					}
 				}
 			}
 		}
 	}
+	if baseDomain != "" {
+		s.injectedBaseDomains[baseDomain] = struct{}{}
+	}
 	s.cookiesInjected.Store(true)
+	s.cookiesInjectMu.Unlock()
 	s.injectLocalStorageForSession(ctx, sessionID)
 }
 

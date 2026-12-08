@@ -179,3 +179,109 @@ func TestScoreSlotCookiesForURL(t *testing.T) {
 		}
 	})
 }
+
+func TestExtractBaseDomainAndMatchCookiesForBaseDomain(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{"www.example.com", "example.com"},
+		{".example.com", "example.com"},
+		{"sub.api.example.co.uk", "example.co.uk"},
+		{"localhost", "localhost"},
+		{"127.0.0.1", "127.0.0.1"},
+		{"[::1]", "::1"},
+	}
+	for _, tc := range cases {
+		if got := ExtractBaseDomain(tc.input); got != tc.want {
+			t.Fatalf("ExtractBaseDomain(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+
+	if got := ExtractBaseDomainFromURL("https://www.example.com:8443/home"); got != "example.com" {
+		t.Fatalf("ExtractBaseDomainFromURL = %q, want example.com", got)
+	}
+	if got := ExtractBaseDomainFromURL("about:blank"); got != "" {
+		t.Fatalf("ExtractBaseDomainFromURL(about:blank) = %q, want empty", got)
+	}
+
+	futureExp := float64(time.Now().Add(24 * time.Hour).Unix())
+	pastExp := float64(time.Now().Add(-24 * time.Hour).Unix())
+	payload := &SlotDataPayload{
+		Cookies: map[string][]SerializedCookie{
+			"example.com": {
+				{Name: "api_sid", Value: "v1", Domain: ".example.com", Path: "/api/v1", ExpirationDate: &futureExp},
+				{Name: "root_sid", Value: "v2", Domain: "example.com", Path: "/", Session: true},
+				{Name: "expired_sid", Value: "old", Domain: ".example.com", Path: "/api/v1", ExpirationDate: &pastExp},
+			},
+			"api.example.com": {
+				{Name: "sub_host_only", Value: "v3", Domain: "api.example.com", Path: "/api/v1", HostOnly: true, Secure: true, Session: true},
+			},
+			"other.com": {
+				{Name: "other_sid", Value: "v4", Domain: ".other.com", Path: "/", Session: true},
+			},
+			"co.uk": {
+				{Name: "psl_sid", Value: "v5", Domain: ".co.uk", Path: "/", Session: true},
+			},
+		},
+	}
+
+	// RFC 6265 URL matching at "/" should not include "/api/v1" or api.example.com cookies.
+	urlMatched, err := MatchCookiesForURL(payload, "https://www.example.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(urlMatched) != 1 || urlMatched[0].Name != "root_sid" {
+		t.Fatalf("expected only root_sid for strict URL match, got %+v", urlMatched)
+	}
+
+	// Base domain matching at "http://www.example.com/" should include all non-expired example.com cookies
+	// regardless of path, hostOnly, or secure attributes.
+	baseMatched, err := MatchCookiesForBaseDomain(payload, "http://www.example.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNames := map[string]bool{}
+	for _, c := range baseMatched {
+		gotNames[c.Name] = true
+	}
+	for _, want := range []string{"api_sid", "root_sid", "sub_host_only"} {
+		if !gotNames[want] {
+			t.Fatalf("expected %q in base-domain matched cookies, got %+v", want, baseMatched)
+		}
+	}
+	if gotNames["expired_sid"] || gotNames["other_sid"] || gotNames["psl_sid"] {
+		t.Fatalf("unexpected cookie in base-domain matched cookies: %+v", baseMatched)
+	}
+
+	// IgnoreExpiration should also include expired_sid.
+	baseMatchedIgnoreExp, err := MatchCookiesForBaseDomainIgnoreExpiration(payload, "https://www.example.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasExpired := false
+	for _, c := range baseMatchedIgnoreExp {
+		if c.Name == "expired_sid" {
+			hasExpired = true
+		}
+	}
+	if !hasExpired {
+		t.Fatalf("expected expired_sid when ignoreExpiration=true")
+	}
+
+	// ScoreSlotCookiesForBaseDomain should score subpath cookies on "/" as Tier 4.
+	subpathOnlySlot := &SlotDataPayload{
+		Slot: 9,
+		Cookies: map[string][]SerializedCookie{
+			"example.com": {
+				{Name: "api_sid", Value: "v1", Domain: ".example.com", Path: "/api/v1", ExpirationDate: &futureExp},
+			},
+		},
+	}
+	if s := ScoreSlotCookiesForURL(subpathOnlySlot, "https://www.example.com/", 100); s.Tier != 0 {
+		t.Fatalf("expected Tier 0 for strict URL score on /, got %d", s.Tier)
+	}
+	if s := ScoreSlotCookiesForBaseDomain(subpathOnlySlot, "https://www.example.com/", 100); s.Tier != 4 {
+		t.Fatalf("expected Tier 4 for base-domain score on /, got %d", s.Tier)
+	}
+}

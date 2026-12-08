@@ -1637,3 +1637,95 @@ func TestCompactUnescapedJSON(t *testing.T) {
 		t.Fatalf("compactUnescapedJSON mismatch:\n got: %s\nwant: %s", got, want)
 	}
 }
+
+func TestRunRealBrowserTaskInjectsBaseDomainCookiesIgnoringPath(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cs := store.CookieSource{Name: "spa-cs", Type: "cookie_store"}
+	if err := st.CreateCookieSource(&cs); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []*store.CookieStoreEntry{
+		{
+			CookieSourceID: cs.ID,
+			Domain:         ".example.com",
+			Path:           "/api/v1",
+			Name:           "api_session",
+			Value:          "subpath-tok",
+			Secure:         true,
+		},
+		{
+			CookieSourceID: cs.ID,
+			Domain:         "api.example.com",
+			Path:           "/api/v1",
+			Name:           "api_hostonly",
+			Value:          "hostonly-tok",
+			HostOnly:       true,
+			Secure:         true,
+		},
+		{
+			CookieSourceID: cs.ID,
+			Domain:         ".other.com",
+			Path:           "/",
+			Name:           "other_session",
+			Value:          "should-not-inject",
+		},
+	} {
+		if err := st.UpsertCookieStoreEntry(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prof := store.Profile{
+		Name:                  "browser-prof",
+		TLSProfile:            "chrome_146",
+		DefaultCookieSourceID: &cs.ID,
+	}
+	if err := st.CreateProfile(&prof); err != nil {
+		t.Fatal(err)
+	}
+
+	task := store.Task{
+		Name:        "spa-checkin",
+		TaskType:    "url",
+		ProfileID:   prof.ID,
+		URL:         "https://www.example.com/",
+		RealBrowser: true,
+		Enabled:     true,
+	}
+	if err := st.CreateTask(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(st, nil)
+	cookieRes, err := r.resolveCookies(context.Background(), task, task.URL, prof)
+	if err != nil {
+		t.Fatalf("resolveCookies: %v", err)
+	}
+	if cookieRes.Count != 2 {
+		t.Fatalf("expected 2 base-domain cookies, got %d (%+v)", cookieRes.Count, cookieRes.Matched)
+	}
+
+	cdpCookies := buildCDPCookies(cookieRes.Matched, task.URL, cookieRes.FromCache)
+	if len(cdpCookies) != 2 {
+		t.Fatalf("expected 2 CDP cookies, got %d (%+v)", len(cdpCookies), cdpCookies)
+	}
+	byName := make(map[string]map[string]any, len(cdpCookies))
+	for _, c := range cdpCookies {
+		name, _ := c["name"].(string)
+		byName[name] = c
+	}
+	if byName["api_session"]["domain"] != ".example.com" || byName["api_session"]["path"] != "/api/v1" {
+		t.Fatalf("unexpected api_session CDP cookie: %+v", byName["api_session"])
+	}
+	if byName["api_hostonly"]["url"] != "https://api.example.com/api/v1" {
+		t.Fatalf("unexpected api_hostonly CDP cookie (expected hostOnly url on api.example.com): %+v", byName["api_hostonly"])
+	}
+	if _, exists := byName["other_session"]; exists {
+		t.Fatalf("did not expect other_session to be injected")
+	}
+}
