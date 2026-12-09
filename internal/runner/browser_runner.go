@@ -1253,6 +1253,10 @@ func evalRealBrowserScript(ctx context.Context, cdp *cdpClient, sid string, fram
 	wg.Wait()
 
 	if err != nil {
+		if processEnv["IGNORE_SCRIPT_TARGET_NAVIGATED"] == "1" &&
+			strings.Contains(err.Error(), "target navigated or closed (-32000)") {
+			return &jsReturnEval{Success: true, Message: "Inspected target navigated or closed (-32000)"}, "", nil
+		}
 		return nil, "", fmt.Errorf("browser script error: %w", err)
 	}
 	if scriptEvalRes.ExceptionDetails != nil {
