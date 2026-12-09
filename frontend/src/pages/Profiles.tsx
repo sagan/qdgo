@@ -12,6 +12,7 @@ import {
   FormControl,
   IconButton,
   InputLabel,
+  Link,
   MenuItem,
   Select,
   Stack,
@@ -69,7 +70,7 @@ interface ProfilesCacheData {
   tlsProfiles: TLSProfileInfo[];
 }
 
-export default function Profiles() {
+export default function Profiles({ onViewTasks }: { onViewTasks?: (profileId: number) => void }) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
@@ -343,7 +344,24 @@ export default function Profiles() {
                           color: "text.secondary",
                         }}
                       >
-                        Tasks: {taskCount}
+                        Tasks:{" "}
+                        {taskCount > 0 ? (
+                          <Tooltip title="View tasks using this profile">
+                            <Link
+                              href={`/tasks?profile=${p.id}`}
+                              underline="hover"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                onViewTasks?.(p.id);
+                              }}
+                              sx={{ fontWeight: 600 }}
+                            >
+                              {taskCount}
+                            </Link>
+                          </Tooltip>
+                        ) : (
+                          taskCount
+                        )}
                       </Typography>
                     </TableCell>
                     <TableCell>

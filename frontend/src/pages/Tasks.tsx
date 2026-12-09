@@ -144,6 +144,9 @@ function parseQueryState(search: string) {
   const rawTemplate = params.get("template");
   const parsedTemplate = rawTemplate ? Number(rawTemplate) : 0;
   const templateId = Number.isFinite(parsedTemplate) && parsedTemplate > 0 ? Math.trunc(parsedTemplate) : 0;
+  const rawAssertion = params.get("assertion");
+  const parsedAssertion = rawAssertion ? Number(rawAssertion) : 0;
+  const assertionId = Number.isFinite(parsedAssertion) && parsedAssertion > 0 ? Math.trunc(parsedAssertion) : 0;
   const rawId = params.get("id");
   const parsedId = rawId ? Number(rawId) : 0;
   const taskId = Number.isFinite(parsedId) && parsedId > 0 ? Math.trunc(parsedId) : 0;
@@ -151,7 +154,7 @@ function parseQueryState(search: string) {
   const sortBy: SortKey = rawSort && VALID_SORT_KEYS.includes(rawSort) ? rawSort : "id";
   const rawOrder = params.get("order");
   const sortDir: SortDir = rawOrder === "asc" || rawOrder === "desc" ? rawOrder : sortBy === "id" ? "desc" : "asc";
-  return { q, profile, status, enable, tags, templateId, taskId, sortBy, sortDir };
+  return { q, profile, status, enable, tags, templateId, assertionId, taskId, sortBy, sortDir };
 }
 
 function buildQueryString(state: {
@@ -161,6 +164,7 @@ function buildQueryString(state: {
   enable: EnableFilter;
   tags: string[];
   templateId: number;
+  assertionId: number;
   taskId: number;
   sortBy: SortKey;
   sortDir: SortDir;
@@ -183,6 +187,9 @@ function buildQueryString(state: {
   }
   if (state.templateId > 0) {
     params.set("template", String(state.templateId));
+  }
+  if (state.assertionId > 0) {
+    params.set("assertion", String(state.assertionId));
   }
   if (state.taskId > 0) {
     params.set("id", String(state.taskId));
@@ -210,6 +217,7 @@ interface TasksCacheData {
   enableFilter: EnableFilter;
   selectedTags: string[];
   templateId: number;
+  assertionId: number;
   taskId: number;
   sortBy: SortKey;
   sortDir: SortDir;
@@ -243,6 +251,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [selectedTags, setSelectedTags] = useState<string[]>(() => initialCached?.selectedTags ?? initialQuery.tags);
   const [templateFilter, setTemplateFilter] = useState<number>(
     () => initialCached?.templateId ?? initialQuery.templateId,
+  );
+  const [assertionFilter, setAssertionFilter] = useState<number>(
+    () => initialCached?.assertionId ?? initialQuery.assertionId,
   );
   const [taskIdFilter, setTaskIdFilter] = useState<number>(() => initialCached?.taskId ?? initialQuery.taskId);
   const [sortBy, setSortBy] = useState<SortKey>(() => initialCached?.sortBy ?? initialQuery.sortBy);
@@ -340,6 +351,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         setEnableFilter(cached.enableFilter);
         setSelectedTags(cached.selectedTags);
         setTemplateFilter(cached.templateId ?? 0);
+        setAssertionFilter(cached.assertionId ?? 0);
         setTaskIdFilter(cached.taskId ?? 0);
         setSortBy(cached.sortBy);
         setSortDir(cached.sortDir);
@@ -372,6 +384,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         enable: enableFilter,
         tags: selectedTags,
         templateId: templateFilter,
+        assertionId: assertionFilter,
         taskId: taskIdFilter,
         sortBy,
         sortDir,
@@ -383,6 +396,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       enableFilter,
       selectedTags,
       templateFilter,
+      assertionFilter,
       taskIdFilter,
       sortBy,
       sortDir,
@@ -407,6 +421,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
         enableFilter,
         selectedTags,
         templateId: templateFilter,
+        assertionId: assertionFilter,
         taskId: taskIdFilter,
         sortBy,
         sortDir,
@@ -425,6 +440,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     enableFilter,
     selectedTags,
     templateFilter,
+    assertionFilter,
     taskIdFilter,
     sortBy,
     sortDir,
@@ -653,6 +669,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     setEnableFilter(parsed.enable);
     setSelectedTags(parsed.tags);
     setTemplateFilter(parsed.templateId);
+    setAssertionFilter(parsed.assertionId);
     setTaskIdFilter(parsed.taskId);
     setSortBy(parsed.sortBy);
     setSortDir(parsed.sortDir);
@@ -804,6 +821,9 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     if (templateFilter > 0 && t.template_id !== templateFilter) {
       return false;
     }
+    if (assertionFilter > 0 && t.assertion_id !== assertionFilter) {
+      return false;
+    }
     if (taskIdFilter > 0 && t.id !== taskIdFilter) {
       return false;
     }
@@ -816,6 +836,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     enableFilter !== "all" ||
     selectedTags.length > 0 ||
     templateFilter > 0 ||
+    assertionFilter > 0 ||
     taskIdFilter > 0;
 
   const templateFilterLabel = useMemo(() => {
@@ -823,6 +844,12 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
     const tpl = templates.find((t) => t.id === templateFilter);
     return tpl ? tpl.name : `#${templateFilter}`;
   }, [templateFilter, templates]);
+
+  const assertionFilterLabel = useMemo(() => {
+    if (assertionFilter <= 0) return "";
+    const item = assertions.find((a) => a.id === assertionFilter);
+    return item ? item.name : `#${assertionFilter}`;
+  }, [assertionFilter, assertions]);
 
   const handleSort = (key: SortKey) => {
     if (sortBy === key) {
@@ -1048,6 +1075,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                   setEnableFilter("all");
                   setSelectedTags([]);
                   setTemplateFilter(0);
+                  setAssertionFilter(0);
                   setTaskIdFilter(0);
                 }}
                 disabled={!hasActiveFilter}
@@ -1137,6 +1165,15 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
                 label={`template: ${templateFilterLabel}`}
                 color="primary"
                 onDelete={() => setTemplateFilter(0)}
+                sx={{ ml: 1.5 }}
+              />
+            )}
+            {assertionFilter > 0 && (
+              <Chip
+                size="small"
+                label={`assertion: ${assertionFilterLabel}`}
+                color="primary"
+                onDelete={() => setAssertionFilter(0)}
                 sx={{ ml: 1.5 }}
               />
             )}

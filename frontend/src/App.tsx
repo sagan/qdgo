@@ -539,10 +539,12 @@ export default function App() {
               {nav === "templates" && (
                 <Templates onViewTasks={(templateId) => navigate("tasks", `template=${templateId}`)} />
               )}
-              {nav === "profiles" && <Profiles />}
+              {nav === "profiles" && <Profiles onViewTasks={(profileId) => navigate("tasks", `profile=${profileId}`)} />}
               {nav === "cookies" && <CookieSources />}
               {nav === "envs" && <Envs />}
-              {nav === "assertions" && <Assertions />}
+              {nav === "assertions" && (
+                <Assertions onViewTasks={(assertionId) => navigate("tasks", `assertion=${assertionId}`)} />
+              )}
               {nav === "logs" && <Logs onViewTask={(taskId) => navigate("tasks", `id=${taskId}`)} />}
               {nav === "settings" && <SettingsPage />}
             </NavigationCacheContext.Provider>

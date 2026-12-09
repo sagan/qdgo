@@ -10,6 +10,7 @@ import {
   DialogContent,
   DialogTitle,
   IconButton,
+  Link,
   Stack,
   Table,
   TableBody,
@@ -57,7 +58,7 @@ interface AssertionsCacheData {
   assertions: Assertion[];
 }
 
-export default function Assertions() {
+export default function Assertions({ onViewTasks }: { onViewTasks?: (assertionId: number) => void }) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const { isPopState, navSeq, finishScrollRestore } = useNavigationCache();
@@ -255,7 +256,24 @@ export default function Assertions() {
                             color: "text.secondary",
                           }}
                         >
-                          Tasks: {taskCount}
+                          Tasks:{" "}
+                          {taskCount > 0 ? (
+                            <Tooltip title="View tasks using this assertion">
+                              <Link
+                                href={`/tasks?assertion=${a.id}`}
+                                underline="hover"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  onViewTasks?.(a.id);
+                                }}
+                                sx={{ fontWeight: 600 }}
+                              >
+                                {taskCount}
+                              </Link>
+                            </Tooltip>
+                          ) : (
+                            taskCount
+                          )}
                         </Typography>
                       </TableCell>
                       <TableCell>

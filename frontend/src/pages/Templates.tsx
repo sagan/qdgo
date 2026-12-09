@@ -280,7 +280,7 @@ export default function Templates({ onViewTasks }: { onViewTasks?: (templateId: 
               color: "text.secondary",
             }}
           >
-            Reusable scripts shared across "js" tasks.
+            Reusable scripts shared across tasks.
           </Typography>
         </Box>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexShrink: 0 }}>
