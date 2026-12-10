@@ -176,36 +176,42 @@ type TaskLog struct {
 }
 
 const (
-	DefaultLogRetentionDays   = 31
-	DefaultMaxConcurrentTasks = 20
+	DefaultLogRetentionDays        = 31
+	DefaultMaxConcurrentTasks        = 20
+	DefaultMaxConcurrentBrowserTasks = 2
+	DefaultMaxConcurrentBunTasks     = 3
 )
 
 type Settings struct {
-	TelegramBotToken   string `json:"telegram_bot_token"`
-	TelegramChatID     string `json:"telegram_chat_id"`
-	TelegramNotifyMode string `json:"telegram_notify_mode"` // "on_failure" | "always" | "never"
-	BrowserCDPURL      string `json:"browser_cdp_url"`
-	BunPath            string `json:"bun_path"`
-	DetectedBunPath    string `json:"detected_bun_path"`
-	LogRetentionDays   int    `json:"log_retention_days"`   // >0: days to keep; 0 or -1: keep permanently
-	MaxConcurrentTasks int    `json:"max_concurrent_tasks"` // >=1: max concurrent tasks in global queue
-	SchedulerTimezone  string `json:"scheduler_timezone,omitempty"`
-	AIBaseURL          string `json:"ai_base_url"`
-	AIAPIToken         string `json:"ai_api_token"`
-	AIModelID          string `json:"ai_model_id"`
+	TelegramBotToken          string `json:"telegram_bot_token"`
+	TelegramChatID            string `json:"telegram_chat_id"`
+	TelegramNotifyMode        string `json:"telegram_notify_mode"` // "on_failure" | "always" | "never"
+	BrowserCDPURL             string `json:"browser_cdp_url"`
+	BunPath                   string `json:"bun_path"`
+	DetectedBunPath           string `json:"detected_bun_path"`
+	LogRetentionDays          int    `json:"log_retention_days"`           // >0: days to keep; 0 or -1: keep permanently
+	MaxConcurrentTasks        int    `json:"max_concurrent_tasks"`         // >=1: max concurrent tasks in global queue
+	MaxConcurrentBrowserTasks int    `json:"max_concurrent_browser_tasks"` // >=1: max concurrent real_browser tasks
+	MaxConcurrentBunTasks     int    `json:"max_concurrent_bun_tasks"`     // >=1: max concurrent full_runtime bun tasks
+	SchedulerTimezone         string `json:"scheduler_timezone,omitempty"`
+	AIBaseURL                 string `json:"ai_base_url"`
+	AIAPIToken                string `json:"ai_api_token"`
+	AIModelID                 string `json:"ai_model_id"`
 }
 
 type SettingsPatch struct {
-	TelegramBotToken   *string `json:"telegram_bot_token"`
-	TelegramChatID     *string `json:"telegram_chat_id"`
-	TelegramNotifyMode *string `json:"telegram_notify_mode"`
-	BrowserCDPURL      *string `json:"browser_cdp_url"`
-	BunPath            *string `json:"bun_path"`
-	LogRetentionDays   *int    `json:"log_retention_days"`
-	MaxConcurrentTasks *int    `json:"max_concurrent_tasks"`
-	AIBaseURL          *string `json:"ai_base_url"`
-	AIAPIToken         *string `json:"ai_api_token"`
-	AIModelID          *string `json:"ai_model_id"`
+	TelegramBotToken          *string `json:"telegram_bot_token"`
+	TelegramChatID            *string `json:"telegram_chat_id"`
+	TelegramNotifyMode        *string `json:"telegram_notify_mode"`
+	BrowserCDPURL             *string `json:"browser_cdp_url"`
+	BunPath                   *string `json:"bun_path"`
+	LogRetentionDays          *int    `json:"log_retention_days"`
+	MaxConcurrentTasks        *int    `json:"max_concurrent_tasks"`
+	MaxConcurrentBrowserTasks *int    `json:"max_concurrent_browser_tasks"`
+	MaxConcurrentBunTasks     *int    `json:"max_concurrent_bun_tasks"`
+	AIBaseURL                 *string `json:"ai_base_url"`
+	AIAPIToken                *string `json:"ai_api_token"`
+	AIModelID                 *string `json:"ai_model_id"`
 }
 
 type SavedFilter struct {
@@ -1789,9 +1795,11 @@ func (s *Store) SetSetting(key, value string) error {
 
 func (s *Store) GetSettings() (Settings, error) {
 	cfg := Settings{
-		TelegramNotifyMode: "on_failure",
-		LogRetentionDays:   DefaultLogRetentionDays,
-		MaxConcurrentTasks: DefaultMaxConcurrentTasks,
+		TelegramNotifyMode:        "on_failure",
+		LogRetentionDays:          DefaultLogRetentionDays,
+		MaxConcurrentTasks:        DefaultMaxConcurrentTasks,
+		MaxConcurrentBrowserTasks: DefaultMaxConcurrentBrowserTasks,
+		MaxConcurrentBunTasks:     DefaultMaxConcurrentBunTasks,
 	}
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
@@ -1834,6 +1842,14 @@ func (s *Store) GetSettings() (Settings, error) {
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
 				cfg.MaxConcurrentTasks = n
 			}
+		case "max_concurrent_browser_tasks":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
+				cfg.MaxConcurrentBrowserTasks = n
+			}
+		case "max_concurrent_bun_tasks":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
+				cfg.MaxConcurrentBunTasks = n
+			}
 		}
 	}
 	return cfg, rows.Err()
@@ -1849,17 +1865,25 @@ func (s *Store) SaveSettings(cfg Settings) error {
 	if cfg.MaxConcurrentTasks <= 0 {
 		cfg.MaxConcurrentTasks = DefaultMaxConcurrentTasks
 	}
+	if cfg.MaxConcurrentBrowserTasks <= 0 {
+		cfg.MaxConcurrentBrowserTasks = DefaultMaxConcurrentBrowserTasks
+	}
+	if cfg.MaxConcurrentBunTasks <= 0 {
+		cfg.MaxConcurrentBunTasks = DefaultMaxConcurrentBunTasks
+	}
 	pairs := map[string]string{
-		"telegram_bot_token":   strings.TrimSpace(cfg.TelegramBotToken),
-		"telegram_chat_id":     strings.TrimSpace(cfg.TelegramChatID),
-		"telegram_notify_mode": cfg.TelegramNotifyMode,
-		"browser_cdp_url":      strings.TrimSpace(cfg.BrowserCDPURL),
-		"bun_path":             strings.TrimSpace(cfg.BunPath),
-		"ai_base_url":          strings.TrimSpace(cfg.AIBaseURL),
-		"ai_api_token":         strings.TrimSpace(cfg.AIAPIToken),
-		"ai_model_id":          strings.TrimSpace(cfg.AIModelID),
-		"log_retention_days":   strconv.Itoa(cfg.LogRetentionDays),
-		"max_concurrent_tasks": strconv.Itoa(cfg.MaxConcurrentTasks),
+		"telegram_bot_token":           strings.TrimSpace(cfg.TelegramBotToken),
+		"telegram_chat_id":             strings.TrimSpace(cfg.TelegramChatID),
+		"telegram_notify_mode":         cfg.TelegramNotifyMode,
+		"browser_cdp_url":              strings.TrimSpace(cfg.BrowserCDPURL),
+		"bun_path":                     strings.TrimSpace(cfg.BunPath),
+		"ai_base_url":                  strings.TrimSpace(cfg.AIBaseURL),
+		"ai_api_token":                 strings.TrimSpace(cfg.AIAPIToken),
+		"ai_model_id":                  strings.TrimSpace(cfg.AIModelID),
+		"log_retention_days":           strconv.Itoa(cfg.LogRetentionDays),
+		"max_concurrent_tasks":         strconv.Itoa(cfg.MaxConcurrentTasks),
+		"max_concurrent_browser_tasks": strconv.Itoa(cfg.MaxConcurrentBrowserTasks),
+		"max_concurrent_bun_tasks":     strconv.Itoa(cfg.MaxConcurrentBunTasks),
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1918,6 +1942,20 @@ func (s *Store) PatchSettings(patch SettingsPatch) error {
 			n = DefaultMaxConcurrentTasks
 		}
 		pairs["max_concurrent_tasks"] = strconv.Itoa(n)
+	}
+	if patch.MaxConcurrentBrowserTasks != nil {
+		n := *patch.MaxConcurrentBrowserTasks
+		if n <= 0 {
+			n = DefaultMaxConcurrentBrowserTasks
+		}
+		pairs["max_concurrent_browser_tasks"] = strconv.Itoa(n)
+	}
+	if patch.MaxConcurrentBunTasks != nil {
+		n := *patch.MaxConcurrentBunTasks
+		if n <= 0 {
+			n = DefaultMaxConcurrentBunTasks
+		}
+		pairs["max_concurrent_bun_tasks"] = strconv.Itoa(n)
 	}
 	if len(pairs) == 0 {
 		return nil

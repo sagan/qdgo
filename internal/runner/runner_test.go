@@ -1589,3 +1589,117 @@ func TestRunnerSharedCloudCookieClientCache(t *testing.T) {
 		t.Fatalf("expected 2 total CloudCookie requests after task3, got %d", ccHits.Load())
 	}
 }
+
+func TestRunnerPerTypeConcurrencyLimitsAndNoHeadOfLineBlocking(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	p := store.Profile{Name: "p1", TLSProfile: "chrome_158"}
+	if err := st.CreateProfile(&p); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+
+	urlTpl := store.Template{Name: "url-tpl", Type: "url", Script: "return { success: true };"}
+	if err := st.CreateTemplate(&urlTpl); err != nil {
+		t.Fatalf("CreateTemplate url: %v", err)
+	}
+	bunTpl := store.Template{Name: "bun-tpl", Type: "js", FullRuntime: true, Script: "return { success: true };"}
+	if err := st.CreateTemplate(&bunTpl); err != nil {
+		t.Fatalf("CreateTemplate bun: %v", err)
+	}
+
+	browserTask1 := store.Task{Name: "b1", TaskType: "url", URL: "https://example.com/1", ProfileID: p.ID, RealBrowser: true}
+	browserTask2 := store.Task{Name: "b2", TaskType: "url", URL: "https://example.com/2", ProfileID: p.ID, TemplateID: &urlTpl.ID}
+	stdTask := store.Task{Name: "std", TaskType: "url", URL: "https://example.com/std", ProfileID: p.ID}
+	bunTask1 := store.Task{Name: "bun1", TaskType: "js", Script: "return { success: true };", ProfileID: p.ID, FullRuntime: true}
+	bunTask2 := store.Task{Name: "bun2", TaskType: "js", ProfileID: p.ID, TemplateID: &bunTpl.ID}
+	for _, tk := range []*store.Task{&browserTask1, &browserTask2, &stdTask, &bunTask1, &bunTask2} {
+		if err := st.CreateTask(tk); err != nil {
+			t.Fatalf("CreateTask %s: %v", tk.Name, err)
+		}
+	}
+
+	r := NewRunner(st, nil)
+	r.SetConcurrencyLimits(5, 1, 1)
+
+	// 1. First browser task acquires the single browser slot.
+	relB1, err := r.acquireSlot(context.Background(), browserTask1.ID)
+	if err != nil {
+		t.Fatalf("acquireSlot browserTask1: %v", err)
+	}
+
+	// 2. Second browser task (via url template) must wait in queue.
+	b2Acquired := make(chan func(), 1)
+	go func() {
+		rel, err := r.acquireSlot(context.Background(), browserTask2.ID)
+		if err == nil {
+			b2Acquired <- rel
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if r.IsQueued(browserTask2.ID) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !r.IsQueued(browserTask2.ID) {
+		t.Fatalf("expected browserTask2 to be queued while browser slot is full")
+	}
+
+	// 3. Standard URL task must NOT be head-of-line blocked by queued browserTask2.
+	relStd, err := r.acquireSlot(context.Background(), stdTask.ID)
+	if err != nil {
+		t.Fatalf("expected stdTask to acquire slot without head-of-line blocking: %v", err)
+	}
+	relStd()
+
+	// 4. Bun tasks are limited by maxBunConcurrency=1, independent of browser tasks.
+	relBun1, err := r.acquireSlot(context.Background(), bunTask1.ID)
+	if err != nil {
+		t.Fatalf("acquireSlot bunTask1: %v", err)
+	}
+	bun2Acquired := make(chan func(), 1)
+	go func() {
+		rel, err := r.acquireSlot(context.Background(), bunTask2.ID)
+		if err == nil {
+			bun2Acquired <- rel
+		}
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if r.IsQueued(bunTask2.ID) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !r.IsQueued(bunTask2.ID) {
+		t.Fatalf("expected bunTask2 (via full_runtime template) to be queued while bun slot is full")
+	}
+
+	// 5. Increasing bun concurrency to 2 dispatches bunTask2 immediately.
+	r.SetMaxBunConcurrency(2)
+	select {
+	case relBun2 := <-bun2Acquired:
+		relBun2()
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected bunTask2 to be dispatched after SetMaxBunConcurrency(2)")
+	}
+	relBun1()
+
+	// 6. Releasing browserTask1 dispatches browserTask2.
+	relB1()
+	select {
+	case relB2 := <-b2Acquired:
+		relB2()
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected browserTask2 to be dispatched after browserTask1 released")
+	}
+
+	if st := r.QueueStatus(); st.Pending != 0 || st.Running != 0 {
+		t.Fatalf("expected empty queue at end of test, got %+v", st)
+	}
+}

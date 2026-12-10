@@ -53,6 +53,35 @@ func TestResolveRepoHistoryURLs(t *testing.T) {
 	}
 }
 
+func TestSummarizeRepoHistory_SortByUpdatedAtDesc(t *testing.T) {
+	hist := RepoHistory{
+		Version: "1.0",
+		Har: map[string]RepoEntry{
+			"no_date": {Name: "Alpha No Date", Date: "", Version: "1.0"},
+			"older":   {Name: "Beta Older", Date: "2024-03-10 08:00:00", Version: "20240310"},
+			"newest":  {Name: "Gamma Newest", Date: "2025-01-02 15:04:05", Version: "20250102"},
+			"ver_only": {
+				Name:    "Delta Version Date",
+				Date:    "",
+				Version: "20241201",
+			},
+			"tie_b": {Name: "Zeta Tie", Date: "2024-06-01"},
+			"tie_a": {Name: "Epsilon Tie", Date: "2024-06-01"},
+		},
+	}
+
+	got := SummarizeRepoHistory(hist)
+	wantOrder := []string{"newest", "ver_only", "tie_a", "tie_b", "older", "no_date"}
+	if len(got) != len(wantOrder) {
+		t.Fatalf("expected %d items, got %d", len(wantOrder), len(got))
+	}
+	for i, wantKey := range wantOrder {
+		if got[i].Key != wantKey {
+			t.Errorf("index %d: got key %q (%s), want %q", i, got[i].Key, got[i].Date, wantKey)
+		}
+	}
+}
+
 func TestConvertHAR_VariablesHeadersAndDelay(t *testing.T) {
 	harJSON := `[
 		{

@@ -1332,6 +1332,8 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		mcp.WithString("ai_model_id", mcp.Description("Multimodal model ID used for OCR")),
 		mcp.WithNumber("log_retention_days", mcp.Description("Task execution log retention days (default 31; 0 or -1 to retain permanently)")),
 		mcp.WithNumber("max_concurrent_tasks", mcp.Description("Maximum number of tasks executing concurrently in the global queue (default 20, minimum 1)")),
+		mcp.WithNumber("max_concurrent_browser_tasks", mcp.Description("Maximum number of real_browser tasks executing concurrently in the global queue (default 2, minimum 1)")),
+		mcp.WithNumber("max_concurrent_bun_tasks", mcp.Description("Maximum number of full_runtime Bun JS tasks executing concurrently in the global queue (default 3, minimum 1)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		cfg, err := deps.Store.GetSettings()
 		if err != nil {
@@ -1368,11 +1370,17 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 		if _, ok := args["max_concurrent_tasks"]; ok {
 			cfg.MaxConcurrentTasks = req.GetInt("max_concurrent_tasks", cfg.MaxConcurrentTasks)
 		}
+		if _, ok := args["max_concurrent_browser_tasks"]; ok {
+			cfg.MaxConcurrentBrowserTasks = req.GetInt("max_concurrent_browser_tasks", cfg.MaxConcurrentBrowserTasks)
+		}
+		if _, ok := args["max_concurrent_bun_tasks"]; ok {
+			cfg.MaxConcurrentBunTasks = req.GetInt("max_concurrent_bun_tasks", cfg.MaxConcurrentBunTasks)
+		}
 		if err := deps.Store.SaveSettings(cfg); err != nil {
 			return errResult(err), nil
 		}
 		if deps.Runner != nil {
-			deps.Runner.SetMaxConcurrency(cfg.MaxConcurrentTasks)
+			deps.Runner.SetConcurrencyLimits(cfg.MaxConcurrentTasks, cfg.MaxConcurrentBrowserTasks, cfg.MaxConcurrentBunTasks)
 		}
 		if cfg.LogRetentionDays > 0 {
 			if _, screenshots, err := deps.Store.PruneTaskLogsWithScreenshots(cfg.LogRetentionDays); err == nil && deps.Runner != nil && len(screenshots) > 0 {

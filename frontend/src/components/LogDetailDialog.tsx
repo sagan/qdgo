@@ -8,6 +8,14 @@ interface LogDetailDialogProps {
   onError?: (message: string) => void;
 }
 
+function formatExecutionTime(detail: TaskLog): string {
+  const createdMs = Date.parse(detail.created_at);
+  const startedLabel = Number.isFinite(createdMs)
+    ? new Date(createdMs - Math.max(0, detail.duration_ms || 0)).toLocaleString()
+    : detail.created_at;
+  return `${startedLabel} (${detail.duration_ms}ms)`;
+}
+
 export default function LogDetailDialog({ log, onClose, onError }: LogDetailDialogProps) {
   const [fullLog, setFullLog] = useState<TaskLog | null>(null);
   const [cachedDetail, setCachedDetail] = useState<TaskLog | null>(null);
@@ -71,7 +79,22 @@ export default function LogDetailDialog({ log, onClose, onError }: LogDetailDial
         },
       }}
     >
-      <DialogTitle>Log Detail #{displayDetail?.id}</DialogTitle>
+      <DialogTitle
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 1,
+          flexWrap: "wrap",
+        }}
+      >
+        <span>Log Detail #{displayDetail?.id}</span>
+        {displayDetail && (
+          <Typography variant="body2" color="text.secondary" component="span">
+            {formatExecutionTime(displayDetail)}
+          </Typography>
+        )}
+      </DialogTitle>
       <DialogContent>
         {displayDetail && (
           <Stack spacing={1} sx={{ mt: 1 }}>

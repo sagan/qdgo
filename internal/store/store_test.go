@@ -801,21 +801,27 @@ func TestLogRetentionAndPagination(t *testing.T) {
 	// SaveSettings persists -1 and 0 properly
 	cfg.LogRetentionDays = -1
 	cfg.MaxConcurrentTasks = 7
+	cfg.MaxConcurrentBrowserTasks = 3
+	cfg.MaxConcurrentBunTasks = 4
 	if err := st.SaveSettings(cfg); err != nil {
 		t.Fatalf("SaveSettings(-1): %v", err)
 	}
 	gotCfg, err := st.GetSettings()
-	if err != nil || gotCfg.LogRetentionDays != -1 || gotCfg.MaxConcurrentTasks != 7 {
-		t.Fatalf("expected LogRetentionDays=-1 and MaxConcurrentTasks=7, got %+v err=%v", gotCfg, err)
+	if err != nil || gotCfg.LogRetentionDays != -1 || gotCfg.MaxConcurrentTasks != 7 || gotCfg.MaxConcurrentBrowserTasks != 3 || gotCfg.MaxConcurrentBunTasks != 4 {
+		t.Fatalf("expected LogRetentionDays=-1 and concurrency 7/3/4, got %+v err=%v", gotCfg, err)
 	}
-	// Invalid <=0 MaxConcurrentTasks falls back to DefaultMaxConcurrentTasks
+	// Invalid <=0 concurrency limits fall back to defaults
 	cfg.MaxConcurrentTasks = 0
+	cfg.MaxConcurrentBrowserTasks = 0
+	cfg.MaxConcurrentBunTasks = -2
 	if err := st.SaveSettings(cfg); err != nil {
 		t.Fatalf("SaveSettings(0): %v", err)
 	}
 	gotCfg, err = st.GetSettings()
-	if err != nil || gotCfg.MaxConcurrentTasks != DefaultMaxConcurrentTasks {
-		t.Fatalf("expected default MaxConcurrentTasks=%d, got %d err=%v", DefaultMaxConcurrentTasks, gotCfg.MaxConcurrentTasks, err)
+	if err != nil || gotCfg.MaxConcurrentTasks != DefaultMaxConcurrentTasks || gotCfg.MaxConcurrentBrowserTasks != DefaultMaxConcurrentBrowserTasks || gotCfg.MaxConcurrentBunTasks != DefaultMaxConcurrentBunTasks {
+		t.Fatalf("expected default concurrency limits (%d/%d/%d), got %d/%d/%d err=%v",
+			DefaultMaxConcurrentTasks, DefaultMaxConcurrentBrowserTasks, DefaultMaxConcurrentBunTasks,
+			gotCfg.MaxConcurrentTasks, gotCfg.MaxConcurrentBrowserTasks, gotCfg.MaxConcurrentBunTasks, err)
 	}
 }
 

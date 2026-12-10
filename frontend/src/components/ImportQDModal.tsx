@@ -40,6 +40,41 @@ interface ImportQDModalProps {
 
 type ImportTab = "file" | "paste" | "url" | "repo";
 
+function parseRepoDateMs(raw?: string): number | null {
+  const s = (raw ?? "").trim();
+  if (!s) return null;
+  const compact = s.match(/^(\d{4})(\d{2})(\d{2})(?:(\d{2})(\d{2})(\d{2}))?$/);
+  if (compact) {
+    return Date.UTC(
+      Number(compact[1]),
+      Number(compact[2]) - 1,
+      Number(compact[3]),
+      Number(compact[4] ?? 0),
+      Number(compact[5] ?? 0),
+      Number(compact[6] ?? 0),
+    );
+  }
+  const isoLike = s.match(
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/,
+  );
+  if (isoLike) {
+    return Date.UTC(
+      Number(isoLike[1]),
+      Number(isoLike[2]) - 1,
+      Number(isoLike[3]),
+      Number(isoLike[4] ?? 0),
+      Number(isoLike[5] ?? 0),
+      Number(isoLike[6] ?? 0),
+    );
+  }
+  const ms = Date.parse(s);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function getRepoItemUpdatedAtMs(item: QDRepoItem): number | null {
+  return parseRepoDateMs(item.date) ?? parseRepoDateMs(item.version);
+}
+
 export default function ImportQDModal({ open, onClose, onImported }: ImportQDModalProps) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
@@ -93,7 +128,17 @@ export default function ImportQDModal({ open, onClose, onImported }: ImportQDMod
             item.comments.toLowerCase().includes(q) ||
             item.filename.toLowerCase().includes(q),
         )
-      : repoItems;
+      : [...repoItems];
+    list.sort((a, b) => {
+      const ta = getRepoItemUpdatedAtMs(a);
+      const tb = getRepoItemUpdatedAtMs(b);
+      if (ta !== null && tb !== null && ta !== tb) return tb - ta;
+      if (ta !== null && tb === null) return -1;
+      if (ta === null && tb !== null) return 1;
+      const nameCmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      if (nameCmp !== 0) return nameCmp;
+      return a.key.localeCompare(b.key);
+    });
     return list.slice(0, 150);
   }, [repoItems, repoSearch]);
 

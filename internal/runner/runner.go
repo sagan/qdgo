@@ -86,8 +86,17 @@ type QueueStatus struct {
 	Running int `json:"running"`
 }
 
+type taskConcurrencyClass uint8
+
+const (
+	concurrencyClassStandard taskConcurrencyClass = iota
+	concurrencyClassBrowser
+	concurrencyClassBun
+)
+
 type queuedWaiter struct {
 	taskID   int64
+	class    taskConcurrencyClass
 	readyCh  chan struct{}
 	canceled bool
 }
@@ -112,27 +121,43 @@ type Runner struct {
 	ccMu               sync.Mutex
 	cloudCookieClients map[cloudCookieClientCacheKey]*cloudcookie.Client
 
-	queueMu        sync.Mutex
-	maxConcurrency int
-	runningCount   int
-	waitQueue      []*queuedWaiter
-	queuedTasks    map[int64]*queuedWaiter
+	queueMu               sync.Mutex
+	maxConcurrency        int
+	maxBrowserConcurrency int
+	maxBunConcurrency     int
+	runningCount          int
+	runningBrowserCount   int
+	runningBunCount       int
+	waitQueue             []*queuedWaiter
+	queuedTasks           map[int64]*queuedWaiter
 }
 
 func NewRunner(st *store.Store, notifier *notify.TelegramNotifier) *Runner {
 	maxConc := store.DefaultMaxConcurrentTasks
+	maxBrowserConc := store.DefaultMaxConcurrentBrowserTasks
+	maxBunConc := store.DefaultMaxConcurrentBunTasks
 	if st != nil {
-		if cfg, err := st.GetSettings(); err == nil && cfg.MaxConcurrentTasks > 0 {
-			maxConc = cfg.MaxConcurrentTasks
+		if cfg, err := st.GetSettings(); err == nil {
+			if cfg.MaxConcurrentTasks > 0 {
+				maxConc = cfg.MaxConcurrentTasks
+			}
+			if cfg.MaxConcurrentBrowserTasks > 0 {
+				maxBrowserConc = cfg.MaxConcurrentBrowserTasks
+			}
+			if cfg.MaxConcurrentBunTasks > 0 {
+				maxBunConc = cfg.MaxConcurrentBunTasks
+			}
 		}
 	}
 	return &Runner{
-		store:              st,
-		notifier:           notifier,
-		activeRuns:         make(map[int64]map[uint64]context.CancelFunc),
-		cloudCookieClients: make(map[cloudCookieClientCacheKey]*cloudcookie.Client),
-		maxConcurrency:     maxConc,
-		queuedTasks:        make(map[int64]*queuedWaiter),
+		store:                 st,
+		notifier:              notifier,
+		activeRuns:            make(map[int64]map[uint64]context.CancelFunc),
+		cloudCookieClients:    make(map[cloudCookieClientCacheKey]*cloudcookie.Client),
+		maxConcurrency:        maxConc,
+		maxBrowserConcurrency: maxBrowserConc,
+		maxBunConcurrency:     maxBunConc,
+		queuedTasks:           make(map[int64]*queuedWaiter),
 	}
 }
 
@@ -285,6 +310,47 @@ func (r *Runner) SetMaxConcurrency(n int) {
 	r.queueMu.Unlock()
 }
 
+// SetMaxBrowserConcurrency updates the maximum concurrent real_browser tasks allowed in the queue.
+func (r *Runner) SetMaxBrowserConcurrency(n int) {
+	if n < 1 {
+		n = 1
+	}
+	r.queueMu.Lock()
+	r.maxBrowserConcurrency = n
+	r.dispatchNextLocked()
+	r.queueMu.Unlock()
+}
+
+// SetMaxBunConcurrency updates the maximum concurrent full_runtime Bun JS tasks allowed in the queue.
+func (r *Runner) SetMaxBunConcurrency(n int) {
+	if n < 1 {
+		n = 1
+	}
+	r.queueMu.Lock()
+	r.maxBunConcurrency = n
+	r.dispatchNextLocked()
+	r.queueMu.Unlock()
+}
+
+// SetConcurrencyLimits updates global, real_browser, and full_runtime Bun concurrency limits atomically.
+func (r *Runner) SetConcurrencyLimits(global, browser, bun int) {
+	if global < 1 {
+		global = 1
+	}
+	if browser < 1 {
+		browser = 1
+	}
+	if bun < 1 {
+		bun = 1
+	}
+	r.queueMu.Lock()
+	r.maxConcurrency = global
+	r.maxBrowserConcurrency = browser
+	r.maxBunConcurrency = bun
+	r.dispatchNextLocked()
+	r.queueMu.Unlock()
+}
+
 // MaxConcurrency returns the current global maximum concurrent tasks setting.
 func (r *Runner) MaxConcurrency() int {
 	r.queueMu.Lock()
@@ -293,6 +359,26 @@ func (r *Runner) MaxConcurrency() int {
 		return store.DefaultMaxConcurrentTasks
 	}
 	return r.maxConcurrency
+}
+
+// MaxBrowserConcurrency returns the current maximum concurrent real_browser tasks setting.
+func (r *Runner) MaxBrowserConcurrency() int {
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	if r.maxBrowserConcurrency < 1 {
+		return store.DefaultMaxConcurrentBrowserTasks
+	}
+	return r.maxBrowserConcurrency
+}
+
+// MaxBunConcurrency returns the current maximum concurrent full_runtime Bun JS tasks setting.
+func (r *Runner) MaxBunConcurrency() int {
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	if r.maxBunConcurrency < 1 {
+		return store.DefaultMaxConcurrentBunTasks
+	}
+	return r.maxBunConcurrency
 }
 
 // IsQueued reports whether taskID is currently waiting in the global execution queue.
@@ -320,22 +406,107 @@ func (r *Runner) ensureQueueInitLocked() {
 	if r.maxConcurrency < 1 {
 		r.maxConcurrency = store.DefaultMaxConcurrentTasks
 	}
+	if r.maxBrowserConcurrency < 1 {
+		r.maxBrowserConcurrency = store.DefaultMaxConcurrentBrowserTasks
+	}
+	if r.maxBunConcurrency < 1 {
+		r.maxBunConcurrency = store.DefaultMaxConcurrentBunTasks
+	}
 	if r.queuedTasks == nil {
 		r.queuedTasks = make(map[int64]*queuedWaiter)
 	}
 }
 
+func (r *Runner) resolveTaskConcurrencyClass(taskID int64) taskConcurrencyClass {
+	if r.store == nil || taskID <= 0 {
+		return concurrencyClassStandard
+	}
+	task, err := r.store.GetTask(taskID)
+	if err != nil {
+		return concurrencyClassStandard
+	}
+	realBrowser := task.RealBrowser
+	fullRuntime := task.FullRuntime
+	if task.TemplateID != nil && *task.TemplateID > 0 {
+		if tpl, tplErr := r.store.GetTemplate(*task.TemplateID); tplErr == nil {
+			if tpl.Type == "url" {
+				realBrowser = true
+			} else if tpl.FullRuntime {
+				fullRuntime = true
+			}
+		}
+	}
+	if task.TaskType == "js" {
+		if fullRuntime {
+			return concurrencyClassBun
+		}
+		return concurrencyClassStandard
+	}
+	if realBrowser {
+		return concurrencyClassBrowser
+	}
+	return concurrencyClassStandard
+}
+
+func (r *Runner) canStartClassLocked(class taskConcurrencyClass) bool {
+	if r.runningCount >= r.maxConcurrency {
+		return false
+	}
+	switch class {
+	case concurrencyClassBrowser:
+		return r.runningBrowserCount < r.maxBrowserConcurrency
+	case concurrencyClassBun:
+		return r.runningBunCount < r.maxBunConcurrency
+	default:
+		return true
+	}
+}
+
+func (r *Runner) incrementRunningLocked(class taskConcurrencyClass) {
+	r.runningCount++
+	switch class {
+	case concurrencyClassBrowser:
+		r.runningBrowserCount++
+	case concurrencyClassBun:
+		r.runningBunCount++
+	}
+}
+
+func (r *Runner) decrementRunningLocked(class taskConcurrencyClass) {
+	if r.runningCount > 0 {
+		r.runningCount--
+	}
+	switch class {
+	case concurrencyClassBrowser:
+		if r.runningBrowserCount > 0 {
+			r.runningBrowserCount--
+		}
+	case concurrencyClassBun:
+		if r.runningBunCount > 0 {
+			r.runningBunCount--
+		}
+	}
+}
+
 func (r *Runner) dispatchNextLocked() {
-	for r.runningCount < r.maxConcurrency && len(r.waitQueue) > 0 {
-		w := r.waitQueue[0]
-		r.waitQueue = r.waitQueue[1:]
+	r.ensureQueueInitLocked()
+	if len(r.waitQueue) == 0 {
+		return
+	}
+	kept := r.waitQueue[:0]
+	for _, w := range r.waitQueue {
 		if w.canceled {
 			continue
 		}
-		delete(r.queuedTasks, w.taskID)
-		r.runningCount++
-		close(w.readyCh)
+		if r.canStartClassLocked(w.class) {
+			delete(r.queuedTasks, w.taskID)
+			r.incrementRunningLocked(w.class)
+			close(w.readyCh)
+			continue
+		}
+		kept = append(kept, w)
 	}
+	r.waitQueue = kept
 }
 
 func (r *Runner) removeWaiterLocked(target *queuedWaiter) {
@@ -347,25 +518,29 @@ func (r *Runner) removeWaiterLocked(target *queuedWaiter) {
 	}
 }
 
-func (r *Runner) releaseSlot() {
+func (r *Runner) releaseSlot(class taskConcurrencyClass) {
 	r.queueMu.Lock()
-	if r.runningCount > 0 {
-		r.runningCount--
-	}
+	r.decrementRunningLocked(class)
 	r.dispatchNextLocked()
 	r.queueMu.Unlock()
+}
+
+func (r *Runner) releaseSlotForClass(class taskConcurrencyClass) func() {
+	return func() {
+		r.releaseSlot(class)
+	}
 }
 
 func (r *Runner) waitForSlot(ctx context.Context, taskID int64, w *queuedWaiter) (func(), error) {
 	select {
 	case <-w.readyCh:
-		return r.releaseSlot, nil
+		return r.releaseSlotForClass(w.class), nil
 	case <-ctx.Done():
 		r.queueMu.Lock()
 		select {
 		case <-w.readyCh:
 			r.queueMu.Unlock()
-			r.releaseSlot()
+			r.releaseSlot(w.class)
 			return nil, ctx.Err()
 		default:
 		}
@@ -380,19 +555,22 @@ func (r *Runner) waitForSlot(ctx context.Context, taskID int64, w *queuedWaiter)
 }
 
 func (r *Runner) acquireSlot(ctx context.Context, taskID int64) (func(), error) {
+	class := r.resolveTaskConcurrencyClass(taskID)
+
 	r.queueMu.Lock()
 	r.ensureQueueInitLocked()
 	if _, exists := r.queuedTasks[taskID]; exists {
 		r.queueMu.Unlock()
 		return nil, ErrTaskAlreadyQueued
 	}
-	if len(r.waitQueue) == 0 && r.runningCount < r.maxConcurrency {
-		r.runningCount++
+	if r.canStartClassLocked(class) {
+		r.incrementRunningLocked(class)
 		r.queueMu.Unlock()
-		return r.releaseSlot, nil
+		return r.releaseSlotForClass(class), nil
 	}
 	w := &queuedWaiter{
 		taskID:  taskID,
+		class:   class,
 		readyCh: make(chan struct{}),
 	}
 	r.waitQueue = append(r.waitQueue, w)
@@ -405,6 +583,16 @@ func (r *Runner) acquireSlot(ctx context.Context, taskID int64) (func(), error) 
 // EnqueueBatch enqueues multiple task IDs into the global queue for asynchronous manual execution.
 // Duplicate IDs or tasks already waiting in the global queue are skipped.
 func (r *Runner) EnqueueBatch(ids []int64, debug bool) (int, QueueStatus) {
+	classes := make(map[int64]taskConcurrencyClass, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, seen := classes[id]; !seen {
+			classes[id] = r.resolveTaskConcurrencyClass(id)
+		}
+	}
+
 	r.queueMu.Lock()
 	r.ensureQueueInitLocked()
 
@@ -416,19 +604,21 @@ func (r *Runner) EnqueueBatch(ids []int64, debug bool) (int, QueueStatus) {
 		if _, exists := r.queuedTasks[id]; exists {
 			continue
 		}
+		class := classes[id]
 		runCtx, runCancel := r.registerActiveRun(context.Background(), id)
-		if len(r.waitQueue) == 0 && r.runningCount < r.maxConcurrency {
-			r.runningCount++
+		if r.canStartClassLocked(class) {
+			r.incrementRunningLocked(class)
 			queued++
-			go func(taskID int64, ctx context.Context, cancel context.CancelFunc) {
+			go func(taskID int64, taskClass taskConcurrencyClass, ctx context.Context, cancel context.CancelFunc) {
 				defer cancel()
-				defer r.releaseSlot()
+				defer r.releaseSlot(taskClass)
 				_, _ = r.runTaskDirect(ctx, taskID, "manual", RunOptions{Debug: debug})
-			}(id, runCtx, runCancel)
+			}(id, class, runCtx, runCancel)
 			continue
 		}
 		w := &queuedWaiter{
 			taskID:  id,
+			class:   class,
 			readyCh: make(chan struct{}),
 		}
 		r.waitQueue = append(r.waitQueue, w)

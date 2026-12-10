@@ -226,6 +226,8 @@ export interface Settings {
   detected_bun_path?: string;
   log_retention_days: number;
   max_concurrent_tasks: number;
+  max_concurrent_browser_tasks: number;
+  max_concurrent_bun_tasks: number;
   scheduler_timezone?: string;
   ai_base_url: string;
   ai_api_token: string;

@@ -70,6 +70,8 @@ const DEFAULT_SETTINGS: Settings = {
   detected_bun_path: "",
   log_retention_days: 31,
   max_concurrent_tasks: 20,
+  max_concurrent_browser_tasks: 2,
+  max_concurrent_bun_tasks: 3,
   scheduler_timezone: "",
   ai_base_url: "",
   ai_api_token: "",
@@ -508,7 +510,45 @@ export default function SettingsPage() {
                       setCfg({ ...cfg, max_concurrent_tasks: Math.max(1, Math.trunc(parsed)) });
                     }
                   }}
-                  helperText={`Up to ${cfg.max_concurrent_tasks} queued task(s) can run at the same time. Default is 20.`}
+                  helperText={`Up to ${cfg.max_concurrent_tasks} queued task(s) can run at the same time across all types. Default is 20.`}
+                  fullWidth
+                />
+                <TextField
+                  label="Max Concurrent Browser Tasks"
+                  type="number"
+                  slotProps={{ htmlInput: { min: 1, step: 1 } }}
+                  value={cfg.max_concurrent_browser_tasks}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === "") {
+                      setCfg({ ...cfg, max_concurrent_browser_tasks: 1 });
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (Number.isFinite(parsed)) {
+                      setCfg({ ...cfg, max_concurrent_browser_tasks: Math.max(1, Math.trunc(parsed)) });
+                    }
+                  }}
+                  helperText={`Up to ${cfg.max_concurrent_browser_tasks} real_browser URL task(s) can run at the same time (also capped by Max Concurrent Tasks). Default is 2.`}
+                  fullWidth
+                />
+                <TextField
+                  label="Max Concurrent Full-Runtime JS Tasks"
+                  type="number"
+                  slotProps={{ htmlInput: { min: 1, step: 1 } }}
+                  value={cfg.max_concurrent_bun_tasks}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === "") {
+                      setCfg({ ...cfg, max_concurrent_bun_tasks: 1 });
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (Number.isFinite(parsed)) {
+                      setCfg({ ...cfg, max_concurrent_bun_tasks: Math.max(1, Math.trunc(parsed)) });
+                    }
+                  }}
+                  helperText={`Up to ${cfg.max_concurrent_bun_tasks} full_runtime Bun JS task(s) can run at the same time (also capped by Max Concurrent Tasks). Default is 3.`}
                   fullWidth
                 />
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
@@ -518,7 +558,11 @@ export default function SettingsPage() {
                     onClick={() =>
                       handleSaveSection(
                         "concurrency",
-                        { max_concurrent_tasks: cfg.max_concurrent_tasks },
+                        {
+                          max_concurrent_tasks: cfg.max_concurrent_tasks,
+                          max_concurrent_browser_tasks: cfg.max_concurrent_browser_tasks,
+                          max_concurrent_bun_tasks: cfg.max_concurrent_bun_tasks,
+                        },
                         "Task Queue Concurrency settings saved.",
                       )
                     }
@@ -526,9 +570,12 @@ export default function SettingsPage() {
                   >
                     {savingSection === "concurrency" ? "Saving..." : "Save"}
                   </Button>
-                  {hasLoadedRef.current && cfg.max_concurrent_tasks !== savedCfg.max_concurrent_tasks && (
-                    <Chip size="small" color="warning" variant="outlined" label="Unsaved" title="Unsaved change" />
-                  )}
+                  {hasLoadedRef.current &&
+                    (cfg.max_concurrent_tasks !== savedCfg.max_concurrent_tasks ||
+                      cfg.max_concurrent_browser_tasks !== savedCfg.max_concurrent_browser_tasks ||
+                      cfg.max_concurrent_bun_tasks !== savedCfg.max_concurrent_bun_tasks) && (
+                      <Chip size="small" color="warning" variant="outlined" label="Unsaved" title="Unsaved change" />
+                    )}
                 </Box>
               </Stack>
             </CardContent>

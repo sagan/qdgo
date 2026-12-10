@@ -1456,8 +1456,8 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 			s.runner.DeleteScreenshots(screenshots)
 		}
 	}
-	if patch.MaxConcurrentTasks != nil && s.runner != nil {
-		s.runner.SetMaxConcurrency(saved.MaxConcurrentTasks)
+	if (patch.MaxConcurrentTasks != nil || patch.MaxConcurrentBrowserTasks != nil || patch.MaxConcurrentBunTasks != nil) && s.runner != nil {
+		s.runner.SetConcurrencyLimits(saved.MaxConcurrentTasks, saved.MaxConcurrentBrowserTasks, saved.MaxConcurrentBunTasks)
 	}
 	s.populateRuntimeSettings(&saved)
 	writeJSON(w, http.StatusOK, saved)

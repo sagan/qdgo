@@ -1317,12 +1317,14 @@ func TestPartialSaveSettings(t *testing.T) {
 	defer st.Close()
 
 	if err := st.SaveSettings(store.Settings{
-		TelegramBotToken:   "bot-token-1",
-		TelegramChatID:     "chat-1",
-		TelegramNotifyMode: "always",
-		BrowserCDPURL:      "http://127.0.0.1:9222",
-		LogRetentionDays:   31,
-		MaxConcurrentTasks: 12,
+		TelegramBotToken:          "bot-token-1",
+		TelegramChatID:            "chat-1",
+		TelegramNotifyMode:        "always",
+		BrowserCDPURL:             "http://127.0.0.1:9222",
+		LogRetentionDays:          31,
+		MaxConcurrentTasks:        12,
+		MaxConcurrentBrowserTasks: 4,
+		MaxConcurrentBunTasks:     5,
 	}); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
@@ -1344,7 +1346,7 @@ func TestPartialSaveSettings(t *testing.T) {
 	if saved.LogRetentionDays != 7 {
 		t.Fatalf("expected log_retention_days 7, got %d", saved.LogRetentionDays)
 	}
-	if saved.MaxConcurrentTasks != 12 || saved.TelegramBotToken != "bot-token-1" || saved.BrowserCDPURL != "http://127.0.0.1:9222" {
+	if saved.MaxConcurrentTasks != 12 || saved.MaxConcurrentBrowserTasks != 4 || saved.MaxConcurrentBunTasks != 5 || saved.TelegramBotToken != "bot-token-1" || saved.BrowserCDPURL != "http://127.0.0.1:9222" {
 		t.Fatalf("partial update overwrote unrelated settings: %+v", saved)
 	}
 }

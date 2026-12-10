@@ -93,7 +93,45 @@ func FetchRepoHistory(ctx context.Context, repoURL string) (RepoHistory, string,
 	return RepoHistory{}, rawBase, lastErr
 }
 
-// SummarizeRepoHistory converts a RepoHistory map into a sorted slice of RepoItemSummary.
+var repoDateLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02 15:04:05",
+	"2006-01-02 15:04",
+	"2006-01-02",
+	"2006/01/02 15:04:05",
+	"2006/01/02 15:04",
+	"2006/01/02",
+	"2006-1-2 15:04:05",
+	"2006-1-2",
+	"2006/1/2 15:04:05",
+	"2006/1/2",
+	"20060102150405",
+	"20060102",
+}
+
+func parseRepoDate(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range repoDateLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func repoItemUpdatedAt(item RepoItemSummary) (time.Time, bool) {
+	if t, ok := parseRepoDate(item.Date); ok {
+		return t, true
+	}
+	return parseRepoDate(item.Version)
+}
+
+// SummarizeRepoHistory converts a RepoHistory map into a slice of RepoItemSummary
+// sorted by template update time descending (newest first), with name/key ascending as tiebreakers.
 func SummarizeRepoHistory(hist RepoHistory) []RepoItemSummary {
 	items := make([]RepoItemSummary, 0, len(hist.Har))
 	for k, v := range hist.Har {
@@ -115,7 +153,19 @@ func SummarizeRepoHistory(hist RepoHistory) []RepoItemSummary {
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {
-		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+		ti, okI := repoItemUpdatedAt(items[i])
+		tj, okJ := repoItemUpdatedAt(items[j])
+		if okI != okJ {
+			return okI
+		}
+		if okI && !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		ni, nj := strings.ToLower(items[i].Name), strings.ToLower(items[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return items[i].Key < items[j].Key
 	})
 	return items
 }
