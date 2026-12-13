@@ -484,9 +484,10 @@ export const api = {
   getBatchRunStatus: () => request<BatchRunStatus>("/api/v1/tasks/run-batch"),
   batchUpdateTasks: (payload: {
     task_ids: number[];
-    action: "enable" | "disable" | "add_tag" | "remove_tag" | "set_profile";
+    action: "enable" | "disable" | "add_tag" | "remove_tag" | "set_profile" | "set_cron";
     tag?: string;
     profile_id?: number;
+    cron_expr?: string;
   }) =>
     mutate<{ updated: number }>(
       "/api/v1/tasks/batch",

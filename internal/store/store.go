@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -176,7 +177,7 @@ type TaskLog struct {
 }
 
 const (
-	DefaultLogRetentionDays        = 31
+	DefaultLogRetentionDays          = 31
 	DefaultMaxConcurrentTasks        = 20
 	DefaultMaxConcurrentBrowserTasks = 2
 	DefaultMaxConcurrentBunTasks     = 3
@@ -1383,6 +1384,54 @@ func (s *Store) BatchSetTasksProfile(ids []int64, profileID int64) (int64, error
 	return updated, nil
 }
 
+// BatchSetTasksCron updates cron_expr for the given task IDs after validating the expression.
+func (s *Store) BatchSetTasksCron(ids []int64, cronExpr string) (int64, error) {
+	cronExpr = strings.TrimSpace(cronExpr)
+	if cronExpr == "" {
+		return 0, errors.New("cron_expr is required")
+	}
+	if _, err := cronx.ResolveCronExpr(cronExpr, "batch-validate", nil); err != nil {
+		return 0, fmt.Errorf("invalid cron_expr: %w", err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE tasks SET cron_expr = ?, updated_at = ? WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	now := time.Now().UTC()
+	var updated int64
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		res, err := stmt.Exec(cronExpr, now, id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		updated += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
 func (s *Store) DeleteTask(id int64) error {
 	res, err := s.db.Exec(`DELETE FROM tasks WHERE id = ?`, id)
 	if err != nil {
@@ -2275,11 +2324,27 @@ func (s *Store) DeleteSavedFilter(id int64) error {
 	return nil
 }
 
-var scriptURLRe = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>\\)\]}]+`)
+var scriptURLRe = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>\\)\]{}]+`)
 
-// extractFirstURL returns the first http(s) URL found in a JS source, or "".
 func extractFirstURL(script string) string {
-	return scriptURLRe.FindString(script)
+	for _, raw := range scriptURLRe.FindAllString(script, -1) {
+		// Cut off JS template interpolation like "${...}"
+		if idx := strings.Index(raw, "${"); idx != -1 {
+			raw = raw[:idx]
+		}
+		// Also strip a lone trailing "$" if the regex stopped at "{"
+		cleaned := strings.TrimRight(raw, ".,;:!?$")
+
+		u, err := url.ParseRequestURI(cleaned)
+		if err != nil {
+			continue
+		}
+		if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			continue
+		}
+		return cleaned
+	}
+	return ""
 }
 
 // ParseDotEnv parses .env formatted text (KEY=VALUE lines, # comments, optional export prefix, single/double quotes).

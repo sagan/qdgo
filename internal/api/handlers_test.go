@@ -241,6 +241,28 @@ func TestSavedFiltersAndBatchRunAPI(t *testing.T) {
 		t.Fatalf("POST /api/v1/tasks/batch restore profile status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
+	// Set cron via batch
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(fmt.Sprintf(`{"task_ids":[%d],"action":"set_cron","cron_expr":"H 9 * * *"}`, task.ID)))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tasks/batch set_cron status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	gotTask, err = st.GetTask(task.ID)
+	if err != nil || gotTask.CronExpr != "H 9 * * *" {
+		t.Fatalf("expected cron_expr='H 9 * * *', got %q err=%v", gotTask.CronExpr, err)
+	}
+
+	// Set cron with invalid cron_expr returns 400
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks/batch", bytes.NewBufferString(fmt.Sprintf(`{"task_ids":[%d],"action":"set_cron","cron_expr":"invalid-cron"}`, task.ID)))
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid cron_expr, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
 	// Auth settings reset requires valid current_admin_token
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/auth", bytes.NewBufferString(`{"generate_mcp_token":true,"current_admin_token":"wrong"}`))
 	req.Header.Set("Authorization", "Bearer test-token")

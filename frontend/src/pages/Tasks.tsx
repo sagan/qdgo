@@ -294,6 +294,8 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
   const [editTagsValue, setEditTagsValue] = useState("");
   const [setProfileOpen, setSetProfileOpen] = useState(false);
   const [setProfileValue, setSetProfileValue] = useState("");
+  const [setCronOpen, setSetCronOpen] = useState(false);
+  const [setCronValue, setSetCronValue] = useState("");
 
   const load = async (options?: { signal?: AbortSignal; skipCache?: boolean }) => {
     await loadWithSwr<[Task[], Profile[], Assertion[], SavedFilter[], Template[]]>({
@@ -635,6 +637,36 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
       setToast({
         severity: "success",
         text: `Set profile to "${profileName(profileId)}" for ${res.updated} task(s).`,
+      });
+    } catch (e: unknown) {
+      setToast({ severity: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBatchUpdating(false);
+    }
+  };
+
+  const handleOpenSetCron = () => {
+    setMoreAnchorEl(null);
+    setSetCronValue("");
+    setSetCronOpen(true);
+  };
+
+  const handleConfirmSetCron = async () => {
+    const cronExpr = setCronValue.trim();
+    if (!cronExpr || filteredTasks.length === 0) return;
+    setBatchUpdating(true);
+    try {
+      const res = await api.batchUpdateTasks({
+        task_ids: filteredTasks.map((t) => t.id),
+        action: "set_cron",
+        cron_expr: cronExpr,
+      });
+      await load();
+      setSetCronOpen(false);
+      setSetCronValue("");
+      setToast({
+        severity: "success",
+        text: `Set cron to "${cronExpr}" for ${res.updated} task(s).`,
       });
     } catch (e: unknown) {
       setToast({ severity: "error", text: e instanceof Error ? e.message : String(e) });
@@ -1008,6 +1040,7 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             <MenuItem onClick={handleOpenSetProfile} disabled={profiles.length === 0}>
               Set Profile ({filteredTasks.length})
             </MenuItem>
+            <MenuItem onClick={handleOpenSetCron}>Set Cron ({filteredTasks.length})</MenuItem>
           </Menu>
           {!isMobile && (
             <Button variant="outlined" startIcon={<RefreshIcon />} onClick={handleRefresh} disabled={refreshing}>
@@ -2157,6 +2190,38 @@ export default function Tasks({ onViewLogs }: { onViewLogs?: (taskId: number) =>
             Cancel
           </Button>
           <Button variant="contained" onClick={handleConfirmSetProfile} disabled={!setProfileValue || batchUpdating}>
+            {batchUpdating ? "Applying..." : "Apply"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={setCronOpen} onClose={() => !batchUpdating && setSetCronOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Set Cron ({filteredTasks.length} tasks)</DialogTitle>
+        <DialogContent>
+          <TextField
+            autoFocus
+            fullWidth
+            size="small"
+            sx={{ mt: 1 }}
+            label="Schedule (Cron)"
+            placeholder="~ 8 * * *"
+            value={setCronValue}
+            onChange={(e) => setSetCronValue(e.target.value)}
+            helperText="Supports standard cron (0 8 * * *), OpenBSD random (~ 8 * * *, 0~3~ 8 * * *), and Jenkins hash (H 8 * * *)"
+            slotProps={{ input: { sx: { fontFamily: "monospace" } } }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && setCronValue.trim() && !batchUpdating) {
+                e.preventDefault();
+                handleConfirmSetCron();
+              }
+            }}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setSetCronOpen(false)} disabled={batchUpdating}>
+            Cancel
+          </Button>
+          <Button variant="contained" onClick={handleConfirmSetCron} disabled={!setCronValue.trim() || batchUpdating}>
             {batchUpdating ? "Applying..." : "Apply"}
           </Button>
         </DialogActions>

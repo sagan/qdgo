@@ -1199,6 +1199,7 @@ func (s *Server) handleBatchTasks(w http.ResponseWriter, r *http.Request) {
 		Action    string  `json:"action"`
 		Tag       string  `json:"tag"`
 		ProfileID int64   `json:"profile_id"`
+		CronExpr  string  `json:"cron_expr"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
@@ -1231,8 +1232,13 @@ func (s *Server) handleBatchTasks(w http.ResponseWriter, r *http.Request) {
 		updated, err = s.store.BatchUpdateTaskTag(req.TaskIDs, req.Tag, false)
 	case "set_profile":
 		updated, err = s.store.BatchSetTasksProfile(req.TaskIDs, req.ProfileID)
+	case "set_cron":
+		updated, err = s.store.BatchSetTasksCron(req.TaskIDs, req.CronExpr)
+		if err == nil && s.scheduler != nil {
+			_ = s.scheduler.Reload()
+		}
 	default:
-		writeError(w, http.StatusBadRequest, "invalid action: must be enable, disable, add_tag, remove_tag, or set_profile")
+		writeError(w, http.StatusBadRequest, "invalid action: must be enable, disable, add_tag, remove_tag, set_profile, or set_cron")
 		return
 	}
 	if err != nil {
