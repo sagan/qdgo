@@ -537,3 +537,255 @@ func TestConvertHAR_TopLevelRulesSliceECBAndAPIParams(t *testing.T) {
 		t.Fatalf("generated JS failed to parse: %v\n%s", err, res.Script)
 	}
 }
+
+func TestConvertHAR_DJITemplateWithInlineSetSelectGlobalRegexAndLoopMeta(t *testing.T) {
+	harJSON := `[
+    {
+        "comment": "基础签到：获取登录信息并提取用户资料",
+        "request": {
+            "method": "GET",
+            "url": "https://bbs.dji.com/api/v2/users/login-info?device=desktop&t={{ multiply(timestamp('float'), 1000)|int }}",
+            "headers": [
+                {"name": "Referer", "value": "https://bbs.dji.com/"},
+                {"name": "Cookie", "value": "{{cookie}}"}
+            ],
+            "cookies": []
+        },
+        "rule": {
+            "success_asserts": [
+                {"re": "200", "from": "status"},
+                {"re": "\"item\":\\s*\\{", "from": "content"}
+            ],
+            "failed_asserts": [
+                {"re": "\"item\":\\s*null|您需要先登录", "from": "content"}
+            ],
+            "extract_variables": [
+                {"name": "uid", "re": "\"id\":\\s*(\\d+)", "from": "content"},
+                {"name": "uuid", "re": "\"uuid\":\\s*\"([^\"]+)\"", "from": "content"},
+                {"name": "username", "re": "\"name\":\\s*\"([^\"]+)\"", "from": "content"},
+                {"name": "start_credits", "re": "\"credits\":\\s*(\\d+)", "from": "content"},
+                {"name": "login_signed", "re": "\"signed\":\\s*(true|false)", "from": "content"}
+            ]
+        }
+    },
+    {
+        "comment": "基础签到：查询签到状态",
+        "request": {
+            "method": "GET",
+            "url": "https://bbs.dji.com/api/v2/home/paulsigns/user?device=desktop&t={{ multiply(timestamp('float'), 1000)|int }}",
+            "headers": [
+                {"name": "Cookie", "value": "{{cookie}}"}
+            ]
+        },
+        "rule": {
+            "success_asserts": [
+                {"re": "200", "from": "status"},
+                {"re": "\"signed\":\\s*(true|false)", "from": "content"}
+            ],
+            "failed_asserts": [{"re": "您需要先登录", "from": "content"}],
+            "extract_variables": [
+                {"name": "pre_signed", "re": "\"signed\":\\s*(true|false)", "from": "content"},
+                {"name": "sign_days", "re": "\"days\":\\s*(\\d+)", "from": "content"},
+                {"name": "sign_lasted", "re": "\"lasted\":\\s*(\\d+)", "from": "content"}
+            ]
+        }
+    },
+    {
+        "request": {"method": "GET", "url": "{% if pre_signed != \"true\" %}"}
+    },
+    {
+        "comment": "基础签到：执行每日签到",
+        "request": {
+            "method": "POST",
+            "url": "https://bbs.dji.com/api/v2/home/paulsigns/sign?device=desktop",
+            "headers": [{"name": "Cookie", "value": "{{cookie}}"}],
+            "data": ""
+        },
+        "rule": {
+            "success_asserts": [{"re": "200", "from": "status"}],
+            "extract_variables": [
+                {"name": "sign_success", "re": "\"success\":\\s*(\\w+)", "from": "content"},
+                {"name": "increased", "re": "\"increased\":\\s*(\\d+)", "from": "content"}
+            ]
+        }
+    },
+    {
+        "request": {"method": "GET", "url": "{% endif %}"}
+    },
+    {
+        "comment": "空间访问积分：访问自己的个人空间",
+        "request": {
+            "method": "GET",
+            "url": "https://bbs.dji.com/pro/user-center?uid={{uid}}&uuid={{uuid}}&do=thread",
+            "headers": [{"name": "Cookie", "value": "{{cookie}}"}]
+        },
+        "rule": {
+            "success_asserts": [{"re": "200", "from": "status"}],
+            "extract_variables": [
+                {"name": "own_space_status", "re": "(\\d+)", "from": "status"}
+            ]
+        }
+    },
+    {
+        "comment": "空间访问积分：获取公开帖子列表并提取他人空间候选",
+        "request": {
+            "method": "GET",
+            "url": "https://bbs.dji.com/api/v2/forum/thread/list?device=desktop&limit=10",
+            "headers": [{"name": "Cookie", "value": "{{cookie}}"}]
+        },
+        "rule": {
+            "success_asserts": [{"re": "200", "from": "status"}],
+            "extract_variables": [
+                {"name": "author_uids", "re": "/\"author\":\\{\"id\":(\\d+),\"uuid\":\"[^\"]+\"/g", "from": "content"},
+                {"name": "author_uuids", "re": "/\"author\":\\{\"id\":\\d+,\"uuid\":\"([^\"]+)\"/g", "from": "content"}
+            ]
+        }
+    },
+    {"request": {"method": "GET", "url": "{% for _ in range(10) %}"}},
+    {"request": {"method": "GET", "url": "{% if int(loop_index0) < len(author_uids) and int(loop_index0) < len(author_uuids) %}"}},
+    {
+        "comment": "空间访问积分：访问他人个人空间",
+        "request": {
+            "method": "GET",
+            "url": "https://bbs.dji.com/pro/user-center?uid={{author_uids[int(loop_index0)]}}&uuid={{author_uuids[int(loop_index0)]}}",
+            "headers": [{"name": "Cookie", "value": "{{cookie}}"}]
+        },
+        "rule": {
+            "success_asserts": [{"re": "200", "from": "status"}],
+            "extract_variables": [
+                {"name": "other_space_status", "re": "(\\d+)", "from": "status"}
+            ]
+        }
+    },
+    {"request": {"method": "GET", "url": "{% endif %}"}},
+    {"request": {"method": "GET", "url": "{% endfor %}"}},
+    {
+        "comment": "获取最终积分",
+        "request": {
+            "method": "GET",
+            "url": "https://bbs.dji.com/api/v2/users/login-info?device=desktop&t={{ multiply(timestamp('float'), 1000)|int }}",
+            "headers": [{"name": "Cookie", "value": "{{cookie}}"}]
+        },
+        "rule": {
+            "success_asserts": [{"re": "200", "from": "status"}],
+            "extract_variables": [
+                {"name": "final_credits", "re": "\"credits\":\\s*(\\d+)", "from": "content"},
+                {"name": "final_signed", "re": "\"signed\":\\s*(true|false)", "from": "content"}
+            ]
+        }
+    },
+    {
+        "comment": "积分账本：获取最近任务奖励记录",
+        "request": {
+            "method": "GET",
+            "url": "https://bbs.dji.com/api/v2/users/credits/logs?device=desktop&page=1&page_size=20",
+            "headers": [{"name": "Cookie", "value": "{{cookie}}"}]
+        },
+        "rule": {
+            "success_asserts": [{"re": "200", "from": "status"}],
+            "extract_variables": [
+                {"name": "credit_log_types", "re": "/\"type\":\\s*\"([^\"]+)\"/g", "from": "content"},
+                {"name": "credit_log_changes", "re": "/\"changeCredits\":\\s*(-?\\d+)/g", "from": "content"},
+                {"name": "credit_log_balances", "re": "/\"availableCredits\":\\s*(\\d+)/g", "from": "content"}
+            ]
+        }
+    },
+    {
+        "comment": "生成多行日志",
+        "request": {
+            "method": "POST",
+            "url": "api://util/unicode",
+            "headers": [{"name": "Content-Type", "value": "application/x-www-form-urlencoded"}],
+            "data": "html_unescape=false&content={% set final_points = final_credits|default('0')|int %}{% set other_ok_count = [author_uids|default([])|length, author_uuids|default([])|length, 10]|min %}{% set other_points = [((credit_log_types|default([]))|select('equalto', '访问他人空间奖励')|list|length), 5]|min %}{% set own_points = 5 if ('访问个人空间奖励' in (credit_log_types|default([])) or '登录奖励' in (credit_log_types|default([])) or own_space_status|default('0')|int == 200) else 0 %}{% set sign_ok = final_signed|default(pre_signed|default(login_signed|default('false'))) == 'true' %}{% set sign_points = 2 if sign_ok and ('签到奖励' in (credit_log_types|default([])) or (sign_success|default('false')) == 'true') else 0 %}{% set ledger_points = sign_points + own_points + other_points %}{% set display_start = (final_points - ledger_points) if ledger_points > 0 else start_credits|default('?') %}{% set own_ok = own_space_status|default('0')|int == 200 or own_points > 0 %}{% set task_status = '完成' if sign_ok and own_ok and other_ok_count >= 10 else ('部分完成' if sign_ok or own_ok or other_ok_count > 0 else '失败') %}{{ ('【个人信息】\\r\\n' ~ '用户：【' ~ (username|default('')) ~ '】 UID：【' ~ (uid|default('')) ~ '】\\r\\n' ~ '任务情况：【' ~ task_status ~ '】 连签天数：【' ~ (sign_days|default('?')) ~ '】\\r\\n\\r\\n' ~ '【任务情况】\\r\\n' ~ '签到：【' ~ ('成功' if sign_ok else '失败') ~ '】\\r\\n' ~ '个人空间：【' ~ ('成功' if own_ok else '失败') ~ '】\\r\\n' ~ '他人空间：【成功' ~ other_ok_count ~ '次】\\r\\n\\r\\n' ~ '【积分情况】\\r\\n' ~ '积分变化：【' ~ display_start ~ ' -> ' ~ (final_credits|default('?')) ~ '】\\r\\n' ~ '账本拆分：【签到 +' ~ sign_points ~ '；个人空间 +' ~ own_points ~ '；他人空间 +' ~ other_points ~ '】')|urlencode }}"
+        },
+        "rule": {
+            "success_asserts": [
+                {"re": "200", "from": "status"},
+                {"re": "\"状态\": \"200\"", "from": "content"}
+            ],
+            "extract_variables": [
+                {"name": "__log__", "re": "\"转换后\": \"([\\s\\S]*?)\",\\s*\"状态\"", "from": "content"}
+            ]
+        }
+    }
+]`
+	entries, err := ParseHAR([]byte(harJSON))
+	if err != nil {
+		t.Fatalf("ParseHAR failed: %v", err)
+	}
+	res, err := ConvertHAR(entries, ConvertOptions{Name: "DJI BBS"})
+	if err != nil {
+		t.Fatalf("ConvertHAR failed: %v", err)
+	}
+
+	// None of the {% set %} local variables should be falsely detected as user @param env vars.
+	if len(res.Variables) != 0 {
+		t.Fatalf("expected 0 user variables, got %v\nscript:\n%s", res.Variables, res.Script)
+	}
+	// Raw Jinja {% ... %} tags must not remain in the generated JS.
+	if strings.Contains(res.Script, "{%") || strings.Contains(res.Script, "%}") {
+		t.Fatalf("raw Jinja statements remained in generated JS:\n%s", res.Script)
+	}
+	// Verify loop_index0 is actually updated inside the for loop.
+	if !strings.Contains(res.Script, "loop_index0 = String(_i_") {
+		t.Fatalf("expected loop_index0 to be updated in for loop:\n%s", res.Script)
+	}
+	// Verify global regex extraction helper is used for /.../g rules.
+	if !strings.Contains(res.Script, "_qdRegexExtract(") {
+		t.Fatalf("expected _qdRegexExtract for /.../g extract_variables:\n%s", res.Script)
+	}
+	// Verify select('equalto', ...) filter is transpiled to _qdSelect.
+	if !strings.Contains(res.Script, "_qdSelect(") {
+		t.Fatalf("expected _qdSelect for |select('equalto', ...):\n%s", res.Script)
+	}
+	// Verify outer |urlencode was unwrapped for api://util/unicode content param.
+	if strings.Contains(res.Script, "_qdUrlencode(") {
+		t.Fatalf("expected outer |urlencode unwrapped for api:// param:\n%s", res.Script)
+	}
+	// Verify standalone JS parses cleanly.
+	if _, err := parser.ParseFile(nil, "", res.Script, 0); err != nil {
+		t.Fatalf("generated JS failed to parse: %v\n%s", err, res.Script)
+	}
+}
+
+func TestConvertHAR_JinjaStatementsAndStepLevelSet(t *testing.T) {
+	harJSON := `[
+		{
+			"request": {"method": "GET", "url": "{% set total = 0 %}"}
+		},
+		{
+			"request": {"method": "GET", "url": "{% set total = total + 1 %}"}
+		},
+		{
+			"comment": "Inline if/else URL should not be mistaken for standalone control tag",
+			"request": {
+				"method": "GET",
+				"url": "{% if env_mode == 'v2' %}https://api.example.com/v2{% else %}https://api.example.com/v1{% endif %}"
+			}
+		}
+	]`
+	entries, err := ParseHAR([]byte(harJSON))
+	if err != nil {
+		t.Fatalf("ParseHAR failed: %v", err)
+	}
+	res, err := ConvertHAR(entries, ConvertOptions{Name: "Step Set Test"})
+	if err != nil {
+		t.Fatalf("ConvertHAR failed: %v", err)
+	}
+
+	if len(res.Variables) != 1 || res.Variables[0] != "env_mode" {
+		t.Fatalf("expected Variables=[\"env_mode\"], got %v\n%s", res.Variables, res.Script)
+	}
+	if strings.Contains(res.Script, "@param {string} total") {
+		t.Fatalf("step-level set variable 'total' should not be in @param:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, "total = 0;") || !strings.Contains(res.Script, "total = (total + 1);") {
+		t.Fatalf("expected step-level set assignments in script:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, "await fetch(") {
+		t.Fatalf("expected inline if/else URL to be emitted as fetch() call:\n%s", res.Script)
+	}
+	if _, err := parser.ParseFile(nil, "", res.Script, 0); err != nil {
+		t.Fatalf("generated JS failed to parse: %v\n%s", err, res.Script)
+	}
+}

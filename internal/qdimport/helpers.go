@@ -3,6 +3,9 @@ package qdimport
 import "strings"
 
 var helperDeps = map[string][]string{
+	"_qdTest":          {"_qdIn", "_qdRegexMatch"},
+	"_qdSelect":        {"_qdTest"},
+	"_qdSelectAttr":    {"_qdTest"},
 	"_qdApiUnicode":    {"_qdUnicode", "_qdJsonDumps"},
 	"_qdApiUrldecode":  {"_qdUrldecode", "_qdJsonDumps"},
 	"_qdToUuid":        {"_qdHash"},
@@ -47,9 +50,13 @@ var helperOrder = []string{
 	"_qdTimestamp",
 	"_qdDateTime",
 	"_qdRegexMatch",
+	"_qdRegexExtract",
 	"_qdRegexReplace",
 	"_qdRegexFindall",
 	"_qdRegexSearch",
+	"_qdTest",
+	"_qdSelect",
+	"_qdSelectAttr",
 	"_qdStrReplace",
 	"_qdIndent",
 	"_qdTruncate",
@@ -461,9 +468,55 @@ var helperCode = map[string]string{
 	"_qdRegexMatch": `function _qdRegexMatch(pattern, target) {
   let pat = String(pattern);
   let flags = "";
+  const slash = pat.match(/^\/([\s\S]+)\/([gimsuy]+)$/);
+  if (slash) {
+    pat = slash[1];
+    flags = slash[2].replace(/g/g, "");
+  }
   const m = pat.match(/^\(\?([ims]+)\)/);
-  if (m) { flags = m[1]; pat = pat.slice(m[0].length); }
+  if (m) {
+    for (const f of m[1]) {
+      if (!flags.includes(f)) flags += f;
+    }
+    pat = pat.slice(m[0].length);
+  }
   return new RegExp(pat, flags).exec(String(target ?? ""));
+}`,
+
+	"_qdRegexExtract": `function _qdRegexExtract(pattern, target) {
+  let pat = String(pattern);
+  let flags = "";
+  let global = false;
+  const slash = pat.match(/^\/([\s\S]+)\/([gimsuy]+)$/);
+  if (slash) {
+    pat = slash[1];
+    for (const f of slash[2]) {
+      if (f === "g") global = true;
+      else if (!flags.includes(f)) flags += f;
+    }
+  }
+  const m = pat.match(/^\(\?([ims]+)\)/);
+  if (m) {
+    for (const f of m[1]) {
+      if (!flags.includes(f)) flags += f;
+    }
+    pat = pat.slice(m[0].length);
+  }
+  const str = String(target ?? "");
+  if (global) {
+    const re = new RegExp(pat, flags + "g");
+    const out = [];
+    let hit;
+    while ((hit = re.exec(str)) !== null) {
+      if (hit.length === 1) out.push(hit[0]);
+      else if (hit.length === 2) out.push(hit[1] ?? "");
+      else out.push(hit.slice(1).map(v => v ?? ""));
+      if (hit.index === re.lastIndex) re.lastIndex++;
+    }
+    return out;
+  }
+  const hit = new RegExp(pat, flags).exec(str);
+  return hit ? (hit[1] ?? hit[0]) : undefined;
 }`,
 
 	"_qdRegexReplace": `function _qdRegexReplace(val, pattern, repl, count = 0, ignorecase = false, multiline = false) {
@@ -498,6 +551,56 @@ var helperCode = map[string]string{
   return groups.map(g => {
     const idx = parseInt(String(g).replace(/\\D/g, ""), 10);
     return Number.isNaN(idx) ? "" : (m[idx] ?? "");
+  });
+}`,
+
+	"_qdTest": `function _qdTest(val, testName, ...args) {
+  if (!testName) return Boolean(val);
+  switch (String(testName)) {
+    case "equalto": case "eq": case "==": return val == args[0];
+    case "ne": case "!=": return val != args[0];
+    case "lt": case "lessthan": case "<": return val < args[0];
+    case "le": case "<=": return val <= args[0];
+    case "gt": case "greaterthan": case ">": return val > args[0];
+    case "ge": case ">=": return val >= args[0];
+    case "in": return _qdIn(val, args[0]);
+    case "defined": return val !== undefined;
+    case "undefined": return val === undefined;
+    case "none": return val === null || val === undefined;
+    case "true": return val === true;
+    case "false": return val === false;
+    case "boolean": return typeof val === "boolean";
+    case "string": return typeof val === "string";
+    case "number": return typeof val === "number";
+    case "integer": return Number.isInteger(val);
+    case "float": return typeof val === "number" && !Number.isInteger(val);
+    case "mapping": return val !== null && typeof val === "object" && !Array.isArray(val);
+    case "sequence": case "iterable": return Array.isArray(val) || typeof val === "string";
+    case "even": return Number(val) % 2 === 0;
+    case "odd": return Number(val) % 2 !== 0;
+    case "divisibleby": return Number(args[0]) !== 0 && Number(val) % Number(args[0]) === 0;
+    case "lower": return typeof val === "string" && val === val.toLowerCase() && val !== val.toUpperCase();
+    case "upper": return typeof val === "string" && val === val.toUpperCase() && val !== val.toLowerCase();
+    case "startswith": return String(val ?? "").startsWith(String(args[0] ?? ""));
+    case "endswith": return String(val ?? "").endsWith(String(args[0] ?? ""));
+    case "sameas": return val === args[0];
+    case "search": return Boolean(_qdRegexMatch(args[0], val));
+    case "match": return new RegExp("^(?:" + String(args[0] ?? "") + ")").test(String(val ?? ""));
+    default: return Boolean(val);
+  }
+}`,
+
+	"_qdSelect": `function _qdSelect(arr, testName = null, invert = false, ...args) {
+  return Array.from(arr ?? []).filter(item => {
+    const ok = _qdTest(item, testName, ...args);
+    return invert ? !ok : ok;
+  });
+}`,
+
+	"_qdSelectAttr": `function _qdSelectAttr(arr, attr, testName = null, invert = false, ...args) {
+  return Array.from(arr ?? []).filter(item => {
+    const ok = _qdTest(item?.[attr], testName, ...args);
+    return invert ? !ok : ok;
   });
 }`,
 

@@ -112,8 +112,8 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 
 	ctx := newTranspileCtx()
 
-	// Pass 1: Pre-register all extracted variables and loop variables so they are not
-	// misclassified as user-provided process.env variables.
+	// Pass 1: Pre-register all extracted variables, step-level set variables, and loop variables
+	// so they are not misclassified as user-provided process.env variables.
 	for _, entry := range entries {
 		if entry.Checked != nil && !*entry.Checked {
 			continue
@@ -126,9 +126,21 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 			}
 		}
 		if tag, ok := parseControlTag(entry.Request.URL); ok {
-			if strings.HasPrefix(tag, "for ") {
-				if loopVar, _, ok := parseForTag(tag); ok {
-					ctx.loopVars[loopVar] = true
+			switch {
+			case strings.HasPrefix(tag, "for "):
+				if targets, _, _, ok := parseInlineForHeader(strings.TrimSpace(strings.TrimPrefix(tag, "for "))); ok {
+					for _, t := range targets {
+						ctx.loopVars[t] = true
+					}
+				}
+			case strings.HasPrefix(tag, "set "):
+				rest := strings.TrimSpace(strings.TrimPrefix(tag, "set "))
+				if lhs, _, hasEq := splitTopLevelAssign(rest); hasEq {
+					if !strings.Contains(lhs, ".") || strings.Contains(lhs, ",") {
+						for _, t := range parseTargetList(lhs) {
+							ctx.extractedVars[t] = true
+						}
+					}
 				}
 			}
 		}
@@ -145,7 +157,13 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 			return
 		}
 		pad := strings.Repeat("  ", indent)
-		bodyLines = append(bodyLines, pad+line)
+		for _, sub := range strings.Split(line, "\n") {
+			if sub == "" {
+				bodyLines = append(bodyLines, "")
+			} else {
+				bodyLines = append(bodyLines, pad+sub)
+			}
+		}
 	}
 
 	for idx, entry := range entries {
@@ -161,17 +179,23 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 		if tag, ok := parseControlTag(rawURL); ok {
 			switch {
 			case strings.HasPrefix(tag, "for "):
-				loopVar, iterExpr, ok := parseForTag(tag)
+				targets, iterExpr, filterExpr, ok := parseInlineForHeader(strings.TrimSpace(strings.TrimPrefix(tag, "for ")))
 				if ok {
 					jsIter := ctx.transpileExpr(iterExpr)
 					loopDepth++
-					if ctx.usesLoopMeta {
+					needLoopMeta := loopBodyUsesLoopMeta(entries, idx)
+					if needLoopMeta {
+						ctx.usesLoopMeta = true
 						arrVar := fmt.Sprintf("_arr_%d", idx)
 						idxVar := fmt.Sprintf("_i_%d", idx)
 						emit(fmt.Sprintf("const %s = Array.from(%s ?? []);", arrVar, jsIter))
 						emit(fmt.Sprintf("for (let %s = 0; %s < %s.length; %s++) {", idxVar, idxVar, arrVar, idxVar))
 						indent++
-						emit(fmt.Sprintf("const %s = %s[%s];", loopVar, arrVar, idxVar))
+						if len(targets) == 1 {
+							emit(fmt.Sprintf("const %s = %s[%s];", targets[0], arrVar, idxVar))
+						} else {
+							emit(fmt.Sprintf("const [%s] = %s[%s];", strings.Join(targets, ", "), arrVar, idxVar))
+						}
 						emit(fmt.Sprintf("loop_length = String(%s.length);", arrVar))
 						emit(fmt.Sprintf("loop_index0 = String(%s);", idxVar))
 						emit(fmt.Sprintf("loop_index = String(%s + 1);", idxVar))
@@ -182,15 +206,23 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 						emit(fmt.Sprintf("loop_depth = %q;", strconv.Itoa(loopDepth)))
 						emit(fmt.Sprintf("loop_depth0 = %q;", strconv.Itoa(loopDepth-1)))
 					} else {
-						emit(fmt.Sprintf("for (const %s of (%s ?? [])) {", loopVar, jsIter))
+						if len(targets) == 1 {
+							emit(fmt.Sprintf("for (const %s of (%s ?? [])) {", targets[0], jsIter))
+						} else {
+							emit(fmt.Sprintf("for (const [%s] of (%s ?? [])) {", strings.Join(targets, ", "), jsIter))
+						}
 						indent++
+					}
+					if filterExpr != "" {
+						emit(fmt.Sprintf("if (!(%s)) continue;", ctx.transpileExpr(filterExpr)))
 					}
 				}
 			case strings.HasPrefix(tag, "while "):
 				condSrc := strings.TrimSpace(strings.TrimPrefix(tag, "while "))
 				jsCond := ctx.transpileExpr(condSrc)
 				loopDepth++
-				if ctx.usesLoopMeta {
+				if loopBodyUsesLoopMeta(entries, idx) {
+					ctx.usesLoopMeta = true
 					idxVar := fmt.Sprintf("_wi_%d", idx)
 					emit(fmt.Sprintf("let %s = 0;", idxVar))
 					emit(fmt.Sprintf("while (%s) {", jsCond))
@@ -204,6 +236,33 @@ func ConvertHAR(entries []HAREntry, opts ConvertOptions) (ConvertResult, error) 
 					emit(fmt.Sprintf("while (%s) {", jsCond))
 					indent++
 				}
+			case strings.HasPrefix(tag, "set "):
+				rest := strings.TrimSpace(strings.TrimPrefix(tag, "set "))
+				if lhs, rhs, hasEq := splitTopLevelAssign(rest); hasEq {
+					if strings.Contains(lhs, ".") && !strings.Contains(lhs, ",") {
+						emit(fmt.Sprintf("%s = %s;", ctx.transpileAttrTarget(lhs), ctx.transpileExpr(rhs)))
+					} else {
+						targets := parseTargetList(lhs)
+						if len(targets) == 1 {
+							emit(fmt.Sprintf("%s = %s;", targets[0], ctx.transpileExpr(rhs)))
+						} else if len(targets) > 1 {
+							rhsSrc := rhs
+							if findTopLevelChar(rhsSrc, ',') >= 0 {
+								rhsSrc = "[" + rhsSrc + "]"
+							}
+							emit(fmt.Sprintf("[%s] = Array.from(%s ?? []);", strings.Join(targets, ", "), ctx.transpileExpr(rhsSrc)))
+						}
+					}
+				}
+			case strings.HasPrefix(tag, "do "):
+				exprSrc := strings.TrimSpace(strings.TrimPrefix(tag, "do "))
+				if exprSrc != "" {
+					emit(ctx.transpileExpr(exprSrc) + ";")
+				}
+			case tag == "break":
+				emit("break;")
+			case tag == "continue":
+				emit("continue;")
 			case strings.HasPrefix(tag, "if "):
 				condSrc := strings.TrimSpace(strings.TrimPrefix(tag, "if "))
 				emit(fmt.Sprintf("if (%s) {", ctx.transpileExpr(condSrc)))
@@ -405,22 +464,75 @@ func buildTemplateNote(opts ConvertOptions, userVars, unsupported []string) stri
 	return strings.Join(parts, "\n\n")
 }
 
+var loopMetaVarRe = regexp.MustCompile(`\bloop_(?:length|index0?|revindex0?|first|last|depth0?)\b`)
+
+func entryContainsLoopMeta(entry HAREntry) bool {
+	if loopMetaVarRe.MatchString(entry.Request.URL) {
+		return true
+	}
+	for _, h := range entry.Request.Headers {
+		if loopMetaVarRe.MatchString(h.Value) {
+			return true
+		}
+	}
+	if body := extractRequestBody(entry.Request); body != "" && loopMetaVarRe.MatchString(body) {
+		return true
+	}
+	if rule := entry.effectiveRule(); rule != nil {
+		for _, item := range rule.SuccessAsserts {
+			if loopMetaVarRe.MatchString(item.Re) {
+				return true
+			}
+		}
+		for _, item := range rule.FailedAsserts {
+			if loopMetaVarRe.MatchString(item.Re) {
+				return true
+			}
+		}
+		for _, item := range rule.ExtractVariables {
+			if loopMetaVarRe.MatchString(item.Re) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func loopBodyUsesLoopMeta(entries []HAREntry, startIdx int) bool {
+	depth := 1
+	for i := startIdx + 1; i < len(entries); i++ {
+		e := entries[i]
+		if e.Checked != nil && !*e.Checked {
+			continue
+		}
+		if tag, ok := parseControlTag(e.Request.URL); ok {
+			if strings.HasPrefix(tag, "for ") || strings.HasPrefix(tag, "while ") {
+				depth++
+			} else if tag == "endfor" || tag == "endwhile" {
+				depth--
+				if depth == 0 {
+					break
+				}
+			}
+		}
+		if entryContainsLoopMeta(e) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseControlTag(rawURL string) (string, bool) {
 	trimmed := strings.TrimSpace(rawURL)
 	if strings.HasPrefix(trimmed, "{%") && strings.HasSuffix(trimmed, "%}") {
-		return strings.TrimSpace(trimmed[2 : len(trimmed)-2]), true
+		if findJinjaTagEnd(trimmed, 2, '%') == len(trimmed)-2 {
+			inner := trimmed[2 : len(trimmed)-2]
+			inner = strings.TrimPrefix(inner, "-")
+			inner = strings.TrimSuffix(inner, "-")
+			return strings.TrimSpace(inner), true
+		}
 	}
 	return "", false
-}
-
-var forTagRe = regexp.MustCompile(`^for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+)$`)
-
-func parseForTag(tag string) (string, string, bool) {
-	m := forTagRe.FindStringSubmatch(tag)
-	if m == nil {
-		return "", "", false
-	}
-	return m[1], strings.TrimSpace(m[2]), true
 }
 
 func extractRequestBody(req HARRequest) string {
@@ -552,50 +664,23 @@ func transpileAPIStep(ctx *transpileCtx, entry HAREntry, idx int, emit func(stri
 	}
 }
 
-// splitOutsideJinja splits s on sep only when outside {{...}} and {%...%} tags.
+// splitOutsideJinja splits s on sep only when outside {{...}}, {%...%}, and {#...#} tags.
 func splitOutsideJinja(s string, sep byte) []string {
 	var parts []string
 	start := 0
-	inSingle := false
-	inDouble := false
-	escaped := false
-	inJinja := false
-	var jinjaClose byte
-
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
-		if inJinja {
-			if escaped {
-				escaped = false
+		if ch == '{' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '%' || s[i+1] == '#') {
+			closeChar := byte('}')
+			if s[i+1] == '%' {
+				closeChar = '%'
+			} else if s[i+1] == '#' {
+				closeChar = '#'
+			}
+			if end := findJinjaTagEnd(s, i+2, closeChar); end >= 0 {
+				i = end + 1
 				continue
 			}
-			if (inSingle || inDouble) && ch == '\\' {
-				escaped = true
-				continue
-			}
-			if !inDouble && ch == '\'' {
-				inSingle = !inSingle
-				continue
-			}
-			if !inSingle && ch == '"' {
-				inDouble = !inDouble
-				continue
-			}
-			if !inSingle && !inDouble && ch == jinjaClose && i+1 < len(s) && s[i+1] == '}' {
-				inJinja = false
-				i++
-			}
-			continue
-		}
-		if ch == '{' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '%') {
-			inJinja = true
-			if s[i+1] == '{' {
-				jinjaClose = '}'
-			} else {
-				jinjaClose = '%'
-			}
-			i++
-			continue
 		}
 		if ch == sep {
 			parts = append(parts, s[start:i])
@@ -606,48 +691,21 @@ func splitOutsideJinja(s string, sep byte) []string {
 	return parts
 }
 
-// cutOutsideJinja splits s at the first '=' outside {{...}} and {%...%} tags.
+// cutOutsideJinja splits s at the first '=' outside {{...}}, {%...%}, and {#...#} tags.
 func cutOutsideJinja(s string) (string, string, bool) {
-	inSingle := false
-	inDouble := false
-	escaped := false
-	inJinja := false
-	var jinjaClose byte
-
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
-		if inJinja {
-			if escaped {
-				escaped = false
+		if ch == '{' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '%' || s[i+1] == '#') {
+			closeChar := byte('}')
+			if s[i+1] == '%' {
+				closeChar = '%'
+			} else if s[i+1] == '#' {
+				closeChar = '#'
+			}
+			if end := findJinjaTagEnd(s, i+2, closeChar); end >= 0 {
+				i = end + 1
 				continue
 			}
-			if (inSingle || inDouble) && ch == '\\' {
-				escaped = true
-				continue
-			}
-			if !inDouble && ch == '\'' {
-				inSingle = !inSingle
-				continue
-			}
-			if !inSingle && ch == '"' {
-				inDouble = !inDouble
-				continue
-			}
-			if !inSingle && !inDouble && ch == jinjaClose && i+1 < len(s) && s[i+1] == '}' {
-				inJinja = false
-				i++
-			}
-			continue
-		}
-		if ch == '{' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '%') {
-			inJinja = true
-			if s[i+1] == '{' {
-				jinjaClose = '}'
-			} else {
-				jinjaClose = '%'
-			}
-			i++
-			continue
 		}
 		if ch == '=' {
 			return s[:i], s[i+1:], true
@@ -656,41 +714,44 @@ func cutOutsideJinja(s string) (string, string, bool) {
 	return s, "", false
 }
 
-// unescapeOutsideJinja applies url.QueryUnescape only to literal text outside {{...}}.
+// unescapeOutsideJinja applies url.QueryUnescape only to literal text outside {{...}}, {%...%}, and {#...#}.
 func unescapeOutsideJinja(s string) string {
-	if !strings.Contains(s, "{{") {
+	if !hasJinjaExpr(s) {
 		if ds, err := url.QueryUnescape(s); err == nil {
 			return ds
 		}
 		return s
 	}
 	var b strings.Builder
-	i := 0
-	for i < len(s) {
-		start := strings.Index(s[i:], "{{")
-		if start < 0 {
-			lit := s[i:]
-			if ds, err := url.QueryUnescape(lit); err == nil {
-				lit = ds
+	litStart := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '{' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '%' || s[i+1] == '#') {
+			closeChar := byte('}')
+			if s[i+1] == '%' {
+				closeChar = '%'
+			} else if s[i+1] == '#' {
+				closeChar = '#'
 			}
-			b.WriteString(lit)
-			break
-		}
-		if start > 0 {
-			lit := s[i : i+start]
-			if ds, err := url.QueryUnescape(lit); err == nil {
-				lit = ds
+			if end := findJinjaTagEnd(s, i+2, closeChar); end >= 0 {
+				if i > litStart {
+					lit := s[litStart:i]
+					if ds, err := url.QueryUnescape(lit); err == nil {
+						lit = ds
+					}
+					b.WriteString(lit)
+				}
+				b.WriteString(s[i : end+2])
+				i = end + 1
+				litStart = end + 2
 			}
-			b.WriteString(lit)
 		}
-		exprStart := i + start + 2
-		end := findJinjaExprEnd(s, exprStart)
-		if end < 0 {
-			b.WriteString(s[i+start:])
-			break
+	}
+	if litStart < len(s) {
+		lit := s[litStart:]
+		if ds, err := url.QueryUnescape(lit); err == nil {
+			lit = ds
 		}
-		b.WriteString(s[i+start : end+2])
-		i = end + 2
+		b.WriteString(lit)
 	}
 	return b.String()
 }
@@ -902,8 +963,15 @@ func ruleTargetExpr(from, statusExpr, textVar, hdrVar, locVar string) string {
 	}
 }
 
+var slashRegexFlagsRe = regexp.MustCompile(`^/[\s\S]+/([gimsuy]+)$`)
+
+func isGlobalRegexLiteral(s string) bool {
+	m := slashRegexFlagsRe.FindStringSubmatch(s)
+	return m != nil && strings.ContainsRune(m[1], 'g')
+}
+
 func emitRuleChecks(ctx *transpileCtx, rule *HARRule, statusExpr, textVar, hdrVar, locVar string, emit func(string)) {
-	if len(rule.FailedAsserts) > 0 || len(rule.SuccessAsserts) > 0 || len(rule.ExtractVariables) > 0 {
+	if len(rule.FailedAsserts) > 0 || len(rule.SuccessAsserts) > 0 {
 		ctx.usedHelpers["_qdRegexMatch"] = true
 	}
 
@@ -925,7 +993,13 @@ func emitRuleChecks(ctx *transpileCtx, rule *HARRule, statusExpr, textVar, hdrVa
 		}
 		target := ruleTargetExpr(ex.From, statusExpr, textVar, hdrVar, locVar)
 		reExpr := ctx.transpileTemplateString(ex.Re)
-		emit(fmt.Sprintf("{ const _m = _qdRegexMatch(%s, %s); if (_m) { %s = _m[1] ?? _m[0]; } }", reExpr, target, ex.Name))
+		if isGlobalRegexLiteral(ex.Re) || hasJinjaExpr(ex.Re) {
+			ctx.usedHelpers["_qdRegexExtract"] = true
+			emit(fmt.Sprintf("{ const _v = _qdRegexExtract(%s, %s); if (_v !== undefined) { %s = _v; } }", reExpr, target, ex.Name))
+		} else {
+			ctx.usedHelpers["_qdRegexMatch"] = true
+			emit(fmt.Sprintf("{ const _m = _qdRegexMatch(%s, %s); if (_m) { %s = _m[1] ?? _m[0]; } }", reExpr, target, ex.Name))
+		}
 		if ex.Name == "__log__" {
 			emit("if (__log__) console.log(__log__);")
 		}

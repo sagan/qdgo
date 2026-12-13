@@ -17,6 +17,8 @@ type transpileCtx struct {
 	unsupportedAPIs map[string]string // functionName -> apiOrFuncName
 	notepadSlots    map[string]string // raw id_notepad -> "0", "1", ...
 	usesLoopMeta    bool
+	localScopes     []map[string]string
+	tmpCounter      int
 }
 
 func newTranspileCtx() *transpileCtx {
@@ -28,6 +30,96 @@ func newTranspileCtx() *transpileCtx {
 		unsupportedAPIs: make(map[string]string),
 		notepadSlots:    make(map[string]string),
 	}
+}
+
+func (c *transpileCtx) pushScope() {
+	c.localScopes = append(c.localScopes, make(map[string]string))
+}
+
+func (c *transpileCtx) popScope() {
+	if len(c.localScopes) > 0 {
+		c.localScopes = c.localScopes[:len(c.localScopes)-1]
+	}
+}
+
+func (c *transpileCtx) currentScope() map[string]string {
+	if len(c.localScopes) == 0 {
+		return nil
+	}
+	return c.localScopes[len(c.localScopes)-1]
+}
+
+func (c *transpileCtx) allocTmpVar(prefix string) string {
+	id := c.tmpCounter
+	c.tmpCounter++
+	return fmt.Sprintf("%s_%d", prefix, id)
+}
+
+func (c *transpileCtx) resolveIdent(name string) string {
+	for i := len(c.localScopes) - 1; i >= 0; i-- {
+		if jsName, ok := c.localScopes[i][name]; ok {
+			return jsName
+		}
+	}
+	c.recordIdent(name)
+	return name
+}
+
+func (c *transpileCtx) lookupOuterIdent(name string) (string, bool) {
+	for i := len(c.localScopes) - 2; i >= 0; i-- {
+		if jsName, ok := c.localScopes[i][name]; ok {
+			return jsName, true
+		}
+	}
+	if c.extractedVars[name] || c.loopVars[name] || c.userVars[name] || isLoopMetaVar(name) {
+		return name, true
+	}
+	return "", false
+}
+
+func (c *transpileCtx) isJSNameInUse(jsName string) bool {
+	if isJSReservedWord(jsName) || isBuiltinIdent(jsName) || isLoopMetaVar(jsName) {
+		return true
+	}
+	if c.extractedVars[jsName] || c.loopVars[jsName] || c.userVars[jsName] {
+		return true
+	}
+	for _, sc := range c.localScopes {
+		for _, v := range sc {
+			if v == jsName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *transpileCtx) allocLocalJSName(name string) string {
+	if !c.isJSNameInUse(name) {
+		return name
+	}
+	cand := "_" + name
+	if !c.isJSNameInUse(cand) {
+		return cand
+	}
+	for i := 1; ; i++ {
+		cand = fmt.Sprintf("_%s_%d", name, i)
+		if !c.isJSNameInUse(cand) {
+			return cand
+		}
+	}
+}
+
+func isJSReservedWord(name string) bool {
+	switch name {
+	case "break", "case", "catch", "class", "const", "continue", "debugger", "default",
+		"delete", "do", "else", "enum", "export", "extends", "false", "finally", "for",
+		"function", "if", "import", "in", "instanceof", "let", "new", "null", "return",
+		"super", "switch", "this", "throw", "true", "try", "typeof", "var", "void",
+		"while", "with", "yield", "await", "arguments", "eval":
+		return true
+	}
+	return false
 }
 
 func (c *transpileCtx) allocNotepadSlot(rawID string) string {
@@ -93,15 +185,17 @@ func isBuiltinIdent(name string) bool {
 		"md5", "sha1", "password_hash", "hash", "aes_encrypt", "aes_decrypt",
 		"timestamp", "date_time", "is_num", "add", "sub", "multiply", "divide",
 		"Faker", "regex_replace", "regex_findall", "regex_search", "regex_escape",
-		"ternary", "random", "shuffle", "type_debug", "range", "list", "len", "dict":
+		"ternary", "random", "shuffle", "type_debug", "range", "list", "len", "dict",
+		"namespace", "min", "max", "abs", "sum", "round", "any", "all", "set", "tuple",
+		"sorted", "reversed", "enumerate", "zip":
 		return true
 	}
 	return false
 }
 
-// hasJinjaExpr reports whether s contains any {{...}} or {%...%} tags.
+// hasJinjaExpr reports whether s contains any {{...}}, {%...%}, or {#...#} tags.
 func hasJinjaExpr(s string) bool {
-	return strings.Contains(s, "{{") || strings.Contains(s, "{%")
+	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
 }
 
 // isOnlyCookieVar reports whether a Cookie header value only references {{cookie}}.
@@ -127,90 +221,11 @@ func (c *transpileCtx) transpileAPITemplateString(s string) string {
 }
 
 func (c *transpileCtx) transpileTemplateStringWithOptions(s string, unwrapAPIUrlencode bool) string {
-	if !strings.Contains(s, "{{") {
-		return strconv.Quote(s)
-	}
-
-	type seg struct {
-		isExpr bool
-		val    string
-	}
-	var segs []seg
-	i := 0
-	for i < len(s) {
-		start := strings.Index(s[i:], "{{")
-		if start < 0 {
-			if i < len(s) {
-				segs = append(segs, seg{isExpr: false, val: s[i:]})
-			}
-			break
-		}
-		if start > 0 {
-			segs = append(segs, seg{isExpr: false, val: s[i : i+start]})
-		}
-		exprStart := i + start + 2
-		end := findJinjaExprEnd(s, exprStart)
-		if end < 0 {
-			// Unclosed {{, treat remainder as literal
-			segs = append(segs, seg{isExpr: false, val: s[i+start:]})
-			break
-		}
-		exprSrc := strings.TrimSpace(s[exprStart:end])
-		if unwrapAPIUrlencode {
-			exprSrc = unwrapOuterUrlencode(exprSrc)
-		}
-		segs = append(segs, seg{isExpr: true, val: exprSrc})
-		i = end + 2
-	}
-
-	if len(segs) == 1 && segs[0].isExpr {
-		jsExpr := c.transpileExpr(segs[0].val)
-		return "String(" + jsExpr + ")"
-	}
-
-	var b strings.Builder
-	b.WriteByte('`')
-	for _, sg := range segs {
-		if !sg.isExpr {
-			b.WriteString(escapeJSTemplateLiteral(sg.val))
-		} else {
-			jsExpr := c.transpileExpr(sg.val)
-			b.WriteString("${")
-			b.WriteString(jsExpr)
-			b.WriteByte('}')
-		}
-	}
-	b.WriteByte('`')
-	return b.String()
+	return c.transpileTemplate(s, unwrapAPIUrlencode)
 }
 
 func findJinjaExprEnd(s string, start int) int {
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for i := start; i < len(s)-1; i++ {
-		ch := s[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if (inSingle || inDouble) && ch == '\\' {
-			escaped = true
-			continue
-		}
-		if !inDouble && ch == '\'' {
-			inSingle = !inSingle
-			continue
-		}
-		if !inSingle && ch == '"' {
-			inDouble = !inDouble
-			continue
-		}
-		if !inSingle && !inDouble && ch == '}' && s[i+1] == '}' {
-			return i
-		}
-	}
-	return -1
+	return findJinjaTagEnd(s, start, '}')
 }
 
 // unwrapOuterUrlencode strips a top-level urlencode(...) call or |urlencode filter
@@ -602,6 +617,10 @@ func (p *jParser) parseCompare() string {
 				p.next()
 			}
 			testName := p.next().val
+			var testArgs []jArg
+			if p.peek().kind == jLParen {
+				testArgs = p.parseArgList()
+			}
 			var cond string
 			switch testName {
 			case "defined":
@@ -610,8 +629,17 @@ func (p *jParser) parseCompare() string {
 				cond = "(" + left + " === undefined)"
 			case "none", "None":
 				cond = "(" + left + " === null || " + left + " === undefined)"
+			case "true", "True":
+				cond = "(" + left + " === true)"
+			case "false", "False":
+				cond = "(" + left + " === false)"
 			default:
-				cond = "Boolean(" + left + ")"
+				p.ctx.usedHelpers["_qdTest"] = true
+				callArgs := []string{left, strconv.Quote(testName)}
+				for _, a := range testArgs {
+					callArgs = append(callArgs, a.val)
+				}
+				cond = "_qdTest(" + strings.Join(callArgs, ", ") + ")"
 			}
 			if neg {
 				cond = "!" + cond
@@ -624,14 +652,25 @@ func (p *jParser) parseCompare() string {
 	return left
 }
 
+func formatConcatOperand(expr string) string {
+	if _, err := strconv.Unquote(expr); err == nil {
+		return expr
+	}
+	return "String(" + expr + " ?? \"\")"
+}
+
 func (p *jParser) parseConcat() string {
 	left := p.parseAddSub()
+	if !(p.peek().kind == jOp && p.peek().val == "~") {
+		return left
+	}
+	parts := []string{formatConcatOperand(left)}
 	for p.peek().kind == jOp && p.peek().val == "~" {
 		p.next()
 		right := p.parseAddSub()
-		left = "(String(" + left + " ?? \"\") + String(" + right + " ?? \"\"))"
+		parts = append(parts, formatConcatOperand(right))
 	}
-	return left
+	return "(" + strings.Join(parts, " + ") + ")"
 }
 
 func (p *jParser) parseAddSub() string {
@@ -726,7 +765,54 @@ func (p *jParser) parsePostfix() string {
 				for _, a := range args {
 					argVals = append(argVals, a.val)
 				}
-				expr = expr + "." + attr + "(" + strings.Join(argVals, ", ") + ")"
+				switch attr {
+				case "append":
+					expr = expr + ".push(" + strings.Join(argVals, ", ") + ")"
+				case "strip":
+					if len(argVals) == 0 {
+						expr = "String(" + expr + " ?? \"\").trim()"
+					} else {
+						expr = expr + ".strip(" + strings.Join(argVals, ", ") + ")"
+					}
+				case "lstrip":
+					if len(argVals) == 0 {
+						expr = "String(" + expr + " ?? \"\").trimStart()"
+					} else {
+						expr = expr + ".lstrip(" + strings.Join(argVals, ", ") + ")"
+					}
+				case "rstrip":
+					if len(argVals) == 0 {
+						expr = "String(" + expr + " ?? \"\").trimEnd()"
+					} else {
+						expr = expr + ".rstrip(" + strings.Join(argVals, ", ") + ")"
+					}
+				case "lower":
+					expr = "String(" + expr + " ?? \"\").toLowerCase()"
+				case "upper":
+					expr = "String(" + expr + " ?? \"\").toUpperCase()"
+				case "startswith":
+					expr = "String(" + expr + " ?? \"\").startsWith(" + strings.Join(argVals, ", ") + ")"
+				case "endswith":
+					expr = "String(" + expr + " ?? \"\").endsWith(" + strings.Join(argVals, ", ") + ")"
+				case "items":
+					expr = "Object.entries(" + expr + " ?? {})"
+				case "keys":
+					expr = "Object.keys(" + expr + " ?? {})"
+				case "values":
+					expr = "Object.values(" + expr + " ?? {})"
+				case "get":
+					k := posOrKw(args, 0, "key", `""`)
+					def := posOrKw(args, 1, "default", "null")
+					expr = "(" + expr + "?.[" + k + "] ?? " + def + ")"
+				case "join":
+					if _, err := strconv.Unquote(expr); err == nil && len(argVals) == 1 {
+						expr = "Array.from(" + argVals[0] + " ?? []).join(" + expr + ")"
+					} else {
+						expr = expr + ".join(" + strings.Join(argVals, ", ") + ")"
+					}
+				default:
+					expr = expr + "." + attr + "(" + strings.Join(argVals, ", ") + ")"
+				}
 			} else {
 				expr = expr + "?." + attr
 			}
@@ -792,7 +878,25 @@ func (p *jParser) parsePrimary() string {
 	case jString:
 		return strconv.Quote(t.val)
 	case jLParen:
+		if p.peek().kind == jRParen {
+			p.next()
+			return "[]"
+		}
 		inner := p.parseTernary()
+		if p.peek().kind == jComma {
+			elems := []string{inner}
+			for p.peek().kind == jComma {
+				p.next()
+				if p.peek().kind == jRParen || p.peek().kind == jEOF {
+					break
+				}
+				elems = append(elems, p.parseTernary())
+			}
+			if p.peek().kind == jRParen {
+				p.next()
+			}
+			return "[" + strings.Join(elems, ", ") + "]"
+		}
 		if p.peek().kind == jRParen {
 			p.next()
 		}
@@ -841,8 +945,7 @@ func (p *jParser) parsePrimary() string {
 		case "undefined":
 			return "undefined"
 		default:
-			p.ctx.recordIdent(t.val)
-			return t.val
+			return p.ctx.resolveIdent(t.val)
 		}
 	default:
 		return "undefined"
@@ -887,8 +990,57 @@ func (p *jParser) applyCall(fnName string, args []jArg) string {
 		return fmt.Sprintf("String(%s)", posOrKw(args, 0, "value", `""`))
 	case "len":
 		return fmt.Sprintf("(%s?.length ?? 0)", posOrKw(args, 0, "value", `""`))
-	case "list":
+	case "list", "tuple":
 		return fmt.Sprintf("Array.from(%s ?? [])", posOrKw(args, 0, "value", "[]"))
+	case "set":
+		return fmt.Sprintf("Array.from(new Set(Array.from(%s ?? [])))", posOrKw(args, 0, "value", "[]"))
+	case "namespace", "dict":
+		if len(args) == 1 && args[0].name == "" {
+			return fmt.Sprintf("Object.fromEntries(Array.from(%s ?? []))", args[0].val)
+		}
+		var pairs []string
+		for _, a := range args {
+			if a.name != "" {
+				pairs = append(pairs, strconv.Quote(a.name)+": "+a.val)
+			}
+		}
+		if len(pairs) == 0 {
+			return "({})"
+		}
+		return "({ " + strings.Join(pairs, ", ") + " })"
+	case "min":
+		if len(rawArgs) == 1 {
+			return fmt.Sprintf("((_a => _a.length ? _a.reduce((a, b) => (a < b ? a : b)) : undefined)(Array.from(%s ?? [])))", rawArgs[0])
+		}
+		return "Math.min(" + strings.Join(rawArgs, ", ") + ")"
+	case "max":
+		if len(rawArgs) == 1 {
+			return fmt.Sprintf("((_a => _a.length ? _a.reduce((a, b) => (a > b ? a : b)) : undefined)(Array.from(%s ?? [])))", rawArgs[0])
+		}
+		return "Math.max(" + strings.Join(rawArgs, ", ") + ")"
+	case "abs":
+		return fmt.Sprintf("Math.abs(Number(%s))", posOrKw(args, 0, "value", "0"))
+	case "sum":
+		return fmt.Sprintf("(Array.from(%s ?? []).reduce((a, b) => a + Number(b), Number(%s)))", posOrKw(args, 0, "iterable", "[]"), posOrKw(args, 1, "start", "0"))
+	case "round":
+		p.ctx.usedHelpers["_qdRound"] = true
+		return fmt.Sprintf("_qdRound(%s, %s, %s)", posOrKw(args, 0, "value", "0"), posOrKw(args, 1, "precision", "0"), posOrKw(args, 2, "method", `"common"`))
+	case "any":
+		return fmt.Sprintf("(Array.from(%s ?? []).some(Boolean))", posOrKw(args, 0, "iterable", "[]"))
+	case "all":
+		return fmt.Sprintf("(Array.from(%s ?? []).every(Boolean))", posOrKw(args, 0, "iterable", "[]"))
+	case "reversed":
+		return fmt.Sprintf("([...Array.from(%s ?? [])].reverse())", posOrKw(args, 0, "seq", "[]"))
+	case "sorted":
+		rev := posOrKw(args, 1, "reverse", "false")
+		return fmt.Sprintf("((arr, rev) => { const s = Array.from(arr ?? []).sort(); return rev ? s.reverse() : s; })(%s, %s)", posOrKw(args, 0, "iterable", "[]"), rev)
+	case "enumerate":
+		return fmt.Sprintf("(Array.from(%s ?? []).map((v, i) => [i + Number(%s), v]))", posOrKw(args, 0, "iterable", "[]"), posOrKw(args, 1, "start", "0"))
+	case "zip":
+		if len(rawArgs) == 0 {
+			return "[]"
+		}
+		return fmt.Sprintf("((..._as) => { const _ls = _as.map(a => Array.from(a ?? [])); const _n = Math.min(..._ls.map(a => a.length)); return Array.from({ length: _n }, (_, i) => _ls.map(a => a[i])); })(%s)", strings.Join(rawArgs, ", "))
 	case "range":
 		p.ctx.usedHelpers["_qdRange"] = true
 		return "_qdRange(" + strings.Join(rawArgs, ", ") + ")"
@@ -1039,8 +1191,77 @@ func (p *jParser) applyFilter(expr, filterName string, args []jArg) string {
 	switch filterName {
 	case "safe":
 		return expr
-	case "length":
+	case "length", "count":
 		return "(" + expr + "?.length ?? 0)"
+	case "list":
+		return "(Array.from(" + expr + " ?? []))"
+	case "unique":
+		return "(Array.from(new Set(Array.from(" + expr + " ?? []))))"
+	case "abs":
+		return "(Math.abs(Number(" + expr + ")))"
+	case "tojson":
+		return "(JSON.stringify(" + expr + "))"
+	case "items":
+		return "(Object.entries(" + expr + " ?? {}))"
+	case "attr":
+		return "(" + expr + "?.[" + posOrKw(args, 0, "name", `""`) + "])"
+	case "sum":
+		attr := posOrKw(args, 0, "attribute", "null")
+		startVal := posOrKw(args, 1, "start", "0")
+		if attr != "null" {
+			return fmt.Sprintf("(Array.from(%s ?? []).reduce((a, b) => a + Number(b?.[%s] ?? 0), Number(%s)))", expr, attr, startVal)
+		}
+		return fmt.Sprintf("(Array.from(%s ?? []).reduce((a, b) => a + Number(b), Number(%s)))", expr, startVal)
+	case "map":
+		attr := posOrKw(args, 0, "attribute", "")
+		hasAttrKw := false
+		for _, a := range args {
+			if a.name == "attribute" {
+				hasAttrKw = true
+				break
+			}
+		}
+		if hasAttrKw {
+			return fmt.Sprintf("(Array.from(%s ?? []).map(_x => _x?.[%s]))", expr, attr)
+		}
+		fnArg := posOrKw(args, 0, "filter", "")
+		if unq, err := strconv.Unquote(fnArg); err == nil && unq != "" {
+			mapped := p.applyFilter("_x", unq, args[1:])
+			return fmt.Sprintf("(Array.from(%s ?? []).map(_x => %s))", expr, mapped)
+		}
+		return "(Array.from(" + expr + " ?? []))"
+	case "select", "reject":
+		p.ctx.usedHelpers["_qdSelect"] = true
+		invert := "false"
+		if filterName == "reject" {
+			invert = "true"
+		}
+		if len(args) == 0 {
+			return fmt.Sprintf("_qdSelect(%s, null, %s)", expr, invert)
+		}
+		callArgs := []string{expr, args[0].val, invert}
+		for _, a := range args[1:] {
+			callArgs = append(callArgs, a.val)
+		}
+		return "_qdSelect(" + strings.Join(callArgs, ", ") + ")"
+	case "selectattr", "rejectattr":
+		p.ctx.usedHelpers["_qdSelectAttr"] = true
+		invert := "false"
+		if filterName == "rejectattr" {
+			invert = "true"
+		}
+		if len(args) == 0 {
+			return "(Array.from(" + expr + " ?? []))"
+		}
+		attrName := args[0].val
+		if len(args) == 1 {
+			return fmt.Sprintf("_qdSelectAttr(%s, %s, null, %s)", expr, attrName, invert)
+		}
+		callArgs := []string{expr, attrName, args[1].val, invert}
+		for _, a := range args[2:] {
+			callArgs = append(callArgs, a.val)
+		}
+		return "_qdSelectAttr(" + strings.Join(callArgs, ", ") + ")"
 	case "wordcount":
 		return "(String(" + expr + ").trim().split(/\\s+/).filter(Boolean).length)"
 	case "striptags":
@@ -1083,9 +1304,9 @@ func (p *jParser) applyFilter(expr, filterName string, args []jArg) string {
 		p.ctx.usedHelpers["_qdIndent"] = true
 		return fmt.Sprintf("_qdIndent(%s, %s, %s, %s)", expr, posOrKw(args, 0, "width", "4"), posOrKw(args, 1, "first", "false"), posOrKw(args, 2, "blank", "false"))
 	case "min":
-		return "(Array.from(" + expr + " ?? []).reduce((a, b) => (a < b ? a : b)))"
+		return "((_a => _a.length ? _a.reduce((a, b) => (a < b ? a : b)) : undefined)(Array.from(" + expr + " ?? [])))"
 	case "max":
-		return "(Array.from(" + expr + " ?? []).reduce((a, b) => (a > b ? a : b)))"
+		return "((_a => _a.length ? _a.reduce((a, b) => (a > b ? a : b)) : undefined)(Array.from(" + expr + " ?? [])))"
 	case "replace":
 		p.ctx.usedHelpers["_qdStrReplace"] = true
 		return fmt.Sprintf("_qdStrReplace(%s, %s, %s, %s)", expr, posOrKw(args, 0, "old", `""`), posOrKw(args, 1, "new", `""`), posOrKw(args, 2, "count", "null"))
